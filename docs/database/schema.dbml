@@ -1,0 +1,124 @@
+Project logistics_delivery_platform {
+  database_type: 'PostgreSQL'
+  Note: 'PostgreSQL + PostGIS schema for Logistics & Delivery Platform'
+}
+
+Table users {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  full_name varchar(150) [not null]
+  email varchar(255) [not null]
+  phone varchar(20)
+  password_hash text
+  role varchar(20) [not null]
+  is_active boolean [not null, default: true]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    `LOWER(email)` [unique, name: 'ux_users_email_ci']
+  }
+}
+
+Table drivers {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  user_id uuid [not null, unique]
+  vehicle_type varchar(30)
+  license_plate varchar(20)
+  availability_status varchar(20) [not null, default: 'OFFLINE']
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    availability_status [name: 'idx_drivers_availability']
+  }
+}
+
+Table shipments {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  tracking_code varchar(30) [not null, unique]
+  customer_id uuid [not null]
+  driver_id uuid
+  recipient_name varchar(150) [not null]
+  recipient_phone varchar(20) [not null]
+  pickup_address text [not null]
+  dropoff_address text [not null]
+  pickup_geom geography(POINT,4326) [not null]
+  dropoff_geom geography(POINT,4326) [not null]
+  weight_kg numeric(10,2) [not null]
+  current_status varchar(30) [not null, default: 'CREATED']
+  estimated_delivery_at timestamptz
+  promised_delivery_at timestamptz
+  late_risk boolean [not null, default: false]
+  version integer [not null, default: 0]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  delivered_at timestamptz
+
+  indexes {
+    (customer_id, created_at) [name: 'idx_shipments_customer']
+    (driver_id, current_status) [name: 'idx_shipments_driver']
+    (current_status, created_at) [name: 'idx_shipments_status']
+  }
+}
+
+Table shipment_events {
+  event_id uuid [pk, not null, default: `gen_random_uuid()`]
+  shipment_id uuid [not null]
+  idempotency_key varchar(128) [not null, unique]
+  event_type varchar(60) [not null]
+  from_status varchar(30)
+  to_status varchar(30)
+  payload jsonb [not null, default: `'{}'::jsonb`]
+  occurred_at timestamptz [not null]
+  processed_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (shipment_id, occurred_at) [name: 'idx_events_shipment_time']
+  }
+}
+
+Table driver_location_history {
+  id uuid [not null, default: `gen_random_uuid()`]
+  gps_event_id uuid [not null]
+  driver_id uuid [not null]
+  shipment_id uuid
+  location geography(POINT,4326) [not null]
+  speed_kmh numeric(6,2)
+  heading smallint
+  sequence_number bigint [not null]
+  recorded_at timestamptz [not null]
+  received_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (id, recorded_at) [pk, name: 'pk_gps_history']
+    (gps_event_id, recorded_at) [unique, name: 'ux_gps_event_time']
+    (driver_id, recorded_at) [name: 'idx_gps_driver_time']
+    (shipment_id, recorded_at) [name: 'idx_gps_shipment_time']
+  }
+}
+
+Table outbox_messages {
+  id uuid [pk, not null, default: `gen_random_uuid()`]
+  shipment_id uuid [not null]
+  event_type varchar(60) [not null]
+  routing_key varchar(120) [not null]
+  payload jsonb [not null]
+  status varchar(20) [not null, default: 'PENDING']
+  retry_count integer [not null, default: 0]
+  next_attempt_at timestamptz
+  last_error text
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  published_at timestamptz
+
+  indexes {
+    (shipment_id, created_at) [name: 'idx_outbox_shipment']
+  }
+}
+
+Ref: users.id - drivers.user_id [delete: restrict]
+Ref: shipments.customer_id > users.id [delete: restrict]
+Ref: shipments.driver_id >? drivers.id [delete: restrict]
+Ref: shipment_events.shipment_id > shipments.id [delete: restrict]
+Ref: driver_location_history.driver_id > drivers.id [delete: restrict]
+Ref: driver_location_history.shipment_id >? shipments.id [delete: restrict]
+Ref: outbox_messages.shipment_id > shipments.id [delete: restrict]

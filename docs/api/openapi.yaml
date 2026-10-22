@@ -1,0 +1,474 @@
+openapi: 3.0.3
+info:
+  title: Logistics & Delivery Platform - Core API
+  version: 0.1.0
+  description: >-
+    REST API contract for the Week 5 Core Shipment & Dispatch backend
+    (UC01 Create Shipment, UC02 Assign Driver, UC03 Update Status).
+servers:
+- url: http://localhost:3000
+  description: Local Core API development server
+security:
+- bearerAuth: []
+tags:
+- name: Shipments
+  description: Shipment creation and retrieval
+- name: Dispatch
+  description: Driver assignment
+- name: Status
+  description: Shipment lifecycle transitions
+paths:
+  /api/v1/shipments:
+    post:
+      tags: [Shipments]
+      operationId: createShipment
+      summary: Create a shipment (UC01)
+      description: CUSTOMER creates a shipment for themselves (customerId inferred from JWT). DISPATCHER must 
+        provide customerId to create on behalf of a customer.
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateShipmentRequest'
+            example:
+              recipientName: Nguyen Van An
+              recipientPhone: '0901234567'
+              pickup: &id001
+                address: Hoan Kiem, Ha Noi
+                coordinates:
+                  latitude: 21.0285
+                  longitude: 105.8542
+              dropoff: &id002
+                address: Ba Dinh, Ha Noi
+                coordinates:
+                  latitude: 21.0338
+                  longitude: 105.8142
+              weightKg: 1.5
+              promisedDeliveryAt: '2026-10-23T10:00:00Z'
+      responses:
+        '201':
+          description: Shipment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shipment'
+              example:
+                id: 1fa85f64-5717-4562-b3fc-2c963f66afa6
+                trackingCode: LGS-20261022-0001
+                customerId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                driverId:
+                recipientName: Nguyen Van An
+                recipientPhone: '0901234567'
+                pickup: *id001
+                dropoff: *id002
+                weightKg: 1.5
+                currentStatus: CREATED
+                estimatedDeliveryAt:
+                promisedDeliveryAt: '2026-10-23T10:00:00Z'
+                lateRisk: false
+                version: 0
+                createdAt: '2026-10-22T11:00:00Z'
+                updatedAt: '2026-10-22T11:00:00Z'
+                deliveredAt:
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+    get:
+      tags: [Shipments]
+      operationId: listShipments
+      summary: List shipments
+      description: >-
+        CUSTOMER sees their own shipments; DISPATCHER/ADMIN may see all.
+        Access restrictions must be enforced in the backend.
+      parameters:
+      - name: status
+        in: query
+        schema:
+          $ref: '#/components/schemas/ShipmentStatus'
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: offset
+        in: query
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+      responses:
+        '200':
+          description: Paginated shipment list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, total, limit, offset]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Shipment'
+                  total: {type: integer, minimum: 0}
+                  limit: {type: integer, minimum: 1}
+                  offset: {type: integer, minimum: 0}
+              example:
+                data:
+                - id: 1fa85f64-5717-4562-b3fc-2c963f66afa6
+                  trackingCode: LGS-20261022-0001
+                  customerId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                  driverId:
+                  recipientName: Nguyen Van An
+                  recipientPhone: '0901234567'
+                  pickup:
+                    address: Hoan Kiem, Ha Noi
+                    coordinates:
+                      latitude: 21.0285
+                      longitude: 105.8542
+                  dropoff:
+                    address: Ba Dinh, Ha Noi
+                    coordinates:
+                      latitude: 21.0338
+                      longitude: 105.8142
+                  weightKg: 1.5
+                  currentStatus: CREATED
+                  estimatedDeliveryAt:
+                  promisedDeliveryAt: '2026-10-23T10:00:00Z'
+                  lateRisk: false
+                  version: 0
+                  createdAt: '2026-10-22T11:00:00Z'
+                  updatedAt: '2026-10-22T11:00:00Z'
+                  deliveredAt:
+                total: 1
+                limit: 20
+                offset: 0
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+  /api/v1/shipments/{shipmentId}:
+    parameters:
+    - $ref: '#/components/parameters/ShipmentId'
+    get:
+      tags: [Shipments]
+      operationId: getShipment
+      summary: Get shipment details
+      description: Accessible only to users authorized to view the shipment.
+      responses:
+        '200':
+          description: Shipment details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shipment'
+              example:
+                id: 1fa85f64-5717-4562-b3fc-2c963f66afa6
+                trackingCode: LGS-20261022-0001
+                customerId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                driverId:
+                recipientName: Nguyen Van An
+                recipientPhone: '0901234567'
+                pickup:
+                  address: Hoan Kiem, Ha Noi
+                  coordinates:
+                    latitude: 21.0285
+                    longitude: 105.8542
+                dropoff:
+                  address: Ba Dinh, Ha Noi
+                  coordinates:
+                    latitude: 21.0338
+                    longitude: 105.8142
+                weightKg: 1.5
+                currentStatus: CREATED
+                estimatedDeliveryAt:
+                promisedDeliveryAt: '2026-10-23T10:00:00Z'
+                lateRisk: false
+                version: 0
+                createdAt: '2026-10-22T11:00:00Z'
+                updatedAt: '2026-10-22T11:00:00Z'
+                deliveredAt:
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/shipments/{shipmentId}/assignment:
+    parameters:
+    - $ref: '#/components/parameters/ShipmentId'
+    patch:
+      tags: [Dispatch]
+      operationId: assignDriver
+      summary: Assign a driver to a shipment (UC02)
+      description: >-
+        DISPATCHER only. Shipment must be CREATED, driver must be AVAILABLE.
+        Updates shipment and creates audit/outbox events atomically.
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignDriverRequest'
+            example:
+              driverId: 2fa85f64-5717-4562-b3fc-2c963f66afa6
+              expectedVersion: 0
+      responses:
+        '200':
+          description: Driver assigned and shipment status changed to ASSIGNED
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shipment'
+              example:
+                id: 1fa85f64-5717-4562-b3fc-2c963f66afa6
+                trackingCode: LGS-20261022-0001
+                customerId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                driverId: 2fa85f64-5717-4562-b3fc-2c963f66afa6
+                recipientName: Nguyen Van An
+                recipientPhone: '0901234567'
+                pickup:
+                  address: Hoan Kiem, Ha Noi
+                  coordinates:
+                    latitude: 21.0285
+                    longitude: 105.8542
+                dropoff:
+                  address: Ba Dinh, Ha Noi
+                  coordinates:
+                    latitude: 21.0338
+                    longitude: 105.8142
+                weightKg: 1.5
+                currentStatus: ASSIGNED
+                estimatedDeliveryAt:
+                promisedDeliveryAt: '2026-10-23T10:00:00Z'
+                lateRisk: false
+                version: 1
+                createdAt: '2026-10-22T11:00:00Z'
+                updatedAt: '2026-10-22T11:05:00Z'
+                deliveredAt:
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/shipments/{shipmentId}/status:
+    parameters:
+    - $ref: '#/components/parameters/ShipmentId'
+    patch:
+      tags: [Status]
+      operationId: updateShipmentStatus
+      summary: Update a shipment status (UC03)
+      description: >-
+        Authorized DRIVER (assigned to shipment) or ADMIN.
+        Valid transitions: ASSIGNED to PICKED_UP; PICKED_UP to IN_TRANSIT;
+        IN_TRANSIT to DELIVERED or FAILED_DELIVERY. A failure reason is required
+        for FAILED_DELIVERY. Enforce the state machine in the backend.
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateStatusRequest'
+            example:
+              newStatus: PICKED_UP
+              expectedVersion: 1
+      responses:
+        '200':
+          description: Shipment status updated and event recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Shipment'
+              example:
+                id: 1fa85f64-5717-4562-b3fc-2c963f66afa6
+                trackingCode: LGS-20261022-0001
+                customerId: 3fa85f64-5717-4562-b3fc-2c963f66afa6
+                driverId: 2fa85f64-5717-4562-b3fc-2c963f66afa6
+                recipientName: Nguyen Van An
+                recipientPhone: '0901234567'
+                pickup:
+                  address: Hoan Kiem, Ha Noi
+                  coordinates:
+                    latitude: 21.0285
+                    longitude: 105.8542
+                dropoff:
+                  address: Ba Dinh, Ha Noi
+                  coordinates:
+                    latitude: 21.0338
+                    longitude: 105.8142
+                weightKg: 1.5
+                currentStatus: PICKED_UP
+                estimatedDeliveryAt:
+                promisedDeliveryAt: '2026-10-23T10:00:00Z'
+                lateRisk: false
+                version: 2
+                createdAt: '2026-10-22T11:00:00Z'
+                updatedAt: '2026-10-22T11:15:00Z'
+                deliveredAt:
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Conflict'}
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    ShipmentId:
+      name: shipmentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: >-
+        Stable, client-generated unique key for this logical command.
+        Repeat the same key when retrying the same request.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+  responses:
+    BadRequest:
+      description: Invalid request payload or parameters
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: VALIDATION_ERROR
+            message: Invalid request payload
+    Unauthorized:
+      description: Missing or invalid authentication token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: UNAUTHORIZED
+            message: Missing or invalid authentication token
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: FORBIDDEN
+            message: You do not have permission to access this resource
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: NOT_FOUND
+            message: Shipment was not found
+    Conflict:
+      description: Version conflict, invalid state transition, or idempotency key reuse with a different 
+        payload
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: VERSION_CONFLICT
+            message: Shipment was modified by another request
+  schemas:
+    ShipmentStatus:
+      type: string
+      enum: [CREATED, ASSIGNED, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED_DELIVERY]
+    GeoPoint:
+      type: object
+      required: [latitude, longitude]
+      additionalProperties: false
+      properties:
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+    ShipmentLocation:
+      type: object
+      required: [address, coordinates]
+      additionalProperties: false
+      properties:
+        address: {type: string, minLength: 1}
+        coordinates:
+          $ref: '#/components/schemas/GeoPoint'
+    CreateShipmentRequest:
+      type: object
+      required: [recipientName, recipientPhone, pickup, dropoff, weightKg]
+      additionalProperties: false
+      properties:
+        customerId:
+          type: string
+          format: uuid
+          description: Required for DISPATCHER; not accepted for CUSTOMER (derived from JWT).
+        recipientName: {type: string, minLength: 1, maxLength: 150}
+        recipientPhone: {type: string, minLength: 1, maxLength: 20}
+        pickup:
+          $ref: '#/components/schemas/ShipmentLocation'
+        dropoff:
+          $ref: '#/components/schemas/ShipmentLocation'
+        weightKg: {type: number, minimum: 0, exclusiveMinimum: true}
+        promisedDeliveryAt: {type: string, format: date-time, nullable: true}
+    AssignDriverRequest:
+      type: object
+      required: [driverId, expectedVersion]
+      additionalProperties: false
+      properties:
+        driverId: {type: string, format: uuid}
+        expectedVersion: {type: integer, minimum: 0}
+    UpdateStatusRequest:
+      type: object
+      required: [newStatus, expectedVersion]
+      additionalProperties: false
+      properties:
+        newStatus:
+          type: string
+          enum: [PICKED_UP, IN_TRANSIT, DELIVERED, FAILED_DELIVERY]
+        expectedVersion: {type: integer, minimum: 0}
+        reason:
+          type: string
+          description: Required when newStatus is FAILED_DELIVERY
+    Shipment:
+      type: object
+      required: [id, trackingCode, customerId, recipientName, recipientPhone, pickup, dropoff, weightKg, 
+          currentStatus, lateRisk, version, createdAt, updatedAt]
+      properties:
+        id: {type: string, format: uuid}
+        trackingCode: {type: string}
+        customerId: {type: string, format: uuid}
+        driverId: {type: string, format: uuid, nullable: true}
+        recipientName: {type: string}
+        recipientPhone: {type: string}
+        pickup:
+          $ref: '#/components/schemas/ShipmentLocation'
+        dropoff:
+          $ref: '#/components/schemas/ShipmentLocation'
+        weightKg: {type: number, minimum: 0, exclusiveMinimum: true}
+        currentStatus:
+          $ref: '#/components/schemas/ShipmentStatus'
+        estimatedDeliveryAt: {type: string, format: date-time, nullable: true}
+        promisedDeliveryAt: {type: string, format: date-time, nullable: true}
+        lateRisk: {type: boolean}
+        version: {type: integer, minimum: 0}
+        createdAt: {type: string, format: date-time}
+        updatedAt: {type: string, format: date-time}
+        deliveredAt: {type: string, format: date-time, nullable: true}
+    ApiError:
+      type: object
+      required: [code, message]
+      properties:
+        code: {type: string}
+        message: {type: string}
