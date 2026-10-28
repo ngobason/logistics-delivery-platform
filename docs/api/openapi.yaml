@@ -194,6 +194,64 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/shipments/{shipmentId}/history:
+    parameters:
+    - $ref: '#/components/parameters/ShipmentId'
+    get:
+      tags: [Shipments]
+      operationId: getShipmentHistory
+      summary: Get shipment delivery history (UC06)
+      description: >-
+        Returns the chronological status event history for a shipment.
+        ADMIN/DISPATCHER may view any shipment; CUSTOMER may view their own
+        shipments; DRIVER may view shipments assigned to them.
+      parameters:
+      - name: limit
+        in: query
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+      - name: offset
+        in: query
+        schema:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          default: 0
+      responses:
+        '200':
+          description: Paginated shipment event history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShipmentHistory'
+              example:
+                shipmentId: 1fa85f64-5717-4562-b3fc-2c963f66afa6
+                events:
+                - eventId: 5fa85f64-5717-4562-b3fc-2c963f66afa6
+                  eventType: SHIPMENT_CREATED
+                  fromStatus: null
+                  toStatus: CREATED
+                  occurredAt: '2026-10-22T11:00:00Z'
+                total: 1
+                limit: 20
+                offset: 0
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500':
+          description: Internal server error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                code: INTERNAL_ERROR
+                message: Could not get shipment history
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
   /api/v1/shipments/{shipmentId}/assignment:
     parameters:
     - $ref: '#/components/parameters/ShipmentId'
@@ -386,6 +444,15 @@ components:
           example:
             code: VERSION_CONFLICT
             message: Shipment was modified by another request
+    DatabaseUnavailable:
+      description: Database is unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: DATABASE_UNAVAILABLE
+            message: Database unavailable
   schemas:
     ShipmentStatus:
       type: string
@@ -466,6 +533,29 @@ components:
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
         deliveredAt: {type: string, format: date-time, nullable: true}
+    ShipmentHistoryEvent:
+      type: object
+      required: [eventId, eventType, fromStatus, toStatus, occurredAt]
+      additionalProperties: false
+      properties:
+        eventId: {type: string, format: uuid}
+        eventType: {type: string}
+        fromStatus: {type: string, nullable: true}
+        toStatus: {type: string, nullable: true}
+        occurredAt: {type: string, format: date-time}
+    ShipmentHistory:
+      type: object
+      required: [shipmentId, events, total, limit, offset]
+      additionalProperties: false
+      properties:
+        shipmentId: {type: string, format: uuid}
+        events:
+          type: array
+          items:
+            $ref: '#/components/schemas/ShipmentHistoryEvent'
+        total: {type: integer, minimum: 0}
+        limit: {type: integer, minimum: 1}
+        offset: {type: integer, minimum: 0}
     ApiError:
       type: object
       required: [code, message]

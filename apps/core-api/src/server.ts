@@ -6,6 +6,7 @@ import { dispatchRouter } from "./dispatch";
 import { statusRouter } from "./status";
 import { shipmentsReadRouter } from "./shipments-read";
 import { shipmentsListRouter } from "./shipments-list";
+import { shipmentsHistoryRouter } from "./shipments-history";
 
 const app = express();
 
@@ -17,6 +18,7 @@ app.use(dispatchRouter);
 app.use(statusRouter);
 app.use(shipmentsReadRouter);
 app.use(shipmentsListRouter);
+app.use(shipmentsHistoryRouter);
 
 app.get("/health", (_req, res) => {
   res.status(200).json({
