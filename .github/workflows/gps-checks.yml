@@ -1,0 +1,64 @@
+name: GPS and tracking checks
+on:
+  push:
+    branches: [feat/gps-tracking]
+  pull_request:
+    paths:
+      - 'apps/**'
+      - 'database/migrations/**'
+      - '.github/workflows/gps-checks.yml'
+permissions:
+  contents: read
+jobs:
+  gps:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: gps_test
+          POSTGRES_PASSWORD: gps_test_local
+          POSTGRES_DB: logistics_gps_test
+        ports: ['55433:5432']
+        options: --health-cmd 'pg_isready -U gps_test -d logistics_gps_test' --health-interval 5s --health-timeout 5s --health-retries 20
+      redis:
+        image: redis:7.4-alpine
+        ports: ['56379:6379']
+        options: --health-cmd 'redis-cli ping' --health-interval 5s --health-timeout 5s --health-retries 20
+      rabbitmq:
+        image: rabbitmq:4-management
+        env:
+          RABBITMQ_DEFAULT_USER: gps_test
+          RABBITMQ_DEFAULT_PASS: gps_test_local
+        ports: ['55672:5672']
+        options: --health-cmd 'rabbitmq-diagnostics -q ping' --health-interval 5s --health-timeout 5s --health-retries 20
+    defaults:
+      run:
+        working-directory: apps/core-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/core-api/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - run: npm run test:integration
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run lint

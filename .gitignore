@@ -19,3 +19,4 @@ Thumbs.db
 # Local temporary files
 *.tmp
 *.cache
+*.gps-buffer.json

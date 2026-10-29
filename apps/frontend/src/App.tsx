@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import "./App.css";
+import { TrackingMap } from "./TrackingMap";
 
 type ShipmentStatus =
   | "CREATED"
@@ -335,6 +336,7 @@ function App() {
               <div><dt>Ngày giao thành công</dt><dd>{formatDate(detail.deliveredAt)}</dd></div>
               <div><dt>Phiên bản</dt><dd>{detail.version}</dd></div>
             </dl>
+            <TrackingMap key={`${detail.id}:${token}`} shipmentId={detail.id} token={token} />
           </section>
         )}
       </main>

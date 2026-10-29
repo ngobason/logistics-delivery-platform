@@ -5,6 +5,7 @@ info:
   description: >-
     REST API contract for the Week 5 Core Shipment & Dispatch backend
     (UC01 Create Shipment, UC02 Assign Driver, UC03 Update Status).
+    GPS Ingestion and UC05 Tracking/SSE are specified in tracking-openapi.yaml.
 servers:
 - url: http://localhost:3000
   description: Local Core API development server

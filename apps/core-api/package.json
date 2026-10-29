@@ -4,9 +4,15 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "tsx --test test/*.test.ts",
+    "test:integration": "tsx --test test/*.integration.ts",
+    "worker:gps": "tsx src/gps-worker.ts",
+    "worker:gps:prod": "node dist/gps-worker.js",
+    "simulate:gps": "tsx scripts/gps-simulator.ts",
+    "demo:seed": "tsx scripts/seed-tracking-demo.ts",
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.tools.json",
     "start": "node dist/server.js"
   },
   "keywords": [],
@@ -14,10 +20,12 @@
   "license": "ISC",
   "type": "commonjs",
   "dependencies": {
+    "amqplib": "^2.2.0",
     "dotenv": "^18.0.8",
     "express": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
     "pg": "^8.23.1",
+    "redis": "^6.3.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {

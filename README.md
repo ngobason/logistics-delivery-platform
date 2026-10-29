@@ -95,7 +95,13 @@ npm run dev
 
 > Frontend hiện dùng JWT thử nghiệm thay vì chức năng đăng nhập. Token phải được ký bằng `JWT_SECRET` của Backend đang chạy và thuộc người dùng có trong Database local.
 
-## 4. API đã triển khai
+## GPS và theo dõi thời gian thực (tuần 6–8)
+
+Phần GPS được phát triển trên nhánh `feat/gps-tracking`: GPS Ingestion → RabbitMQ → Worker → PostGIS/Redis Geo → Tracking API/SSE. Giao diện chi tiết vận đơn hiển thị bản đồ tài xế và tự kết nối lại khi gián đoạn.
+
+Xem [hướng dẫn GPS/tracking](docs/gps-tracking.md) để chạy migration 002, worker, dữ liệu demo, simulator và kiểm thử tích hợp. API GPS/tracking được đặc tả trong [Tracking OpenAPI](docs/api/tracking-openapi.yaml).
+
+## API vận đơn
 
 | Method | Endpoint | Chức năng |
 | --- | --- | --- |

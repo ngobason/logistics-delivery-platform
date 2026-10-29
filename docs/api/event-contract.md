@@ -111,6 +111,41 @@ Trường `reason` được sử dụng khi cần ghi nhận nguyên nhân thay 
 
 ## 4. RabbitMQ Routing
 
+### GPS telemetry extension (UC04–05)
+
+GPS uses a separate envelope because unassigned drivers have no shipment version.
+Exchange `logistics.events`, routing key `driver.location.recorded`, queue `tracking.locations`.
+
+```json
+{
+  "eventId": "550e8400-e29b-41d4-a716-446655440001",
+  "eventType": "DRIVER_LOCATION_RECORDED",
+  "schemaVersion": 1,
+  "driverId": "550e8400-e29b-41d4-a716-446655440005",
+  "shipmentId": "550e8400-e29b-41d4-a716-446655440002",
+  "receivedAt": "2026-10-29T03:00:01.000Z",
+  "data": {
+    "latitude": 21.0285,
+    "longitude": 105.8542,
+    "speedKmh": 25,
+    "heading": 278,
+    "sequenceNumber": 1,
+    "recordedAt": "2026-10-29T03:00:00.000Z"
+  }
+}
+```
+
+`shipmentId` is nullable. Device-generated `eventId` is immutable across retries;
+`receivedAt` is assigned by the API. Events are persistent and publisher confirmed.
+The worker batches up to 50 events/250ms, commits global deduplication + PostGIS
+history + durable latest state in one transaction, then projects to Redis with an
+atomic timestamp/sequence check. Manual ACK follows both stores. Schema-invalid
+messages are dead-lettered to `tracking.locations.dead`; dependency failures close
+the channel for redelivery and reconnect after 3 seconds. This basic failure path
+does not implement the bounded exponential retry policy planned for week 9.
+
+See [GPS runbook](../gps-tracking.md) and [Tracking OpenAPI](tracking-openapi.yaml).
+
 | Event Type | Exchange | Routing Key |
 |---|---|---|
 | `SHIPMENT_CREATED` | `logistics.events` | `shipment.created` |

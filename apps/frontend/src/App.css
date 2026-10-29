@@ -52,5 +52,9 @@ td { font-size: 14px; }
 .detail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; padding: 24px; margin: 0; }
 .detail-grid dt { font-size: 12px; color: #64748b; margin-bottom: 6px; }
 .detail-grid dd { margin: 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.tracking-panel { border-top: 1px solid #e5e7eb; }
+.tracking-info { padding: 0 24px; color: #475569; font-size: 14px; }
+.tracking-stale { color: #b45309; }
+.tracking-map { height: 380px; width: 100%; border-radius: 0 0 12px 12px; z-index: 0; }
 @media (max-width: 800px) { .summary-grid { grid-template-columns: repeat(2, 1fr); } .detail-grid { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 480px) { .summary-grid, .detail-grid { grid-template-columns: 1fr; } .header-content { align-items: flex-start; } .environment-badge { display: none; } .page-heading h2 { font-size: 24px; } .auth-controls { flex-direction: column; } .panel-heading-flex { align-items: flex-start; flex-direction: column; } }
