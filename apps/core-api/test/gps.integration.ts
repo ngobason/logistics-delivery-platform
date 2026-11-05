@@ -22,8 +22,9 @@ Object.assign(process.env, {
 const { pool } = require("../src/db") as typeof import("../src/db");
 const { app } = require("../src/server") as typeof import("../src/server");
 const { redis, connectRedis, closeTrackingCache } = require("../src/tracking-cache") as typeof import("../src/tracking-cache");
-const { connectGpsBroker, closeGpsPublisher, GPS_QUEUE } = require("../src/gps-broker") as typeof import("../src/gps-broker");
+const { connectGpsBroker, closeGpsPublisher, GPS_QUEUE, GPS_EXCHANGE, GPS_ROUTING_KEY } = require("../src/gps-broker") as typeof import("../src/gps-broker");
 const { processGpsBatch } = require("../src/gps-processor") as typeof import("../src/gps-processor");
+const { publishGpsConfirmed } = require("../src/gps-publish") as typeof import("../src/gps-publish");
 
 async function eventually(check: () => Promise<boolean> | boolean, timeout = 15_000) {
   const deadline = Date.now() + timeout;
@@ -67,14 +68,17 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
   let worker: ChildProcess | undefined;
   let workerOutput = "";
   const startWorker = () => {
-    worker = spawn(process.execPath, [require.resolve("tsx/cli"), "src/gps-worker.ts"], {
+    worker = spawn(process.execPath, ["--import", "tsx", "src/gps-worker.ts"], {
       cwd: resolve(__dirname, ".."), env: process.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
     });
     worker.stdout?.on("data", value => { workerOutput = (workerOutput + value).slice(-5000); });
     worker.stderr?.on("data", value => { workerOutput = (workerOutput + value).slice(-5000); });
   };
   const stopWorker = async () => {
-    if (worker && worker.exitCode === null) { const exited = once(worker, "exit"); worker.kill(); await exited; }
+    if (worker && worker.exitCode === null && worker.signalCode === null) {
+      const exited = once(worker, "exit"); worker.kill(); await exited;
+    }
+    worker = undefined;
   };
   const controllers: AbortController[] = [];
   t.after(async () => {
@@ -173,6 +177,51 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await eventually(async () => (await (await request(path, customerId)).json()).location?.eventId === latest.eventId);
     await eventually(async () => (await broker.channel.checkQueue(`${GPS_QUEUE}.dead`)).messageCount > deadBefore);
   });
+  await t.test("publisher rejects unroutable messages instead of treating a broker ACK as delivery", async () => {
+    await assert.rejects(publishGpsConfirmed(broker.channel, "", `missing.gps.${randomUUID()}`, Buffer.from("{}")), /not routable/);
+    const unbound = point(39);
+    await broker.channel.unbindQueue(GPS_QUEUE, GPS_EXCHANGE, GPS_ROUTING_KEY);
+    try { assert.equal((await request(submitPath, driverUserId, { events: [unbound] })).status, 503); }
+    finally { await broker.channel.bindQueue(GPS_QUEUE, GPS_EXCHANGE, GPS_ROUTING_KEY); }
+    // Same event identity remains retryable after the ambiguous/failed publication.
+    assert.equal((await request(submitPath, driverUserId, { events: [unbound] })).status, 202);
+    await eventually(async () => (await (await request(path, customerId)).json()).location?.eventId === unbound.eventId);
+    latest = unbound;
+  });
+  await t.test("mixed GPS batch isolates bad data, retries 2s/4s/8s across restart, then reaches DLQ", async () => {
+    await stopWorker();
+    const poison: GpsEvent = { eventId: randomUUID(), eventType: "DRIVER_LOCATION_RECORDED", schemaVersion: 1,
+      driverId: randomUUID(), shipmentId, receivedAt: new Date().toISOString(),
+      data: { latitude: 21, longitude: 105, sequenceNumber: 1, recordedAt: new Date().toISOString() } };
+    const deadBefore = (await broker.channel.checkQueue(`${GPS_QUEUE}.dead`)).messageCount;
+    broker.channel.sendToQueue(GPS_QUEUE, Buffer.from(JSON.stringify(poison)), { persistent: true, messageId: poison.eventId });
+    await broker.channel.waitForConfirms();
+    // Queue healthy data beside the poison point before starting the consumer.
+    latest = point(40);
+    assert.equal((await request(submitPath, driverUserId, { events: [latest] })).status, 202);
+    startWorker();
+    await eventually(async () => (await broker.channel.checkQueue(`${GPS_QUEUE}.retry.1`)).messageCount > 0);
+    // Retry delays are broker-side; the worker remains free to process other points.
+    await eventually(async () => (await (await request(path, customerId)).json()).location?.eventId === latest.eventId);
+    await eventually(async () => (await broker.channel.checkQueue(`${GPS_QUEUE}.retry.2`)).messageCount > 0);
+    // The next retry must survive a consumer process restart.
+    await stopWorker(); startWorker();
+    await eventually(async () => (await broker.channel.checkQueue(`${GPS_QUEUE}.retry.3`)).messageCount > 0);
+    await eventually(async () => (await broker.channel.checkQueue(`${GPS_QUEUE}.dead`)).messageCount > deadBefore, 20_000);
+    let found = false;
+    for (;;) {
+      const message = await broker.channel.get(`${GPS_QUEUE}.dead`, { noAck: true });
+      if (!message) break;
+      if (JSON.parse(message.content.toString()).eventId === poison.eventId) {
+        found = true;
+        assert.equal(message.properties.headers?.["x-gps-retry"], 3);
+        assert.equal(message.properties.headers?.["x-gps-attempts"], 4);
+        assert.equal(message.properties.messageId, poison.eventId);
+      }
+    }
+    assert.ok(found);
+    assert.equal((await pool.query("SELECT count(*)::int n FROM gps_processed_events WHERE event_id=$1", [poison.eventId])).rows[0].n, 0);
+  });
   await t.test("DB commit followed by Redis failure is safely reprojected on redelivery", async () => {
     await stopWorker();
     // Inject the same failure boundary as a Redis outage after PostgreSQL commit.
@@ -204,6 +253,11 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await eventually(async () => (await (await request(path, customerId)).json()).location?.eventId === latest.eventId);
   });
   await t.test("completion freezes shipment location, closes SSE and rejects GPS captured after delivery", async () => {
+    // The ingestion contract tolerates device clocks up to 60s ahead. A queued
+    // point beyond the final completion time must not become the frozen position.
+    const clockAhead = point(999); clockAhead.recordedAt = new Date(Date.now() + 30_000).toISOString();
+    assert.equal((await request(submitPath, driverUserId, { events: [clockAhead] })).status, 202);
+    await eventually(async () => (await (await request(path, customerId)).json()).location?.eventId === clockAhead.eventId);
     await pool.query("UPDATE shipments SET current_status='DELIVERED', delivered_at=NOW(), version=version+1 WHERE id=$1", [shipmentId]);
     const controller = new AbortController(); controllers.push(controller);
     const response = await fetch(base + path + "/stream", { headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal });
@@ -214,6 +268,7 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     assert.equal((await request(submitPath, driverUserId, { events: [after] })).status, 409);
     // A driver moving for their next task must never leak into this shipment.
     const standalone = { ...point(7), shipmentId: null };
+    standalone.recordedAt = new Date(Date.now() + 31_000).toISOString();
     await request(submitPath, driverUserId, { events: [standalone] });
     await eventually(async () => JSON.parse((await redis.hGet(`tracking:driver:${driverId}`, "payload"))!).eventId === standalone.eventId);
     const completed = await (await request(path, customerId)).json();

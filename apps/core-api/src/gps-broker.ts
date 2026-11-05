@@ -1,5 +1,7 @@
 import amqp, { type ChannelModel, type ConfirmChannel } from "amqplib";
 import type { GpsEvent } from "./gps-contract";
+import { GPS_RETRY_DELAYS, gpsRetryQueue } from "./gps-retry";
+import { publishGpsConfirmed } from "./gps-publish";
 
 export const GPS_EXCHANGE = "logistics.events";
 export const GPS_QUEUE = "tracking.locations";
@@ -22,6 +24,13 @@ export async function connectGpsBroker() {
   await channel.bindQueue(`${GPS_QUEUE}.dead`, "tracking.dead", "");
   await channel.assertQueue(GPS_QUEUE, { durable: true, arguments: { "x-dead-letter-exchange": "tracking.dead" } });
   await channel.bindQueue(GPS_QUEUE, GPS_EXCHANGE, GPS_ROUTING_KEY);
+  for (const [index, milliseconds] of GPS_RETRY_DELAYS.entries()) {
+    await channel.assertQueue(gpsRetryQueue(index + 1), { durable: true, arguments: {
+      "x-message-ttl": milliseconds,
+      "x-dead-letter-exchange": GPS_EXCHANGE,
+      "x-dead-letter-routing-key": GPS_ROUTING_KEY,
+    } });
+  }
   return { connection, channel };
   } catch (error) {
     await connection.close().catch(() => undefined);
@@ -38,22 +47,15 @@ export async function publishLocations(events: GpsEvent[]) {
     return value;
   }).catch(error => { publisher = undefined; throw error; });
   const active = publisher;
-  let timeout: NodeJS.Timeout | undefined;
   try {
     const { channel } = await active;
-    await Promise.race([
-      Promise.all(events.map(event => new Promise<void>((resolve, reject) => {
-        channel.publish(GPS_EXCHANGE, GPS_ROUTING_KEY, Buffer.from(JSON.stringify(event)), {
-          persistent: true, contentType: "application/json", messageId: event.eventId,
-        }, error => error ? reject(error) : resolve());
-      }))),
-      new Promise<never>((_, reject) => { timeout = setTimeout(() => reject(new Error("Publisher confirm timed out")), 5000); }),
-    ]);
+    await Promise.all(events.map(event => publishGpsConfirmed(channel, GPS_EXCHANGE, GPS_ROUTING_KEY,
+      Buffer.from(JSON.stringify(event)), { contentType: "application/json", messageId: event.eventId })));
   } catch (error) {
     if (publisher === active) publisher = undefined;
     void active.then(({ connection }) => connection.close()).catch(() => undefined);
     throw error;
-  } finally { clearTimeout(timeout); }
+  }
 }
 
 export async function closeGpsPublisher() {

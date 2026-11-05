@@ -5,12 +5,14 @@ import { connectGpsBroker, GPS_QUEUE } from "./gps-broker";
 import { gpsEventSchema, type GpsEvent } from "./gps-contract";
 import { processGpsBatch } from "./gps-processor";
 import { closeTrackingCache } from "./tracking-cache";
+import { retryGpsMessage } from "./gps-retry";
 
 let stopping = false;
 let stopConnection: (() => Promise<void>) | undefined;
 
 async function consume() {
   const { connection, channel } = await connectGpsBroker();
+  if (stopping) { await connection.close(); return; }
   stopConnection = () => connection.close();
   let timer: NodeJS.Timeout | undefined;
   let pending: { message: ConsumeMessage; event: GpsEvent }[] = [];
@@ -23,6 +25,29 @@ async function consume() {
   channel.on("close", () => { close(); void connection.close().catch(() => undefined); });
   await channel.prefetch(50);
 
+  async function settle(batch: { message: ConsumeMessage; event: GpsEvent }[]): Promise<void> {
+    if (closed || !batch.length) return;
+    try {
+      await processGpsBatch(batch.map(item => item.event));
+      if (!closed) for (const item of batch) channel.ack(item.message);
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      // Isolate invalid rows so one FK/data error cannot send healthy GPS to DLQ.
+      // Dependency outages stay batched instead of causing N sequential DB retries.
+      if (batch.length > 1 && typeof code === "string" && /^(22|23)/.test(code)) {
+        const middle = Math.floor(batch.length / 2);
+        await settle(batch.slice(0, middle));
+        await settle(batch.slice(middle));
+        return;
+      }
+      console.error("GPS processing failed; scheduling retry/DLQ:", error instanceof Error ? error.message : "Unknown error");
+      for (const item of batch) {
+        if (closed) break;
+        await retryGpsMessage(channel, item.message);
+      }
+    }
+  }
+
   async function flush() {
     if (flushing || closed || !pending.length) return;
     clearTimeout(timer);
@@ -31,10 +56,9 @@ async function consume() {
     pending = [];
     flushing = (async () => {
       try {
-        await processGpsBatch(batch.map(item => item.event));
-        if (!closed) for (const item of batch) channel.ack(item.message);
-      } catch (error) {
-        console.error("GPS batch failed; unacknowledged messages will be redelivered:", error instanceof Error ? error.message : "Unknown error");
+        await settle(batch);
+      } catch {
+        // Unconfirmed replacements leave originals unacknowledged for redelivery.
         await connection.close().catch(() => undefined);
       }
     })();
@@ -55,7 +79,7 @@ async function consume() {
       channel.nack(message, false, false);
     }
   }, { noAck: false });
-  console.log("GPS worker consuming tracking.locations (batch 50 / 250ms)");
+  console.log("GPS worker consuming tracking.locations (batch 50 / 250ms, retries 2s/4s/8s then DLQ)");
   await done;
   await flushing;
   stopConnection = undefined;

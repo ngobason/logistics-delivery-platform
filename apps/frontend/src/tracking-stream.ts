@@ -40,6 +40,11 @@ export async function readTrackingStream(response: Response, receive: (event: st
         }
       }
     }
-  } finally { reader.releaseLock(); }
+  } finally {
+    // A malformed frame/callback error must close the old HTTP stream before the
+    // component reconnects, otherwise each retry can leave a live SSE connection.
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
+  }
   return completed;
 }

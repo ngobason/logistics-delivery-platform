@@ -20,3 +20,7 @@ Thumbs.db
 *.tmp
 *.cache
 *.gps-buffer.json
+
+# GPS browser test artifacts
+/apps/core-api/test-results/
+/apps/core-api/playwright-report/

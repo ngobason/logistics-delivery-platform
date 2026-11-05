@@ -6,6 +6,8 @@
   "scripts": {
     "test": "tsx --test test/*.test.ts",
     "test:integration": "tsx --test test/*.integration.ts",
+    "test:integration:gps": "tsx --test test/gps.integration.ts",
+    "test:e2e:gps": "npm run build && playwright test --config playwright.gps.config.ts",
     "worker:gps": "tsx src/gps-worker.ts",
     "worker:gps:prod": "node dist/gps-worker.js",
     "simulate:gps": "tsx scripts/gps-simulator.ts",
@@ -29,6 +31,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@playwright/test": "^1.64.1",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/node": "^26.6.5",

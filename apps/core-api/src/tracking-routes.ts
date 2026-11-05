@@ -28,7 +28,9 @@ export async function trackingSnapshot(actor: Actor, shipmentId: string) {
          speed_kmh::float AS "speedKmh", heading, sequence_number::float AS "sequenceNumber",
          recorded_at AS "recordedAt", received_at AS "receivedAt"
        FROM driver_location_history WHERE shipment_id = $1 AND driver_id = $2
-       ORDER BY recorded_at DESC, sequence_number DESC LIMIT 1`, [shipmentId, s.driver_id]);
+         AND ($3::timestamptz IS NULL OR recorded_at <= $3::timestamptz)
+       ORDER BY recorded_at DESC, sequence_number DESC LIMIT 1`,
+      [shipmentId, s.driver_id, terminal ? (s.delivered_at ?? s.updated_at) : null]);
     if (result.rowCount) {
       const row = result.rows[0];
       location = { ...row, recordedAt: row.recordedAt.toISOString(), receivedAt: row.receivedAt.toISOString() };

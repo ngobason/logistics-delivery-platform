@@ -1,5 +1,5 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": { "rootDir": "..", "noEmit": true },
-  "include": ["scripts/**/*.ts", "test/**/*.ts", "../frontend/src/tracking-stream.ts"]
+  "include": ["scripts/**/*.ts", "test/**/*.ts", "playwright.gps.config.ts", "../frontend/src/tracking-stream.ts"]
 }

@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: GPS Ingestion and Shipment Tracking API
   version: 0.1.0
-  description: Week 6–8 extension to openapi.yaml. See ../gps-tracking.md for delivery, retry and ordering rules.
+  description: Week 6–9 extension to openapi.yaml. See ../gps-reliability.md for delivery, retry and ordering rules.
 servers:
   - url: http://localhost:3000
 security:

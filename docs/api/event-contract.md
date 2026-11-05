@@ -140,11 +140,14 @@ Exchange `logistics.events`, routing key `driver.location.recorded`, queue `trac
 The worker batches up to 50 events/250ms, commits global deduplication + PostGIS
 history + durable latest state in one transaction, then projects to Redis with an
 atomic timestamp/sequence check. Manual ACK follows both stores. Schema-invalid
-messages are dead-lettered to `tracking.locations.dead`; dependency failures close
-the channel for redelivery and reconnect after 3 seconds. This basic failure path
-does not implement the bounded exponential retry policy planned for week 9.
+messages are dead-lettered immediately to `tracking.locations.dead`. Processing
+failures use durable retry queues with 2s/4s/8s TTLs, returning each message to the
+GPS queue. After four failed deliveries the original payload goes to the DLQ.
+Each replacement is publisher-confirmed before ACK of the original. If the broker
+cannot confirm it, the channel closes for redelivery and reconnects after 3 seconds.
+See [GPS reliability notes](../gps-reliability.md) for recovery and batch behavior.
 
-See [GPS runbook](../gps-tracking.md) and [Tracking OpenAPI](tracking-openapi.yaml).
+See [GPS runbook](../gps-reliability.md) and [Tracking OpenAPI](tracking-openapi.yaml).
 
 | Event Type | Exchange | Routing Key |
 |---|---|---|

@@ -37,3 +37,13 @@ test("SSE parser handles fragmented UTF-8, multiple messages, comments and compl
   assert.deepEqual(events, ["snapshot", "complete"]);
   assert.equal(complete, true);
 });
+
+test("SSE parser cancels a broken response before the UI reconnects", async () => {
+  let cancelled = false;
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode("event: snapshot\ndata: invalid-json\n\n")); },
+    cancel() { cancelled = true; },
+  });
+  await assert.rejects(readTrackingStream(new Response(stream), () => undefined), SyntaxError);
+  assert.equal(cancelled, true);
+});
