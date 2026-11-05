@@ -20,6 +20,8 @@ Thumbs.db
 *.tmp
 *.cache
 *.gps-buffer.json
+/docs/gps-tracking.md
+/docs/gps-reliability.md
 
 # GPS browser test artifacts
 /apps/core-api/test-results/
