@@ -97,7 +97,7 @@ npm run dev
 
 ## GPS và theo dõi thời gian thực (tuần 6–9)
 
-Phần GPS được phát triển trên nhánh `feat/gps-tracking`: GPS Ingestion → RabbitMQ → Worker → PostGIS/Redis Geo → Tracking API/SSE. Giao diện chi tiết vận đơn hiển thị bản đồ tài xế và tự kết nối lại khi gián đoạn.
+Phần GPS được phát triển trên nhánh `feature/gps-tracking`: GPS Ingestion → RabbitMQ → Worker → PostGIS/Redis Geo → Tracking API/SSE. Giao diện chi tiết vận đơn hiển thị bản đồ tài xế và tự kết nối lại khi gián đoạn.
 
 Xem [hướng dẫn GPS/tracking và kiểm thử E2E](docs/gps-reliability.md) để chạy migration 002, worker, dữ liệu demo, simulator, retry/DLQ và kiểm thử trình duyệt. API GPS/tracking được đặc tả trong [Tracking OpenAPI](docs/api/tracking-openapi.yaml).
 

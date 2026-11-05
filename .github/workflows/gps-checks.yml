@@ -1,7 +1,7 @@
 name: GPS and tracking checks
 on:
   push:
-    branches: [feat/gps-tracking]
+    branches: [feature/gps-tracking]
   pull_request:
     paths:
       - 'apps/**'
