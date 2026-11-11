@@ -236,6 +236,7 @@ paths:
                   fromStatus: null
                   toStatus: CREATED
                   occurredAt: '2026-10-22T11:00:00Z'
+                  reason: null
                 total: 1
                 limit: 20
                 offset: 0
@@ -544,6 +545,10 @@ components:
         fromStatus: {type: string, nullable: true}
         toStatus: {type: string, nullable: true}
         occurredAt: {type: string, format: date-time}
+        reason:
+          type: string
+          nullable: true
+          description: Failure reason for FAILED_DELIVERY events; null for other events
     ShipmentHistory:
       type: object
       required: [shipmentId, events, total, limit, offset]
