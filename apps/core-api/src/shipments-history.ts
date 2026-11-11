@@ -96,7 +96,13 @@ shipmentsHistoryRouter.get("/api/v1/shipments/:shipmentId/history", async (req, 
       [shipmentId]
     );
     const eventsResult = await client.query(
-      `SELECT event_id, event_type, from_status, to_status, occurred_at
+      `SELECT event_id, event_type, from_status, to_status, occurred_at,
+              CASE
+                WHEN event_type = 'SHIPMENT_STATUS_CHANGED'
+                 AND to_status = 'FAILED_DELIVERY'
+                THEN payload->>'reason'
+                ELSE NULL
+              END AS reason
        FROM shipment_events
        WHERE shipment_id = $1
        ORDER BY occurred_at ASC, event_id ASC
@@ -112,6 +118,7 @@ shipmentsHistoryRouter.get("/api/v1/shipments/:shipmentId/history", async (req, 
         fromStatus: event.from_status,
         toStatus: event.to_status,
         occurredAt: event.occurred_at.toISOString(),
+        reason: event.reason,
       })),
       total: Number(totalResult.rows[0].total),
       limit,
