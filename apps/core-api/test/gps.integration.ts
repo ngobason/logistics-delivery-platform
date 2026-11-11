@@ -106,6 +106,12 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
   let latest = point(2, 1000);
   const old = point(1, 10_000);
 
+  await t.test("backend health is reachable through the shared reverse proxy API prefix", async () => {
+    const response = await request("/api/v1/health");
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { status: "ok", service: "core-api" });
+  });
+
   await t.test("JWT/RBAC, ownership, validation and immutable driver identity", async () => {
     assert.equal((await request(path)).status, 401);
     assert.equal((await request(path, otherId)).status, 403);

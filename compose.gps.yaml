@@ -28,13 +28,11 @@ services:
       retries: 20
   core-api:
     image: logistics-core-api:${GPS_IMAGE_TAG:-local}
-    build: ./apps/core-api
     init: true
     restart: unless-stopped
     environment:
       <<: *gps-environment
       PORT: 3000
-    ports: ["127.0.0.1:${GPS_API_PORT:-3000}:3000"]
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }

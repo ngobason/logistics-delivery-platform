@@ -26,7 +26,7 @@ app.use(shipmentsHistoryRouter);
 app.use(gpsRouter);
 app.use(trackingRouter);
 
-app.get("/health", (_req, res) => {
+app.get(["/health", "/api/v1/health"], (_req, res) => {
   res.status(200).json({
     status: "ok",
     service: "core-api",

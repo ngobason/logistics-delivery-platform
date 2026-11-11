@@ -99,6 +99,7 @@ test.afterAll(async () => {
 async function openTracking(page: Page) {
   const f = fixture!;
   await page.goto("/");
+  await expect(page.getByText("Backend Online", { exact: true })).toBeVisible();
   await page.getByLabel("JWT thử nghiệm").fill(f.customerToken);
   await page.getByRole("button", { name: "Tải vận đơn", exact: true }).click();
   await page.getByRole("row").filter({ hasText: f.trackingCode }).getByRole("button", { name: "Xem", exact: true }).click();

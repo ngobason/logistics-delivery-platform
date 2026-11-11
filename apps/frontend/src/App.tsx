@@ -56,7 +56,7 @@ function App() {
   const [error, setError] = useState("");
 
   useEffect(() => {
-    fetch("/health")
+    fetch("/api/v1/health")
       .then((response) => {
         if (!response.ok) throw new Error("Backend unavailable");
         return response.json();

@@ -16,7 +16,9 @@ x-container-environment: &container-environment
 services:
   core-api:
     image: logistics-core-api:gps-test
-    build: { context: .. }
+    build:
+      context: ../../..
+      dockerfile: apps/core-api/Dockerfile
     init: true
     environment:
       <<: *container-environment
@@ -26,6 +28,14 @@ services:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
+  frontend:
+    image: logistics-frontend:gps-test
+    build:
+      context: ../../..
+      dockerfile: apps/frontend/Dockerfile
+    ports: ["127.0.0.1:5176:80"]
+    depends_on:
+      core-api: { condition: service_healthy }
   gps-worker:
     image: logistics-core-api:gps-test
     pull_policy: never
