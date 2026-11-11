@@ -44,10 +44,12 @@ test.beforeAll(async () => {
 });
 
 test.beforeEach(async ({ page }) => {
-  // External basemap is irrelevant to GPS/SSE correctness; keep the test offline-capable.
-  await page.route("https://*.tile.openstreetmap.org/**", route => route.fulfill({
-    contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6FZQAAAAASUVORK5CYII=", "base64"),
-  }));
+  // CI remains independent of the basemap; opt in to live tiles for visual reports.
+  if (process.env.GPS_E2E_LIVE_TILES !== "1") {
+    await page.route("https://*.tile.openstreetmap.org/**", route => route.fulfill({
+      contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6FZQAAAAASUVORK5CYII=", "base64"),
+    }));
+  }
   const users = Array.from({ length: 4 }, () => randomUUID());
   const driverId = randomUUID();
   const token = (sub: string) => jwt.sign({}, gpsTestEnv.JWT_SECRET, { subject: sub, expiresIn: 600 });
@@ -115,6 +117,31 @@ async function sendPoint(speedKmh: number, assigned = true) {
   return event;
 }
 
+async function captureTracking(page: Page, path: string) {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  const panel = page.locator(".tracking-panel");
+  await panel.scrollIntoViewIfNeeded();
+  await expect(panel).toBeInViewport({ ratio: 1 });
+  // Wait for the map's pan/fade and visible tiles, so the report captures the
+  // settled web UI rather than a partially painted frame after reconnect.
+  await page.evaluate(() => new Promise<void>(resolveFrame => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolveFrame()));
+  }));
+  await expect(page.locator(".tracking-map.leaflet-pan-anim, .tracking-map.leaflet-zoom-anim")).toHaveCount(0);
+  if (process.env.GPS_E2E_LIVE_TILES === "1") {
+    await page.waitForFunction(() => {
+      const bounds = document.querySelector(".tracking-map")!.getBoundingClientRect();
+      const tiles = Array.from(document.querySelectorAll<HTMLImageElement>(".tracking-map .leaflet-tile"));
+      const visible = tiles.filter(tile => {
+        const rect = tile.getBoundingClientRect();
+        return rect.right > bounds.left && rect.left < bounds.right && rect.bottom > bounds.top && rect.top < bounds.bottom;
+      });
+      return visible.length > 0 && visible.every(tile => tile.complete && tile.naturalWidth > 0 && Number(getComputedStyle(tile).opacity) === 1);
+    });
+  }
+  await panel.screenshot({ path, animations: "disabled" });
+}
+
 test("core lifecycle + offline/reversed/duplicate simulator reaches the actual React tracking map", async ({ page }, testInfo) => {
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   await openTracking(page);
@@ -137,9 +164,12 @@ test("core lifecycle + offline/reversed/duplicate simulator reaches the actual R
   expect((await api(`/api/v1/shipments/${f.shipmentId}`, f.customerToken)).version).toBe(3);
   expect((await pool.query("SELECT count(*)::int n FROM shipment_events WHERE shipment_id=$1", [f.shipmentId])).rows[0].n).toBe(4);
   expect((await pool.query("SELECT count(*)::int n FROM outbox_messages WHERE shipment_id=$1", [f.shipmentId])).rows[0].n).toBe(4);
-  await page.locator(".tracking-panel").screenshot({ path: testInfo.outputPath("gps-live.png") });
+  if (process.env.GPS_E2E_LIVE_TILES === "1") {
+    await expect(page.locator(".tracking-map .leaflet-tile-loaded").first()).toBeVisible();
+  }
+  await captureTracking(page, testInfo.outputPath("gps-live.png"));
   await page.screenshot({ path: testInfo.outputPath("gps-desktop.png"), fullPage: true });
-  for (const width of [390, 320]) {
+  for (const width of process.env.GPS_E2E_DESKTOP_ONLY === "1" ? [] : [390, 320]) {
     await page.setViewportSize({ width, height: 844 });
     await expect(page.locator(".tracking-panel .status-tag")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
@@ -149,7 +179,7 @@ test("core lifecycle + offline/reversed/duplicate simulator reaches the actual R
 });
 
 for (const terminal of ["DELIVERED", "FAILED_DELIVERY"] as const) {
-  test(`browser reconnects and freezes GPS after shared Core API marks ${terminal}`, async ({ page, context }) => {
+  test(`browser reconnects and freezes GPS after shared Core API marks ${terminal}`, async ({ page, context }, testInfo) => {
     await openTracking(page); await sendPoint(12);
     await page.locator(".tracking-map .leaflet-interactive").click();
     await expect(page.getByText(/Tài xế · 12 km\/h/)).toBeVisible();
@@ -158,6 +188,7 @@ for (const terminal of ["DELIVERED", "FAILED_DELIVERY"] as const) {
     await context.setOffline(false);
     await expect(page.getByText("Đang nhận trực tiếp", { exact: true })).toBeVisible();
     await expect(page.getByText(/Tài xế · 37 km\/h/)).toBeVisible();
+    await captureTracking(page, testInfo.outputPath("gps-reconnected.png"));
     const f = fixture!; const path = `/api/v1/shipments/${f.shipmentId}`;
     await api(path + "/status", f.driverToken, "PATCH", { newStatus: terminal, expectedVersion: 3,
       ...(terminal === "FAILED_DELIVERY" ? { reason: "GPS E2E: recipient unavailable" } : {}) });
@@ -170,5 +201,6 @@ for (const terminal of ["DELIVERED", "FAILED_DELIVERY"] as const) {
     await expect(page.getByText(/Tài xế · 37 km\/h/)).toBeVisible();
     const forbidden = await fetch(apiBase + path + "/tracking", { headers: { Authorization: `Bearer ${f.otherToken}` } });
     expect(forbidden.status).toBe(403);
+    await captureTracking(page, testInfo.outputPath(`gps-${terminal.toLowerCase()}.png`));
   });
 }

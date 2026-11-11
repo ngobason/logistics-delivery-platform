@@ -20,8 +20,12 @@ Thumbs.db
 *.tmp
 *.cache
 *.gps-buffer.json
-/docs/gps-tracking.md
-/docs/gps-reliability.md
+
+# Markdown is local-only, including README and agent instructions at any depth.
+*.[mM][dD]
+
+# Local test reports, screenshots and execution logs.
+/reports/
 
 # GPS browser test artifacts
 /apps/core-api/test-results/
