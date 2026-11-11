@@ -7,6 +7,10 @@ import { isNewer, type LiveLocation } from "./gps-contract";
 import { sendTrackingError } from "./gps-routes";
 
 export const trackingRouter = Router();
+trackingRouter.use((_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
 export async function trackingSnapshot(actor: Actor, shipmentId: string) {
   const s = await authorizedShipment(actor, shipmentId);
   let location: LiveLocation | null = null;
@@ -58,7 +62,7 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
     let snapshot = await trackingSnapshot(actor, id);
     if (!snapshot.complete) await subscribeUpdates();
     if (res.destroyed) return;
-    res.status(200).set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache, no-transform",
+    res.status(200).set({ "Content-Type": "text/event-stream", "Cache-Control": "private, no-store, no-transform",
       Connection: "keep-alive", "X-Accel-Buffering": "no" });
     res.flushHeaders();
     res.write("retry: 3000\n\n");

@@ -31,6 +31,7 @@ test.beforeAll(async () => {
       await pool.query(await readFile(resolve(__dirname, "../../../../database/migrations", file), "utf8"));
   }
   await connectRedis();
+  if (process.env.GPS_E2E_CONTAINERS === "1") return;
   worker = spawn(process.execPath, ["dist/gps-worker.js"], { cwd: resolve(__dirname, "../.."),
     env: { ...process.env, ...gpsTestEnv }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
   await new Promise<void>((resolveReady, reject) => {
@@ -100,6 +101,8 @@ async function openTracking(page: Page) {
   await page.getByRole("button", { name: "Tải vận đơn", exact: true }).click();
   await page.getByRole("row").filter({ hasText: f.trackingCode }).getByRole("button", { name: "Xem", exact: true }).click();
   await expect(page.getByText("Đang nhận trực tiếp", { exact: true })).toBeVisible();
+  await expect(page.locator(".tracking-panel .status-tag")).toHaveText("Đang vận chuyển");
+  await expect(page.locator(".tracking-panel .status-tag")).toHaveClass(/status-in_transit/);
 }
 
 async function sendPoint(speedKmh: number, assigned = true) {
@@ -135,6 +138,13 @@ test("core lifecycle + offline/reversed/duplicate simulator reaches the actual R
   expect((await pool.query("SELECT count(*)::int n FROM shipment_events WHERE shipment_id=$1", [f.shipmentId])).rows[0].n).toBe(4);
   expect((await pool.query("SELECT count(*)::int n FROM outbox_messages WHERE shipment_id=$1", [f.shipmentId])).rows[0].n).toBe(4);
   await page.locator(".tracking-panel").screenshot({ path: testInfo.outputPath("gps-live.png") });
+  await page.screenshot({ path: testInfo.outputPath("gps-desktop.png"), fullPage: true });
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect(page.locator(".tracking-panel .status-tag")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: testInfo.outputPath(`gps-mobile-${width}.png`), fullPage: true });
+  }
   expect(errors).toEqual([]);
 });
 
@@ -152,6 +162,8 @@ for (const terminal of ["DELIVERED", "FAILED_DELIVERY"] as const) {
     await api(path + "/status", f.driverToken, "PATCH", { newStatus: terminal, expectedVersion: 3,
       ...(terminal === "FAILED_DELIVERY" ? { reason: "GPS E2E: recipient unavailable" } : {}) });
     await expect(page.getByText("Đã kết thúc giao hàng", { exact: true })).toBeVisible();
+    await expect(page.locator(".tracking-panel .status-tag")).toHaveText(terminal === "DELIVERED" ? "Đã giao" : "Giao thất bại");
+    await expect(page.locator(".tracking-panel .status-tag")).toHaveClass(new RegExp(`status-${terminal.toLowerCase()}`));
     await sendPoint(88, false);
     const frozen = await api(path + "/tracking", f.customerToken);
     expect(frozen.complete).toBe(true); expect(frozen.location.eventId).toBe(newer.eventId);

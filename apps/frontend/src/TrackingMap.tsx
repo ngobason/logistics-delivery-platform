@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CircleMarker, MapContainer, Popup, TileLayer, useMap } from "react-leaflet";
 import { readTrackingStream, type TrackingSnapshot } from "./tracking-stream";
+import { statusLabels } from "./shipment-status";
 import "leaflet/dist/leaflet.css";
 
 function FollowDriver({ latitude, longitude }: { latitude: number; longitude: number }) {
@@ -66,7 +67,9 @@ export function TrackingMap({ shipmentId, token }: { shipmentId: string; token: 
   return <section className="tracking-panel" aria-label="Theo dõi vị trí tài xế">
     <div className="panel-heading panel-heading-flex">
       <div><h3>Theo dõi tài xế</h3><p aria-live="polite">{connection}</p></div>
-      <span className="status-tag">{snapshot?.currentStatus ?? "Đang tải"}</span>
+      <span className={`status-tag${snapshot ? ` status-${snapshot.currentStatus.toLowerCase()}` : ""}`}>
+        {snapshot ? statusLabels[snapshot.currentStatus] : "Đang tải"}
+      </span>
     </div>
     {error && <p className="error-message" role="status">{error}</p>}
     <div className="tracking-info">

@@ -1,14 +1,7 @@
 import { useEffect, useState } from "react";
 import "./App.css";
 import { TrackingMap } from "./TrackingMap";
-
-type ShipmentStatus =
-  | "CREATED"
-  | "ASSIGNED"
-  | "PICKED_UP"
-  | "IN_TRANSIT"
-  | "DELIVERED"
-  | "FAILED_DELIVERY";
+import { statuses, statusLabels, type ShipmentStatus } from "./shipment-status";
 
 type Shipment = {
   id: string;
@@ -34,23 +27,6 @@ type ShipmentPage = {
 };
 
 const PAGE_SIZE = 10;
-const statuses: ShipmentStatus[] = [
-  "CREATED",
-  "ASSIGNED",
-  "PICKED_UP",
-  "IN_TRANSIT",
-  "DELIVERED",
-  "FAILED_DELIVERY",
-];
-const statusLabels: Record<ShipmentStatus, string> = {
-  CREATED: "Mới tạo",
-  ASSIGNED: "Đã phân công",
-  PICKED_UP: "Đã lấy hàng",
-  IN_TRANSIT: "Đang vận chuyển",
-  DELIVERED: "Đã giao",
-  FAILED_DELIVERY: "Giao thất bại",
-};
-
 function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleString("vi-VN") : "—";
 }

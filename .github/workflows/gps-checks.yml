@@ -6,44 +6,15 @@ on:
     paths:
       - 'apps/**'
       - 'database/migrations/**'
+      - 'compose*.yaml'
+      - 'docs/api/**'
+      - 'docs/gps-deployment.md'
       - '.github/workflows/gps-checks.yml'
 permissions:
   contents: read
 jobs:
   gps:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgis/postgis:16-3.4
-        env:
-          POSTGRES_USER: gps_test
-          POSTGRES_PASSWORD: gps_test_local
-          POSTGRES_DB: logistics_gps_test
-        ports: ['55433:5432']
-        options: >-
-          --health-cmd "pg_isready -U gps_test -d logistics_gps_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-      redis:
-        image: redis:7.4-alpine
-        ports: ['56379:6379']
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-      rabbitmq:
-        image: rabbitmq:4-management
-        env:
-          RABBITMQ_DEFAULT_USER: gps_test
-          RABBITMQ_DEFAULT_PASS: gps_test_local
-        ports: ['55672:5672']
-        options: >-
-          --health-cmd "rabbitmq-diagnostics -q ping"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     defaults:
       run:
         working-directory: apps/core-api
@@ -58,12 +29,26 @@ jobs:
       - run: npm run typecheck
       - run: npm run build
       - run: npm test
+      - name: Start isolated GPS test infrastructure
+        run: docker compose -f test/compose.yaml up -d --wait
       - run: npm run test:integration:gps
       - name: Install frontend dependencies for GPS browser E2E
         run: npm ci --prefix ../frontend
       - name: Install isolated Chromium for GPS browser E2E
         run: npx playwright install --with-deps chromium
       - run: npm run test:e2e:gps
+      - name: Build and start production API and GPS worker containers
+        run: docker compose -f test/compose.yaml -f test/compose.containers.yaml up -d --build --wait
+      - name: Run browser E2E against production containers
+        run: npm run test:e2e:gps
+        env:
+          GPS_E2E_CONTAINERS: '1'
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose -f test/compose.yaml -f test/compose.containers.yaml logs --tail=100
+      - name: Stop isolated test containers
+        if: always()
+        run: docker compose -f test/compose.yaml -f test/compose.containers.yaml down
   frontend:
     runs-on: ubuntu-latest
     defaults:

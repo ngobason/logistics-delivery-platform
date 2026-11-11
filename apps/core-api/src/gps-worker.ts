@@ -6,9 +6,12 @@ import { gpsEventSchema, type GpsEvent } from "./gps-contract";
 import { processGpsBatch } from "./gps-processor";
 import { closeTrackingCache } from "./tracking-cache";
 import { retryGpsMessage } from "./gps-retry";
+import { startWorkerHealthServer } from "./gps-worker-health";
 
 let stopping = false;
+let consuming = false;
 let stopConnection: (() => Promise<void>) | undefined;
+const healthServer = startWorkerHealthServer(() => consuming && !stopping);
 
 async function consume() {
   const { connection, channel } = await connectGpsBroker();
@@ -20,7 +23,7 @@ async function consume() {
   let closed = false;
   let finish!: () => void;
   const done = new Promise<void>(resolve => { finish = resolve; });
-  const close = () => { closed = true; clearTimeout(timer); finish(); };
+  const close = () => { closed = true; consuming = false; clearTimeout(timer); finish(); };
   connection.on("close", close);
   channel.on("close", () => { close(); void connection.close().catch(() => undefined); });
   await channel.prefetch(50);
@@ -79,6 +82,7 @@ async function consume() {
       channel.nack(message, false, false);
     }
   }, { noAck: false });
+  consuming = !closed;
   console.log("GPS worker consuming tracking.locations (batch 50 / 250ms, retries 2s/4s/8s then DLQ)");
   await done;
   await flushing;
@@ -89,6 +93,7 @@ async function main() {
   while (!stopping) {
     try { await consume(); }
     catch (error) { console.error("GPS worker unavailable:", error instanceof Error ? error.message : "Unknown error"); }
+    finally { consuming = false; }
     if (!stopping) await delay(3000);
   }
   await closeTrackingCache();
@@ -98,4 +103,5 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => {
   stopping = true;
   void stopConnection?.().catch(() => undefined);
 });
-void main().catch(error => { console.error(error); process.exitCode = 1; });
+void main().catch(error => { console.error(error); process.exitCode = 1; })
+  .finally(() => healthServer?.close());

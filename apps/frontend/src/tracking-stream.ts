@@ -1,10 +1,12 @@
+import type { ShipmentStatus } from "./shipment-status.js";
+
 export type LocationPoint = {
   eventId: string; driverId: string; shipmentId: string | null;
   latitude: number; longitude: number; recordedAt: string;
   receivedAt: string; sequenceNumber: number; speedKmh?: number | null;
 };
 export type TrackingSnapshot = {
-  shipmentId: string; trackingCode: string; currentStatus: string;
+  shipmentId: string; trackingCode: string; currentStatus: ShipmentStatus;
   version: number; driverId: string | null; estimatedDeliveryAt: string | null;
   location: LocationPoint | null; stale: boolean; complete: boolean;
 };

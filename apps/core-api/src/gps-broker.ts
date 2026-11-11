@@ -8,7 +8,7 @@ export const GPS_QUEUE = "tracking.locations";
 export const GPS_ROUTING_KEY = "driver.location.recorded";
 
 export function rabbitUrl() {
-  return process.env.RABBITMQ_URL ?? `amqp://${encodeURIComponent(process.env.RABBITMQ_USER ?? "logistics_user")}:${encodeURIComponent(process.env.RABBITMQ_PASSWORD ?? "")}@127.0.0.1:5672`;
+  return process.env.RABBITMQ_URL ?? `amqp://${encodeURIComponent(process.env.RABBITMQ_USER ?? "logistics_user")}:${encodeURIComponent(process.env.RABBITMQ_PASSWORD ?? "")}@${process.env.RABBITMQ_HOST ?? "127.0.0.1"}:${process.env.RABBITMQ_PORT ?? "5672"}`;
 }
 
 export async function connectGpsBroker() {

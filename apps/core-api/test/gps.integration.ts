@@ -116,6 +116,32 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     assert.equal((await request(submitPath, driverUserId, { events: [{ ...latest, shipmentId: randomUUID() }] })).status, 403);
     assert.equal((await request(submitPath, driverUserId, { events: [{ ...latest, recordedAt: new Date(Date.now() + 120_000).toISOString() }] })).status, 400);
   });
+  await t.test("cloud access checks reject forged, expired, query-string and inactive credentials", async () => {
+    const withToken = (url: string, value: string) => fetch(base + url, {
+      headers: { Authorization: `Bearer ${value}` }, signal: AbortSignal.timeout(10_000),
+    });
+    for (const value of [
+      jwt.sign({}, "wrong-signing-secret", { subject: customerId, expiresIn: 60 }),
+      jwt.sign({}, process.env.JWT_SECRET!, { subject: customerId, expiresIn: -1 }),
+      jwt.sign({}, process.env.JWT_SECRET!, { subject: customerId, algorithm: "HS384" }),
+      jwt.sign({}, process.env.JWT_SECRET!, { subject: "invalid-user-id" }),
+    ]) {
+      assert.equal((await withToken(path, value)).status, 401);
+      const stream = await withToken(path + "/stream", value);
+      assert.equal(stream.status, 401);
+      assert.doesNotMatch(stream.headers.get("content-type") ?? "", /text\/event-stream/);
+    }
+    assert.equal((await request(path + "/stream?token=" + token(customerId))).status, 401);
+    assert.equal((await withToken(path, jwt.sign({ role: "ADMIN" }, process.env.JWT_SECRET!, { subject: otherId }))).status, 403);
+    assert.equal((await request(path + "/stream", otherId)).status, 403);
+    for (const id of [driverUserId, dispatcherId]) assert.equal((await request(path, id)).status, 200);
+    await pool.query("UPDATE users SET is_active=FALSE WHERE id=$1", [customerId]);
+    try {
+      assert.equal((await request(path, customerId)).status, 401);
+      assert.equal((await request(path + "/stream", customerId)).status, 401);
+    } finally { await pool.query("UPDATE users SET is_active=TRUE WHERE id=$1", [customerId]); }
+    assert.match((await request(path, customerId)).headers.get("cache-control")!, /private, no-store/);
+  });
   await t.test("202 persists through broker with consumer offline; duplicate/out-of-order micro-batch stores history once", async () => {
     assert.equal((await request(submitPath, driverUserId, { events: [latest, old, latest] })).status, 202);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM driver_location_history WHERE driver_id=$1", [driverId])).rows[0].n, 0);
@@ -136,6 +162,8 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     const response = await fetch(base + path + "/stream", { headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal });
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type")!, /text\/event-stream/);
+    assert.match(response.headers.get("cache-control")!, /private, no-store, no-transform/);
+    assert.equal(response.headers.get("x-accel-buffering"), "no");
     const reading = readTrackingStream(response, (_, value) => { seen.push(value); }).catch(() => false);
     await eventually(() => seen.length > 0);
     latest = point(3);
@@ -242,6 +270,20 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     const response = await fetch(base + path + "/stream", { headers: { Authorization: `Bearer ${token(customerId, 2)}` }, signal: controller.signal });
     assert.equal(response.status, 200);
     await Promise.race([readTrackingStream(response, () => undefined), delay(5000).then(() => { throw new Error("Expired stream remained open"); })]);
+  });
+  await t.test("an open SSE session closes after account access is revoked", async () => {
+    const controller = new AbortController(); controllers.push(controller);
+    const response = await fetch(base + path + "/stream", {
+      headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal,
+    });
+    assert.equal(response.status, 200);
+    await pool.query("UPDATE users SET is_active=FALSE WHERE id=$1", [customerId]);
+    const timeout = setTimeout(() => controller.abort(), 8000);
+    try { assert.equal(await readTrackingStream(response, () => undefined), false); }
+    finally {
+      clearTimeout(timeout);
+      await pool.query("UPDATE users SET is_active=TRUE WHERE id=$1", [customerId]);
+    }
   });
   await t.test("full 50-point batches flush and later small batches still schedule", async () => {
     const batch = Array.from({ length: 100 }, (_, i) => point(100 + i));
