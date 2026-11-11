@@ -61,6 +61,26 @@ Mỗi thành viên tạo file `.env` tại thư mục gốc dự án và cấu h
 docker compose up -d
 ```
 
+Để build và chạy toàn bộ stack bằng Docker (PostgreSQL, RabbitMQ, Redis, Core API
+và Frontend):
+
+```bash
+docker compose up -d --build
+```
+
+Frontend Docker chạy tại `http://localhost:5173` và chuyển tiếp `/api` tới Core
+API trong mạng Compose. Core API chạy tại `http://localhost:3000`.
+
+Dừng các container mà không xóa dữ liệu:
+
+```bash
+docker compose down
+```
+
+Các named volume hiện có (`postgres_data`, `redis_data`, `rabbitmq_data`) được
+giữ nguyên. Compose không tự chạy migration hoặc tạo dữ liệu mẫu; thực hiện
+`database/migrations/001_initial_schema.sql` thủ công khi dùng database mới.
+
 **4. Khởi tạo Database**
 
 Ở lần chạy đầu tiên trên Database mới, thực thi `database/migrations/001_initial_schema.sql` trên PostgreSQL của Docker Compose để tạo các bảng, ràng buộc và index. Migration tạo **cấu trúc**, không tự tạo tài khoản hay dữ liệu thử nghiệm.

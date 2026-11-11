@@ -1,0 +1,13 @@
+.git
+.github
+.env
+.env.*
+!.env.example
+**/node_modules
+**/dist
+**/build
+**/coverage
+*.log
+docs/01 - Requirements
+docs/02 - Architecture
+docs/03 - ADR
