@@ -96,6 +96,37 @@ npm ci
 npm run dev
 ```
 
+Outbox Publisher chạy thành tiến trình riêng (local Windows, sau khi PostgreSQL
+và RabbitMQ đang chạy):
+
+```bash
+cd apps/core-api
+npm run build
+npm run outbox
+```
+
+Publisher đọc các bản ghi `PENDING` đến hạn theo lô, dùng `FOR UPDATE SKIP LOCKED`,
+RabbitMQ Publisher Confirm và retry backoff có giới hạn. Sự kiện giữ nguyên
+`eventId` khi phát lại; việc giao nhận được thiết kế theo at-least-once.
+Lỗi envelope không hợp lệ được đánh dấu `FAILED`; lỗi channel, connection hoặc
+confirm/timeout sẽ rollback batch, ghi retry riêng cho các message đã thử và
+buộc Publisher tái kết nối để giữ message chưa xác nhận ở trạng thái có thể phát lại.
+
+Chạy Publisher cùng Docker Compose:
+
+```bash
+docker compose up -d --build outbox-publisher
+```
+
+Publisher khai báo exchange `logistics.events` (topic, durable) và queue
+`logistics.notifications` với binding `shipment.#` để chuẩn bị cho UC08.
+Notification Worker chưa thuộc checkpoint này. Kiểm thử unit:
+
+```bash
+cd apps/core-api
+npm test
+```
+
 Frontend (trong `apps/frontend`):
 
 ```bash
