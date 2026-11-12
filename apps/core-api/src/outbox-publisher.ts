@@ -305,13 +305,14 @@ export class Broker {
   private closing = false;
 
   constructor(
-    private readonly connectFn: (url: string) => Promise<ChannelModel> = amqp.connect
+    private readonly connectFn: (url: string) => Promise<ChannelModel> = amqp.connect,
+    private readonly urlProvider: () => string = getRabbitUrl
   ) {}
 
   async connect(): Promise<ConfirmChannel> {
     if (this.closing) throw new Error("RabbitMQ broker is shutting down");
     if (this.channel) return this.channel;
-    const connection = await this.connectFn(getRabbitUrl());
+    const connection = await this.connectFn(this.urlProvider());
     this.connection = connection;
     let channel: ConfirmChannel | undefined;
     try {

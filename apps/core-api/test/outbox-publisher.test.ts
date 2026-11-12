@@ -177,7 +177,7 @@ test("discards a closed channel and reconnects on the next cycle", async () => {
       },
     }) as never;
   };
-  const broker = new Broker(connectFn);
+  const broker = new Broker(connectFn, () => "amqp://unit-test.invalid");
   const first = await broker.connect();
   channels[0].emit("close");
   await Promise.resolve();
