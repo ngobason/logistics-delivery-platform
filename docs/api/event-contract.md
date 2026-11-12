@@ -1,20 +1,44 @@
 # Event Contract – Logistics & Delivery Platform
 
-## 1. Tổng quan
+> **Phạm vi:** Hợp đồng sự kiện nghiệp vụ của **Core Shipment & Dispatch** được phát qua **Transactional Outbox → RabbitMQ**.
+> **Định dạng:** JSON, `schemaVersion = 1`.
+> **Tài liệu liên quan:** [Container Architecture](<../architecture/Container Architecture.md>) · [ADR-03 – RabbitMQ](<../adr/ADR-03 - RabbitMQ.md>) · [Functional Requirements](<../requirements/Functional Requirements.md>) · [REST API (OpenAPI)](openapi.yaml).
 
-**Message Broker:** RabbitMQ
+## 1. Mục đích và ranh giới
 
-**Exchange:** `logistics.events`
+Tài liệu quy định hợp đồng giao tiếp bất đồng bộ giữa **Core Backend**, **Outbox Publisher** và các **consumer của sự kiện nghiệp vụ vận đơn**:
 
-**Exchange Type:** `topic`
+- Các loại sự kiện, thời điểm phát sinh, cấu trúc và ý nghĩa dữ liệu.
+- Exchange, routing key, queue/binding liên quan đến sự kiện vận đơn.
+- Quy tắc bảo đảm tính nhất quán, phát lại, chống xử lý trùng và tương thích phiên bản.
 
-**Định dạng dữ liệu:** JSON
+**Giới hạn phạm vi:** Hợp đồng này định nghĩa **ba loại sự kiện nghiệp vụ của Core**: `SHIPMENT_CREATED`, `DRIVER_ASSIGNED` và `SHIPMENT_STATUS_CHANGED`. Các sự kiện tọa độ GPS, tracking update hoặc yêu cầu gửi thông báo chuyên biệt có vòng đời và trường dữ liệu khác; cần được định nghĩa trong **hợp đồng của luồng tương ứng**, không tự động áp dụng toàn bộ envelope vận đơn ở đây.
 
-**Mục đích:** Chuẩn hóa dữ liệu trao đổi bất đồng bộ giữa Core Backend và các Event Consumers.
+## 2. RabbitMQ topology và routing
 
-## 2. Event Envelope
+| Thành phần | Giá trị / trách nhiệm |
+|---|---|
+| Message Broker | RabbitMQ |
+| Business-event exchange | `logistics.events` |
+| Exchange type | `topic` |
+| Nội dung message | JSON theo Event Envelope ở Mục 3 |
+| Producer | Outbox Publisher của Core Backend |
+| Notification input queue | `logistics.notifications` |
+| Binding từ exchange tới notification queue | `shipment.#` |
 
-Tất cả sự kiện nghiệp vụ sử dụng cấu trúc chung:
+`shipment.#` là mẫu binding của topic exchange, nhận các routing key có tiền tố `shipment.` (bao gồm `shipment.created`, `shipment.assigned`, `shipment.status.changed`). Việc queue nhận một event **không có nghĩa** event đó chắc chắn phải tạo một thông báo gửi khách hàng; consumer phải áp dụng nghiệp vụ UC08.
+
+| Event type | Routing key | Điều kiện phát sinh |
+|---|---|---|
+| `SHIPMENT_CREATED` | `shipment.created` | Tạo vận đơn thành công |
+| `DRIVER_ASSIGNED` | `shipment.assigned` | Phân công tài xế hợp lệ |
+| `SHIPMENT_STATUS_CHANGED` | `shipment.status.changed` | Chuyển trạng thái vận đơn hợp lệ |
+
+**Quy tắc phân phối:** Producer publish vào exchange kèm routing key; exchange chuyển tới các queue dựa trên binding. Những nhóm consumer cần nhận độc lập cùng một event phải sử dụng queue/binding phù hợp, không cùng đọc một queue với kỳ vọng mỗi consumer đều nhận đủ các message.
+
+## 3. Event Envelope – Cấu trúc chung
+
+Mỗi **business event** có một JSON object theo cấu trúc:
 
 ```json
 {
@@ -28,23 +52,31 @@ Tất cả sự kiện nghiệp vụ sử dụng cấu trúc chung:
 }
 ```
 
-| Trường | Kiểu dữ liệu | Ý nghĩa |
+| Trường | Kiểu dữ liệu | Ý nghĩa và nguyên tắc |
 |---|---|---|
-| `eventId` | UUID | Định danh sự kiện duy nhất |
-| `eventType` | String | Loại sự kiện nghiệp vụ |
-| `schemaVersion` | Integer | Phiên bản cấu trúc Event Contract |
-| `shipmentId` | UUID | Vận đơn liên quan |
-| `shipmentVersion` | Integer | Phiên bản vận đơn sau thao tác |
-| `occurredAt` | ISO 8601 | Thời điểm xảy ra sự kiện, UTC |
-| `data` | Object | Dữ liệu riêng của từng loại sự kiện |
+| `eventId` | UUID string | ID duy nhất của **lần phát sinh nghiệp vụ**, giữ nguyên khi retry/redelivery |
+| `eventType` | String | Một trong ba loại event được định nghĩa ở Mục 4 |
+| `schemaVersion` | Integer | Phiên bản cấu trúc contract; phiên bản hiện tại là `1` |
+| `shipmentId` | UUID string | ID vận đơn liên quan |
+| `shipmentVersion` | Integer | Phiên bản vận đơn **sau** thao tác nghiệp vụ; hỗ trợ kiểm tra thứ tự |
+| `occurredAt` | ISO 8601 string | Thời điểm phát sinh sự kiện, sử dụng UTC |
+| `data` | JSON object | Payload riêng của từng loại event |
 
-## 3. Event Definitions
+**Phân biệt định danh:** `eventId` dùng để nhận diện bản thân sự kiện; `shipmentId` xác định vận đơn; `shipmentVersion` biểu diễn phiên bản trạng thái. `Idempotency-Key` của REST request là khái niệm khác, dùng để chống thực thi lặp thao tác HTTP.
 
-### 3.1. SHIPMENT_CREATED
+## 4. Danh mục và payload sự kiện
 
-**Routing Key:** `shipment.created`
+### 4.1. `SHIPMENT_CREATED`
 
-**Trigger:** Tạo vận đơn thành công.
+- **Routing key:** `shipment.created`
+- **Trigger:** Một vận đơn mới đã được tạo và giao dịch đã commit thành công.
+- **Ý nghĩa:** Thông báo sự tồn tại của vận đơn mới và trạng thái ban đầu.
+
+| Trường trong `data` | Kiểu | Ý nghĩa |
+|---|---|---|
+| `trackingCode` | String | Mã theo dõi duy nhất của vận đơn |
+| `customerId` | UUID string | ID của khách hàng tạo/sở hữu vận đơn |
+| `status` | String | `CREATED` |
 
 ```json
 {
@@ -62,11 +94,17 @@ Tất cả sự kiện nghiệp vụ sử dụng cấu trúc chung:
 }
 ```
 
-### 3.2. DRIVER_ASSIGNED
+### 4.2. `DRIVER_ASSIGNED`
 
-**Routing Key:** `shipment.assigned`
+- **Routing key:** `shipment.assigned`
+- **Trigger:** Dispatcher phân công tài xế hợp lệ và giao dịch đã commit.
+- **Ý nghĩa:** Ghi nhận tài xế được gán và lần chuyển trạng thái sang `ASSIGNED`.
 
-**Trigger:** Dispatcher phân công tài xế thành công.
+| Trường trong `data` | Kiểu | Ý nghĩa |
+|---|---|---|
+| `driverId` | UUID string | ID tài xế được phân công |
+| `previousStatus` | String | `CREATED` |
+| `newStatus` | String | `ASSIGNED` |
 
 ```json
 {
@@ -84,11 +122,18 @@ Tất cả sự kiện nghiệp vụ sử dụng cấu trúc chung:
 }
 ```
 
-### 3.3. SHIPMENT_STATUS_CHANGED
+### 4.3. `SHIPMENT_STATUS_CHANGED`
 
-**Routing Key:** `shipment.status.changed`
+- **Routing key:** `shipment.status.changed`
+- **Trigger:** Một chuyển trạng thái hợp lệ của vận đơn đã được commit.
+- **Ý nghĩa:** Cung cấp trạng thái trước/sau để các consumer xử lý theo nhu cầu riêng.
 
-**Trigger:** Trạng thái vận đơn được cập nhật hợp lệ.
+| Trường trong `data` | Kiểu | Ý nghĩa |
+|---|---|---|
+| `fromStatus` | String | Trạng thái trước chuyển đổi |
+| `toStatus` | String | Trạng thái sau chuyển đổi |
+| `actorId` | UUID string | ID tác nhân thực hiện thao tác |
+| `reason` | String hoặc `null` | Lý do thay đổi nếu có; đặc biệt hữu ích khi giao thất bại |
 
 ```json
 {
@@ -107,51 +152,74 @@ Tất cả sự kiện nghiệp vụ sử dụng cấu trúc chung:
 }
 ```
 
-Trường `reason` được sử dụng khi cần ghi nhận nguyên nhân thay đổi trạng thái, đặc biệt với `FAILED_DELIVERY`.
+Trường `reason` được dùng để ghi nhận nguyên nhân khi có, đặc biệt ở `FAILED_DELIVERY`. **`LATE_RISK` là cảnh báo, không phải một trạng thái mới của Shipment State Machine.** Việc phát sự kiện cảnh báo trễ riêng, nếu cần, phải có hợp đồng và routing được xác định rõ trước khi sử dụng.
 
-## 4. RabbitMQ Routing
+## 5. Nguyên tắc phát sự kiện – Transactional Outbox
 
-| Event Type | Exchange | Routing Key |
+1. Core Backend kiểm tra quyền, dữ liệu và Business Rules.
+2. Trong **cùng PostgreSQL transaction**, Core cập nhật `shipments`, ghi `shipment_events` và tạo bản ghi `outbox_messages` với `payload` là Event Envelope.
+3. Khi transaction commit thành công, Outbox Publisher mới có dữ liệu hợp lệ để phát sang RabbitMQ.
+4. Publisher đọc các bản ghi Outbox đến hạn và publish theo `routing_key` tương ứng tới `logistics.events`.
+5. Publisher sử dụng **Publisher Confirm** và chỉ ghi nhận bản tin đã phát (`PUBLISHED`) sau khi Broker xác nhận phù hợp.
+6. Nếu publish không thành công hoặc mất kết nối, bản ghi Outbox cho phép thử lại theo chính sách. Một event retry phải **giữ nguyên `eventId`**.
+
+**Giới hạn bảo đảm:** Publisher Confirm chứng minh Broker đã xác nhận publish, **không** chứng minh consumer đã xử lý xong. Nếu Broker nhận message nhưng bước cập nhật Outbox thất bại, cùng một event có thể được phát lại. Do đó, downstream consumer **phải xử lý idempotent**.
+
+## 6. Nguyên tắc tiêu thụ sự kiện
+
+### 6.1. Idempotency và redelivery
+
+- RabbitMQ có thể giao lại message khi consumer dừng trước ACK hoặc đường truyền gặp sự cố.
+- Mỗi consumer dùng `eventId` để nhận biết event đã xử lý và tránh thực hiện tác động nghiệp vụ lặp lại.
+- Cơ chế chống trùng phải phù hợp với tác động của consumer và đủ bền vững khi tiến trình khởi động lại; chỉ dựa vào bộ nhớ trong một tiến trình không đủ cho trường hợp phục hồi.
+- Một event được phát lại **không được cấp `eventId` mới**.
+
+### 6.2. Manual ACK và xử lý lỗi
+
+- Consumer ACK chỉ sau khi đã hoàn tất các thao tác xử lý bắt buộc theo trách nhiệm của mình.
+- Nếu consumer crash trước ACK, message có thể được redeliver; consumer phải xử lý an toàn.
+- **Consumer crash không tự đồng nghĩa message phải vào DLQ.** Retry/backoff và DLQ là chính sách riêng dành cho lỗi xử lý cần được xác định trong thiết kế consumer (đặc biệt đối với Notification Worker).
+- Lỗi gửi thông báo không được rollback một transaction vận đơn đã commit.
+
+### 6.3. Thứ tự và phiên bản vận đơn
+
+- `shipmentVersion` giúp nhận biết phiên bản của cùng một vận đơn, nhưng **không bảo đảm RabbitMQ luôn giao message theo thứ tự nghiệp vụ** khi có retry hoặc nhiều consumer.
+- Consumer lưu hoặc cập nhật trạng thái của vận đơn phải kiểm tra phiên bản để tránh event cũ ghi đè trạng thái mới.
+- Không suy diễn thứ tự giữa các vận đơn khác nhau chỉ từ `occurredAt`.
+
+### 6.4. Mức bảo đảm giao nhận
+
+Hợp đồng được thiết kế để hỗ trợ xử lý **at-least-once**: một event có thể được phát/giao nhiều lần; consumer phải làm cho **tác động nghiệp vụ** không bị lặp. Không mặc định tuyên bố *exactly-once delivery*.
+
+## 7. Schema Versioning và mở rộng contract
+
+- Consumer cần kiểm tra `schemaVersion` và `eventType` trước khi xử lý.
+- Phiên bản hiện tại: `schemaVersion = 1`.
+- Trường bổ sung theo hướng tương thích phải được mô tả và không phá vỡ các consumer hiện hữu.
+- Khi thay đổi không tương thích, cần định nghĩa version mới và kế hoạch tương thích producer–consumer; không đổi âm thầm ý nghĩa của trường cũ.
+- Khi thêm loại event, phải bổ sung: **trigger**, **routing key**, **envelope/payload**, **ngữ nghĩa**, **consumer liên quan**, và **quy tắc idempotency/ordering**.
+
+### Các hợp đồng liên quan cần được quản lý riêng
+
+| Luồng | Phạm vi hợp đồng cần mô tả | Lưu ý |
 |---|---|---|
-| `SHIPMENT_CREATED` | `logistics.events` | `shipment.created` |
-| `DRIVER_ASSIGNED` | `logistics.events` | `shipment.assigned` |
-| `SHIPMENT_STATUS_CHANGED` | `logistics.events` | `shipment.status.changed` |
+| **GPS ingestion** | Định danh sự kiện GPS, driver/session, tọa độ, thời gian, sequence, các routing/queue | Không mặc định dùng `shipmentVersion` như business event |
+| **Tracking update** | Vị trí mới hợp lệ, thông tin định tuyến tới SSE, quy tắc quyền truy cập | Không dùng chung queue GPS consumer để kỳ vọng broadcast |
+| **Customer notifications** | Điều kiện kích hoạt, lựa chọn kênh, chống gửi trùng, retry/backoff, DLQ | Queue nhận business event khác với kết quả gửi thông báo |
+| **Late-risk notification** | Điều kiện phát cảnh báo, event/payload hoặc cách tiêu thụ sự kiện nguồn | `LATE_RISK` không phải `current_status` của vận đơn |
 
-Các Consumers đăng ký nhận sự kiện thông qua Queue và Binding Key phù hợp.
+Các bảng trên xác định **phạm vi cần đặc tả**, không tự đặt tên exchange, routing key hay schema mới khi chưa có contract tương ứng.
 
-## 5. Quy tắc xử lý sự kiện
+## 8. Kiểm chứng hợp đồng
 
-### 5.1. Transactional Outbox
-
-- Core Backend cập nhật dữ liệu `shipments`, ghi `shipment_events` và tạo `outbox_messages` trong cùng Database Transaction.
-- Sau khi transaction commit, Outbox Publisher phát sự kiện tới RabbitMQ.
-- `outbox_messages.payload` chứa Event Envelope.
-- `outbox_messages.event_type` và `routing_key` tương ứng với loại sự kiện.
-- Publisher sử dụng Publisher Confirm và chỉ đánh dấu `PUBLISHED` khi RabbitMQ xác nhận.
-
-### 5.2. Idempotency
-
-- Mỗi sự kiện có `eventId` duy nhất.
-- Sự kiện được gửi lại phải giữ nguyên `eventId`.
-- Consumers phải nhận biết và xử lý an toàn các sự kiện trùng.
-- `Idempotency-Key` từ REST API dùng để chống thực thi lại cùng một yêu cầu nghiệp vụ; `eventId` dùng để định danh sự kiện được phát.
-
-### 5.3. Message Acknowledgement
-
-- RabbitMQ sử dụng Manual ACK.
-- Consumer chỉ gửi ACK sau khi hoàn thành các thao tác xử lý bắt buộc.
-- Nếu Consumer bị dừng trước ACK, RabbitMQ có thể giao lại message.
-- Việc xử lý lại không được tạo tác động nghiệp vụ trùng lặp.
-
-### 5.4. Event Ordering
-
-- `shipmentVersion` hỗ trợ nhận biết thứ tự thay đổi của cùng một vận đơn.
-- Consumer không giả định các sự kiện luôn đến đúng thứ tự.
-- Khi cập nhật trạng thái được lưu cục bộ, Consumer phải kiểm tra phiên bản để tránh sự kiện cũ ghi đè dữ liệu mới.
-
-### 5.5. Schema Versioning
-
-- Mọi sự kiện có `schemaVersion`.
-- Phiên bản ban đầu là `1`.
-- Consumer kiểm tra phiên bản trước khi xử lý.
-- Các thay đổi không tương thích phải được quản lý bằng phiên bản contract mới.
+| Tiêu chí | Cách kiểm chứng |
+|---|---|
+| Event Envelope đúng trường và kiểu | Validate ba mẫu JSON, kiểm tra `schemaVersion`, UUID, UTC timestamp |
+| Mapping sự kiện đúng | Đối chiếu `eventType`, `routing_key` và dữ liệu ghi trong `outbox_messages` |
+| Transaction và Outbox nhất quán | Thử commit/rollback và kiểm tra bản ghi nghiệp vụ – lịch sử – Outbox |
+| Broker xác nhận publish | Kiểm tra publisher confirm và trạng thái Outbox |
+| Routing đúng | Publish từng event, kiểm tra queue có binding phù hợp nhận đúng message |
+| Consumer xử lý trùng | Phát lại cùng `eventId`, kiểm tra không có tác động nghiệp vụ lặp |
+| Consumer phục hồi | Dừng consumer trước ACK, khởi động lại và kiểm tra redelivery |
+| Event đến sai thứ tự | Gửi phiên bản cũ sau phiên bản mới, kiểm tra không ghi đè trạng thái mới |
+| Sai/không hỗ trợ schemaVersion | Consumer từ chối/xử lý an toàn theo chính sách rõ ràng, không đọc nhầm payload |
