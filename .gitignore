@@ -21,11 +21,27 @@ Thumbs.db
 *.cache
 *.gps-buffer.json
 
-# Markdown is local-only, including README and agent instructions at any depth.
+# Markdown is local by default; share main docs and explicitly approved exact paths.
 *.[mM][dD]
+!/README.md
+!/apps/frontend/README.md
+!/docs/README.md
+!/docs/adr/ADR-01 - Hybrid Architecture.md
+!/docs/adr/ADR-02 - Data Storage.md
+!/docs/adr/ADR-03 - RabbitMQ.md
+!/docs/api/event-contract.md
+!/docs/architecture/Container Architecture.md
+!/docs/architecture/System Context.md
+!/docs/database/erd.md
+!/docs/requirements/Functional Requirements.md
+!/docs/requirements/Workload & NFR.md
 
-# Local test reports, screenshots and execution logs.
-/reports/
+# Keep reports local; only these two explicitly approved requirements are shared.
+/reports/*
+!/reports/gps-tracking-hoang-linh/
+/reports/gps-tracking-hoang-linh/*
+!/reports/gps-tracking-hoang-linh/URD_GPS_Tracking_Hoang_Linh.md
+!/reports/gps-tracking-hoang-linh/SRS_GPS_Tracking_Hoang_Linh.md
 
 # GPS browser test artifacts
 /apps/core-api/test-results/

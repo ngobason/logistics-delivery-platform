@@ -44,6 +44,13 @@ test.beforeAll(async () => {
 });
 
 test.beforeEach(async ({ page }) => {
+  // Routing, like map tiles, must not depend on a public service in CI.
+  await page.route("https://router.project-osrm.org/route/v1/driving/**", route => {
+    const [from, to] = new URL(route.request().url()).pathname.split("/").at(-1)!.split(";")
+      .map(pair => pair.split(",").map(Number));
+    return route.fulfill({ json: { code: "Ok", routes: [{ distance: 4500, duration: 720,
+      geometry: { type: "LineString", coordinates: [from, [from[0], to[1]], to] } }] } });
+  });
   // CI remains independent of the basemap; opt in to live tiles for visual reports.
   if (process.env.GPS_E2E_LIVE_TILES !== "1") {
     await page.route("https://*.tile.openstreetmap.org/**", route => route.fulfill({
@@ -147,8 +154,10 @@ test("core lifecycle + offline/reversed/duplicate simulator reaches the actual R
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   await openTracking(page);
   await sendPoint(10);
-  await expect(page.locator(".tracking-map .leaflet-interactive")).toBeVisible();
-  await page.locator(".tracking-map .leaflet-interactive").click();
+  await expect(page.getByRole("button", { name: "Vị trí tài xế" })).toBeVisible();
+  await expect(page.locator(".planned-route")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Điểm giao hàng" })).toBeVisible();
+  await page.getByRole("button", { name: "Vị trí tài xế" }).click();
   await expect(page.getByText(/Tài xế · 10 km\/h/)).toBeVisible();
   const f = fixture!;
   const simulation = spawn(process.execPath, ["--import", "tsx", "scripts/gps-simulator.ts", "--shipment", f.shipmentId,
@@ -182,7 +191,7 @@ test("core lifecycle + offline/reversed/duplicate simulator reaches the actual R
 for (const terminal of ["DELIVERED", "FAILED_DELIVERY"] as const) {
   test(`browser reconnects and freezes GPS after shared Core API marks ${terminal}`, async ({ page, context }, testInfo) => {
     await openTracking(page); await sendPoint(12);
-    await page.locator(".tracking-map .leaflet-interactive").click();
+    await page.getByRole("button", { name: "Vị trí tài xế" }).click();
     await expect(page.getByText(/Tài xế · 12 km\/h/)).toBeVisible();
     await context.setOffline(true);
     const newer = await sendPoint(37);
@@ -194,6 +203,7 @@ for (const terminal of ["DELIVERED", "FAILED_DELIVERY"] as const) {
     await api(path + "/status", f.driverToken, "PATCH", { newStatus: terminal, expectedVersion: 3,
       ...(terminal === "FAILED_DELIVERY" ? { reason: "GPS E2E: recipient unavailable" } : {}) });
     await expect(page.getByText("Đã kết thúc giao hàng", { exact: true })).toBeVisible();
+    await expect(page.locator(".planned-route")).toHaveCount(0);
     await expect(page.locator(".tracking-panel .status-tag")).toHaveText(terminal === "DELIVERED" ? "Đã giao" : "Giao thất bại");
     await expect(page.locator(".tracking-panel .status-tag")).toHaveClass(new RegExp(`status-${terminal.toLowerCase()}`));
     await sendPoint(88, false);

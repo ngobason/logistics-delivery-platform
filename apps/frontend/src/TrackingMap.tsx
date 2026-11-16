@@ -1,20 +1,73 @@
-import { useEffect, useState } from "react";
-import { CircleMarker, MapContainer, Popup, TileLayer, useMap } from "react-leaflet";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { divIcon } from "leaflet";
+import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
+import driverMarkerSvg from "./assets/driver-marker.svg?raw";
 import { readTrackingStream, type TrackingSnapshot } from "./tracking-stream";
 import { statusLabels } from "./shipment-status";
+import { isCoordinates, type Coordinates } from "./delivery-route";
+import { useDeliveryRoute } from "./use-delivery-route";
 import "leaflet/dist/leaflet.css";
 
-function FollowDriver({ latitude, longitude }: { latitude: number; longitude: number }) {
+const driverIcons = {
+  live: divIcon({
+    html: driverMarkerSvg,
+    className: "driver-marker",
+    iconSize: [56, 64],
+    iconAnchor: [28, 61],
+    popupAnchor: [0, -54],
+  }),
+  stale: divIcon({
+    html: driverMarkerSvg,
+    className: "driver-marker driver-marker-stale",
+    iconSize: [56, 64],
+    iconAnchor: [28, 61],
+    popupAnchor: [0, -54],
+  }),
+};
+
+const destinationIcon = divIcon({
+  className: "destination-marker",
+  html: '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="44" viewBox="0 0 36 44" aria-hidden="true"><path d="M18 42S3 28 3 18a15 15 0 1 1 30 0c0 10-15 24-15 24Z" fill="#15803d" stroke="white" stroke-width="2.5"/><path d="M13 27V11m1 1h10l-3 4 3 4H14" fill="none" stroke="white" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  iconSize: [36, 44], iconAnchor: [18, 42], popupAnchor: [0, -36],
+});
+
+function TrackingViewport({ latitude, longitude, positions, destination }: {
+  latitude: number; longitude: number; positions?: [number, number][]; destination?: Coordinates;
+}) {
   const map = useMap();
-  useEffect(() => { map.panTo([latitude, longitude]); }, [map, latitude, longitude]);
+  const fittedPositions = useRef<[number, number][] | undefined>(undefined);
+  useEffect(() => {
+    if (positions && destination && fittedPositions.current !== positions) {
+      map.fitBounds([...positions, [latitude, longitude], [destination.latitude, destination.longitude]], {
+        padding: [40, 40], maxZoom: 16, animate: false,
+      });
+      fittedPositions.current = positions;
+    } else if (!map.getBounds().pad(-0.15).contains([latitude, longitude])) {
+      map.panTo([latitude, longitude]);
+    }
+  }, [map, latitude, longitude, positions, destination]);
+  useEffect(() => {
+    if (!positions || !destination) return;
+    const fitOnResize = () => map.fitBounds([
+      ...positions, [latitude, longitude], [destination.latitude, destination.longitude],
+    ], { padding: [40, 40], maxZoom: 16, animate: false });
+    map.on("resize", fitOnResize);
+    return () => { map.off("resize", fitOnResize); };
+  }, [map, latitude, longitude, positions, destination]);
   return null;
 }
 
-export function TrackingMap({ shipmentId, token }: { shipmentId: string; token: string }) {
+export function TrackingMap({ shipmentId, token, destination, onVersionChange }: {
+  shipmentId: string; token: string; destination: { address: string; coordinates: Coordinates };
+  onVersionChange: (version: number) => void;
+}) {
   const [snapshot, setSnapshot] = useState<TrackingSnapshot | null>(null);
   const [connection, setConnection] = useState("Đang kết nối");
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now);
+  const notifyVersionChange = useEffectEvent((version: number) => onVersionChange(version));
+  const version = snapshot?.version;
+  useEffect(() => { if (version !== undefined) notifyVersionChange(version); }, [version]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -64,6 +117,8 @@ export function TrackingMap({ shipmentId, token }: { shipmentId: string; token: 
 
   const point = snapshot?.location;
   const stale = !point || now - Date.parse(point.recordedAt) > 30_000;
+  const destinationPoint = isCoordinates(destination.coordinates) ? destination.coordinates : undefined;
+  const planned = useDeliveryRoute(point, destinationPoint, snapshot?.complete ?? false);
   return <section className="tracking-panel" aria-label="Theo dõi vị trí tài xế">
     <div className="panel-heading panel-heading-flex">
       <div><h3>Theo dõi tài xế</h3><p aria-live="polite">{connection}</p></div>
@@ -76,13 +131,27 @@ export function TrackingMap({ shipmentId, token }: { shipmentId: string; token: 
       <p>{point ? `Cập nhật: ${new Date(point.recordedAt).toLocaleString("vi-VN")}` : "Chưa nhận được vị trí GPS của vận đơn này."}</p>
       {point && !snapshot?.complete && stale && <p className="tracking-stale">Vị trí đã cũ — đang chờ tín hiệu mới từ tài xế.</p>}
       {snapshot?.estimatedDeliveryAt && <p>Dự kiến giao: {new Date(snapshot.estimatedDeliveryAt).toLocaleString("vi-VN")}</p>}
+      {point && !snapshot?.complete && <div className="route-info" role="status">
+        {planned.loading && <p>Đang tìm đường đến điểm giao…</p>}
+        {planned.route && <p><span className="route-line-key" aria-hidden="true" />Đường đi dự kiến · {(planned.route.distanceMeters / 1000).toLocaleString("vi-VN", { maximumFractionDigits: 1 })} km · khoảng {Math.max(1, Math.ceil(planned.route.durationSeconds / 60))} phút</p>}
+        {planned.route && <p className="route-note">Tuyến tham khảo theo đường ô tô, chưa tính giao thông trực tiếp.</p>}
+        {planned.error && <p className="tracking-stale">{planned.error}</p>}
+        {!destinationPoint && <p>Chưa có tọa độ điểm giao để tính đường đi.</p>}
+      </div>}
     </div>
     {point && <MapContainer center={[point.latitude, point.longitude]} zoom={15} className="tracking-map" scrollWheelZoom={false}>
       <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
-      <CircleMarker center={[point.latitude, point.longitude]} radius={10} pathOptions={{ color: stale ? "#b45309" : "#2563eb", fillOpacity: 0.85 }}>
+      {planned.route && <>
+        <Polyline positions={planned.route.positions} pathOptions={{ color: "#fff", weight: 9, opacity: 0.9 }} interactive={false} />
+        <Polyline positions={planned.route.positions} pathOptions={{ color: "#2563eb", weight: 5, opacity: 0.9, className: "planned-route" }} interactive={false} />
+      </>}
+      {destinationPoint && <Marker position={[destinationPoint.latitude, destinationPoint.longitude]} icon={destinationIcon} title="Điểm giao hàng" alt="Điểm giao hàng">
+        <Popup>Điểm giao hàng · {destination.address}</Popup>
+      </Marker>}
+      <Marker position={[point.latitude, point.longitude]} icon={stale ? driverIcons.stale : driverIcons.live} title="Vị trí tài xế" alt="Vị trí tài xế" zIndexOffset={1000}>
         <Popup>Tài xế · {point.speedKmh ?? "—"} km/h</Popup>
-      </CircleMarker>
-      <FollowDriver latitude={point.latitude} longitude={point.longitude} />
+      </Marker>
+      <TrackingViewport latitude={point.latitude} longitude={point.longitude} positions={planned.route?.positions} destination={destinationPoint} />
     </MapContainer>}
   </section>;
 }
