@@ -15,7 +15,9 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.tools.json",
-    "start": "node dist/server.js"
+    "start": "node dist/server.js",
+    "outbox": "node dist/outbox-publisher.js",
+    "outbox:dev": "tsx src/outbox-publisher.ts"
   },
   "keywords": [],
   "author": "",

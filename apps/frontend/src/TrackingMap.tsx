@@ -143,7 +143,8 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
       <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
       {planned.route && <>
         <Polyline positions={planned.route.positions} pathOptions={{ color: "#fff", weight: 9, opacity: 0.9 }} interactive={false} />
-        <Polyline positions={planned.route.positions} pathOptions={{ color: "#2563eb", weight: 5, opacity: 0.9, className: "planned-route" }} interactive={false} />
+        {/* Leaflet reads className when creating the SVG path, before pathOptions applies. */}
+        <Polyline positions={planned.route.positions} className="planned-route" pathOptions={{ color: "#2563eb", weight: 5, opacity: 0.9 }} interactive={false} />
       </>}
       {destinationPoint && <Marker position={[destinationPoint.latitude, destinationPoint.longitude]} icon={destinationIcon} title="Điểm giao hàng" alt="Điểm giao hàng">
         <Popup>Điểm giao hàng · {destination.address}</Popup>
