@@ -1,0 +1,80 @@
+name: GPS and tracking checks
+on:
+  push:
+    branches: [feature/gps-tracking]
+  pull_request:
+    paths:
+      - 'apps/**'
+      - 'database/migrations/**'
+      - 'compose*.yaml'
+      - 'docs/api/**'
+      - 'docs/gps-deployment.md'
+      - '.github/workflows/gps-checks.yml'
+permissions:
+  contents: read
+jobs:
+  gps:
+    # Keep the browser test OS stable when ubuntu-latest changes.
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: apps/core-api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/core-api/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: npm test
+      - name: Start isolated GPS test infrastructure
+        run: docker compose -f test/compose.yaml up -d --wait
+      - run: npm run test:integration:gps
+      - name: Install frontend dependencies for GPS browser E2E
+        run: npm ci --prefix ../frontend
+      - name: Install isolated Chromium for GPS browser E2E
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if npx playwright install --with-deps chromium; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::Chromium installation failed after 3 attempts."
+              exit 1
+            fi
+            echo "::warning::Chromium installation failed (attempt $attempt/3); retrying in 15 seconds."
+            sleep 15
+          done
+      - run: npm run test:e2e:gps
+      - name: Build and start production API and GPS worker containers
+        run: docker compose -f test/compose.yaml -f test/compose.containers.yaml up -d --build --wait
+      - name: Run browser E2E against production containers
+        run: npm run test:e2e:gps
+        env:
+          GPS_E2E_CONTAINERS: '1'
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose -f test/compose.yaml -f test/compose.containers.yaml logs --tail=100
+      - name: Stop isolated test containers
+        if: always()
+        run: docker compose -f test/compose.yaml -f test/compose.containers.yaml down
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run lint

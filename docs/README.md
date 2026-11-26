@@ -9,6 +9,11 @@ Bộ tài liệu đặc tả, thiết kế, giao tiếp, dữ liệu, kiểm th�
 - [Non-Functional Requirements (NFR)](requirements/NFR-Logistics-Delivery-Platform.md)
 - [Use Case Diagram](requirements/Use-Case-Diagram.md)
 
+### GPS Tracking — Hoàng Linh
+
+- [Tài liệu yêu cầu người dùng (URD)](gps-tracking/URD_GPS_Tracking_Hoang_Linh.md)
+- [Đặc tả yêu cầu phần mềm (SRS)](gps-tracking/SRS_GPS_Tracking_Hoang_Linh.md)
+
 ## 2. Kiến trúc và thiết kế
 
 - [System Architecture](architecture/System-Architecture.md)

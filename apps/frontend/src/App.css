@@ -52,5 +52,19 @@ td { font-size: 14px; }
 .detail-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; padding: 24px; margin: 0; }
 .detail-grid dt { font-size: 12px; color: #64748b; margin-bottom: 6px; }
 .detail-grid dd { margin: 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.tracking-panel { border-top: 1px solid #e5e7eb; }
+.tracking-info { padding: 0 24px; color: #475569; font-size: 14px; }
+.tracking-stale { color: #b45309; }
+.tracking-map { height: 380px; width: 100%; border-radius: 0 0 12px 12px; z-index: 0; }
+.driver-marker { color: #2563eb; background: transparent; border: 0; }
+.driver-marker svg { display: block; overflow: visible; filter: drop-shadow(0 3px 4px rgb(15 23 42 / 25%)); }
+.driver-marker-stale { color: #b45309; }
+.driver-marker:focus-visible { outline: 3px solid #0f172a; outline-offset: 3px; border-radius: 12px; }
+.destination-marker { background: transparent; border: 0; filter: drop-shadow(0 2px 3px rgb(15 23 42 / 25%)); }
+.destination-marker:focus-visible { outline: 3px solid #0f172a; outline-offset: 3px; border-radius: 12px; }
+.route-info { margin: 12px 0 16px; }
+.route-info p { margin: 6px 0; }
+.route-line-key { display: inline-block; width: 24px; height: 4px; margin-right: 8px; vertical-align: middle; background: #2563eb; border-radius: 4px; }
+.route-note { font-size: 12px; color: #64748b; }
 @media (max-width: 800px) { .summary-grid { grid-template-columns: repeat(2, 1fr); } .detail-grid { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 480px) { .summary-grid, .detail-grid { grid-template-columns: 1fr; } .header-content { align-items: flex-start; } .environment-badge { display: none; } .page-heading h2 { font-size: 24px; } .auth-controls { flex-direction: column; } .panel-heading-flex { align-items: flex-start; flex-direction: column; } }

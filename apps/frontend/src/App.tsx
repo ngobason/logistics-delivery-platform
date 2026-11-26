@@ -1,13 +1,8 @@
 import { useEffect, useState } from "react";
 import "./App.css";
-
-type ShipmentStatus =
-  | "CREATED"
-  | "ASSIGNED"
-  | "PICKED_UP"
-  | "IN_TRANSIT"
-  | "DELIVERED"
-  | "FAILED_DELIVERY";
+import { TrackingMap } from "./TrackingMap";
+import type { Coordinates } from "./delivery-route";
+import { statuses, statusLabels, type ShipmentStatus } from "./shipment-status";
 
 type Shipment = {
   id: string;
@@ -17,8 +12,8 @@ type Shipment = {
   currentStatus: ShipmentStatus;
   driverId: string | null;
   customerId: string;
-  pickup: { address: string };
-  dropoff: { address: string };
+  pickup: { address: string; coordinates: Coordinates };
+  dropoff: { address: string; coordinates: Coordinates };
   weightKg: number;
   version: number;
   createdAt: string;
@@ -33,23 +28,6 @@ type ShipmentPage = {
 };
 
 const PAGE_SIZE = 10;
-const statuses: ShipmentStatus[] = [
-  "CREATED",
-  "ASSIGNED",
-  "PICKED_UP",
-  "IN_TRANSIT",
-  "DELIVERED",
-  "FAILED_DELIVERY",
-];
-const statusLabels: Record<ShipmentStatus, string> = {
-  CREATED: "Mới tạo",
-  ASSIGNED: "Đã phân công",
-  PICKED_UP: "Đã lấy hàng",
-  IN_TRANSIT: "Đang vận chuyển",
-  DELIVERED: "Đã giao",
-  FAILED_DELIVERY: "Giao thất bại",
-};
-
 function formatDate(value: string | null): string {
   return value ? new Date(value).toLocaleString("vi-VN") : "—";
 }
@@ -73,13 +51,14 @@ function App() {
     "ALL",
   );
   const [detail, setDetail] = useState<Shipment | null>(null);
+  const [trackingVersion, setTrackingVersion] = useState(0);
   const [loading, setLoading] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    fetch("/health")
+    fetch("/api/v1/health")
       .then((response) => {
         if (!response.ok) throw new Error("Backend unavailable");
         return response.json();
@@ -89,6 +68,26 @@ function App() {
       })
       .catch(() => setBackendStatus("offline"));
   }, []);
+
+  useEffect(() => {
+    if (!detail || trackingVersion <= detail.version) return;
+    const controller = new AbortController();
+    const id = detail.id;
+    async function refreshDetails() {
+      try {
+        const response = await fetch(`/api/v1/shipments/${id}`, {
+          headers: { Authorization: `Bearer ${token.trim()}` }, signal: controller.signal,
+        });
+        if (!response.ok) return;
+        const fresh = await response.json() as Shipment;
+        if (controller.signal.aborted) return;
+        setDetail(current => current?.id === id && fresh.version > current.version ? fresh : current);
+        setShipments(current => current.map(shipment => shipment.id === id && fresh.version > shipment.version ? fresh : shipment));
+      } catch { /* Live tracking remains available if refreshing shipment details fails. */ }
+    }
+    void refreshDetails();
+    return () => controller.abort();
+  }, [detail, token, trackingVersion]);
 
   async function loadShipments(
     nextOffset = 0,
@@ -130,6 +129,7 @@ function App() {
   async function openDetails(id: string) {
     setDetailLoading(true);
     setDetail(null);
+    setTrackingVersion(0);
     setError("");
     try {
       const response = await fetch(`/api/v1/shipments/${id}`, {
@@ -335,6 +335,7 @@ function App() {
               <div><dt>Ngày giao thành công</dt><dd>{formatDate(detail.deliveredAt)}</dd></div>
               <div><dt>Phiên bản</dt><dd>{detail.version}</dd></div>
             </dl>
+            <TrackingMap key={`${detail.id}:${token}`} shipmentId={detail.id} token={token} destination={detail.dropoff} onVersionChange={setTrackingVersion} />
           </section>
         )}
       </main>

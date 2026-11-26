@@ -1,0 +1,20 @@
+---
+description: Share current main documentation, AGENTS.md and approved GPS requirements while keeping notes and artifacts local
+alwaysApply: true
+---
+
+# Shared documentation policy
+
+- Ignore Markdown by default with `*.[mM][dD]` in the root `.gitignore`.
+- Add explicit exceptions for every exact Markdown path present on current main, including AGENTS.md. Do not allow entire directories or all README files.
+- Preserve the user's explicit approval to track these two additional requirements documents:
+  - `docs/gps-tracking/URD_GPS_Tracking_Hoang_Linh.md`
+  - `docs/gps-tracking/SRS_GPS_Tracking_Hoang_Linh.md`
+- When synchronizing documentation from main, update the exact path exceptions to match main.
+- Keep study notes and miscellaneous Markdown local and ignored. AGENTS.md is shared and must not be ignored.
+- When a new document is explicitly approved for sharing, add its exact path exception in the same change. Do not silently ignore approved new docs/ Markdown.
+- If Markdown outside main's documentation and the two approved paths is already tracked, use `git rm --cached` to untrack it while preserving local files.
+- Keep generated reports, screenshots and logs under the ignored reports/ directory. Use relative image links in Markdown reports.
+- Before committing, inspect staged changes and limit Markdown paths to documentation on main and the two approved requirements; exclude local notes and generated artifacts.
+- Before pushing for merge, fetch origin, incorporate current origin/main without rewriting history, and inspect the complete diff against origin/main. Preserve main's documentation and agent instructions; stage only intended paths, never generated evidence or secrets. Run relevant checks and clearly separate verified results from unverified claims.
+- Do not rewrite Git history or create a pull request without explicit user authorization.

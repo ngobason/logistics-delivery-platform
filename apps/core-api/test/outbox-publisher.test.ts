@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import type { ConfirmChannel } from "amqplib";
+import type { ConfirmChannel, Options } from "amqplib";
 import {
   Broker,
   BrokerPublishError,
@@ -95,10 +95,10 @@ test("builds an AMQP URL for the default and custom virtual host", () => {
 });
 
 test("publishes persistent JSON and resolves after broker confirm", async () => {
-  let options: Record<string, unknown> | undefined;
+  let options: Options.Publish | undefined;
   const channel = fakeChannel((_exchange, _key, _body, publishOptions, callback) => {
     options = publishOptions;
-    callback?.(null);
+    callback?.(null, {});
     return true;
   });
   await publishWithConfirm(channel, message, 100);
@@ -111,7 +111,7 @@ test("rejects a returned message even when confirm succeeds", async () => {
   const channel = fakeChannel((_exchange, _key, _body, _options, callback) => {
     queueMicrotask(() => {
       channel.emit("return", { properties: { messageId: "event-id" } });
-      callback?.(null);
+      callback?.(null, {});
     });
     return true;
   });
@@ -123,7 +123,7 @@ test("rejects a returned message even when confirm succeeds", async () => {
 
 test("surfaces broker publish errors", async () => {
   const channel = fakeChannel((_exchange, _key, _body, _options, callback) => {
-    callback?.(new Error("broker unavailable"));
+    callback?.(new Error("broker unavailable"), {});
     return true;
   });
   await assert.rejects(
@@ -216,7 +216,7 @@ test("confirms a message, updates PUBLISHED, and commits with exact parameters",
   };
   const db = { connect: async () => client };
   const channel = fakeChannel((_exchange, _key, _body, _options, callback) => {
-    callback?.(null);
+    callback?.(null, {});
     return true;
   });
   assert.equal(await publishBatch(db as never, channel, config), 1);
@@ -228,7 +228,7 @@ test("confirms a message, updates PUBLISHED, and commits with exact parameters",
 test("records retry for a broker error and releases the transaction", async () => {
   const { db, calls } = fakeDb([message]);
   const channel = fakeChannel((_exchange, _key, _body, _options, callback) => {
-    callback?.(new Error("connection lost"));
+    callback?.(new Error("connection lost"), {});
     return true;
   });
   await assert.rejects(
@@ -259,7 +259,7 @@ test("keeps a failed message pending and schedules its next retry", async () => 
     release: () => undefined,
   };
   const channel = fakeChannel((_exchange, _key, _body, _options, callback) => {
-    callback?.(new Error("broker unavailable"));
+    callback?.(new Error("broker unavailable"), {});
     return true;
   });
   await assert.rejects(
@@ -323,7 +323,7 @@ test("commits A as PUBLISHED, retries only B, and leaves later messages untouche
   let publishes = 0;
   const channel = fakeChannel((_exchange, _key, _body, _options, callback) => {
     publishes += 1;
-    callback?.(publishes === 1 ? null : new Error("broker unavailable"));
+    callback?.(publishes === 1 ? null : new Error("broker unavailable"), {});
     return true;
   });
   await assert.rejects(
@@ -363,7 +363,7 @@ test("uses one released DB client on Broker failure, compatible with Pool max=1"
     publishBatch(
       db as never,
       fakeChannel((_exchange, _key, _body, _options, callback) => {
-        callback?.(new Error("connection lost"));
+        callback?.(new Error("connection lost"), {});
         return true;
       }),
       config
@@ -397,7 +397,7 @@ test("redelivers after DB rollback with the original eventId", async () => {
   };
   const channel = fakeChannel((_exchange, _key, body, _options, callback) => {
     publishedEventIds.push(JSON.parse(body.toString()).eventId);
-    callback?.(null);
+    callback?.(null, {});
     return true;
   });
   await assert.rejects(
