@@ -21,22 +21,65 @@ Thumbs.db
 *.cache
 *.gps-buffer.json
 
-# Markdown is local by default; share main docs and explicitly approved exact paths.
+# Markdown is local by default; share exact main paths and approved GPS docs.
 *.[mM][dD]
-!/README.md
+!/AGENTS.md
 !/apps/frontend/README.md
-!/docs/README.md
-!/docs/adr/ADR-01 - Hybrid Architecture.md
-!/docs/adr/ADR-02 - Data Storage.md
-!/docs/adr/ADR-03 - RabbitMQ.md
+!/docs/api/API-Documentation.md
 !/docs/api/event-contract.md
-!/docs/architecture/Container Architecture.md
-!/docs/architecture/System Context.md
-!/docs/database/erd.md
-!/docs/requirements/Functional Requirements.md
-!/docs/requirements/Workload & NFR.md
-!/docs/gps-tracking/URD_GPS_Tracking_Hoang_Linh.md
+!/docs/architecture/Sequence-Diagrams.md
+!/docs/architecture/System-Architecture.md
+!/docs/database/Database-Design.md
+!/docs/features/delivery-exceptions/design.md
+!/docs/features/delivery-exceptions/requirements.md
+!/docs/features/delivery-exceptions/tasks.md
+!/docs/features/delivery-history/design.md
+!/docs/features/delivery-history/requirements.md
+!/docs/features/delivery-history/tasks.md
+!/docs/features/dispatch/design.md
+!/docs/features/dispatch/requirements.md
+!/docs/features/dispatch/tasks.md
+!/docs/features/eta-estimation/design.md
+!/docs/features/eta-estimation/requirements.md
+!/docs/features/eta-estimation/tasks.md
+!/docs/features/gps-ingestion/design.md
+!/docs/features/gps-ingestion/requirements.md
+!/docs/features/gps-ingestion/tasks.md
+!/docs/features/gps-processing/design.md
+!/docs/features/gps-processing/requirements.md
+!/docs/features/gps-processing/tasks.md
+!/docs/features/identity-access/design.md
+!/docs/features/identity-access/requirements.md
+!/docs/features/identity-access/tasks.md
+!/docs/features/live-tracking/design.md
+!/docs/features/live-tracking/requirements.md
+!/docs/features/live-tracking/tasks.md
+!/docs/features/notifications/design.md
+!/docs/features/notifications/requirements.md
+!/docs/features/notifications/tasks.md
+!/docs/features/outbox-publishing/design.md
+!/docs/features/outbox-publishing/requirements.md
+!/docs/features/outbox-publishing/tasks.md
+!/docs/features/shipment-management/design.md
+!/docs/features/shipment-management/requirements.md
+!/docs/features/shipment-management/tasks.md
+!/docs/features/shipment-status/design.md
+!/docs/features/shipment-status/requirements.md
+!/docs/features/shipment-status/tasks.md
 !/docs/gps-tracking/SRS_GPS_Tracking_Hoang_Linh.md
+!/docs/gps-tracking/URD_GPS_Tracking_Hoang_Linh.md
+!/docs/operations/Deployment-Guide.md
+!/docs/README.md
+!/docs/requirements/BRD-Logistics-Delivery-Platform.md
+!/docs/requirements/FRD-Logistics-Delivery-Platform.md
+!/docs/requirements/NFR-Logistics-Delivery-Platform.md
+!/docs/requirements/Use-Case-Diagram.md
+!/docs/templates/features/design.md
+!/docs/templates/features/requirements.md
+!/docs/templates/features/tasks.md
+!/docs/testing/Test-Cases.md
+!/docs/testing/Test-Plan.md
+!/README.md
 
 # Keep generated reports and evidence local.
 /reports/

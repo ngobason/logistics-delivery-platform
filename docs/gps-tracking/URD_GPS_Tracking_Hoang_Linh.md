@@ -8,9 +8,9 @@
 
 **Người thực hiện:** Hoàng Linh
 
-**Phiên bản:** 1.0
+**Phiên bản:** 1.1
 
-**Ngày:** 16/11/2026
+**Ngày:** 26/11/2026
 
 ## 1 Mục đích và phạm vi
 
@@ -306,7 +306,8 @@ Phân hệ được nghiệm thu về chức năng khi thỏa các điều kiệ
 
 ## 8 Căn cứ đối chiếu
 
-- [Yêu cầu chức năng chung của dự án](../../docs/requirements/Functional%20Requirements.md), đặc biệt UC04 và UC05.
+- [Yêu cầu chức năng chung của dự án](../requirements/FRD-Logistics-Delivery-Platform.md), đặc biệt UC04 và UC05.
 - [Đặc tả phần mềm GPS Tracking](SRS_GPS_Tracking_Hoang_Linh.md).
-- [Kết quả luồng kiểm thử thực tế](../../reports/gps-flow-video/result.json).
-- [Video luồng GPS Tracking](../../reports/gps-flow-video/luong-gps-thuc-te.webm).
+- [Bằng chứng và giới hạn kiểm chứng](SRS_GPS_Tracking_Hoang_Linh.md#92-kiểm-thử-và-bằng-chứng).
+
+Ngày 26/11/2026 đã kiểm tra hai tệp local `reports/gps-flow-video/result.json` và `reports/gps-flow-video/luong-gps-thuc-te.webm` có tồn tại. Đây là artifact của lần chạy ngày 16/11/2026, nằm trong thư mục bị ignore và không có trong bản clone Git; chưa có URL chia sẻ video cho người review. JSON ghi PASS nhưng nội dung video chưa được xem lại trong lần rà soát này, và kết quả cũ không xác nhận code hiện tại đã vượt integration/E2E. Kết quả chạy lại và các mục chưa xác minh được ghi trong SRS mục 9.2–9.3; các điều kiện ở mục 7 vẫn là tiêu chí nghiệm thu.

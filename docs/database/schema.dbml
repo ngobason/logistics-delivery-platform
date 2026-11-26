@@ -1,6 +1,6 @@
 Project logistics_delivery_platform {
   database_type: 'PostgreSQL'
-  Note: 'PostgreSQL + PostGIS schema for Logistics & Delivery Platform'
+  Note: 'PostgreSQL + PostGIS. Physical CHECK constraints, partial indexes and partition definitions are specified by migrations 001_initial_schema.sql and 002_gps_tracking.sql.'
 }
 
 Table users {
@@ -117,8 +117,34 @@ Table outbox_messages {
 
 Ref: users.id - drivers.user_id [delete: restrict]
 Ref: shipments.customer_id > users.id [delete: restrict]
-Ref: shipments.driver_id >? drivers.id [delete: restrict]
+Ref: shipments.driver_id > drivers.id [delete: restrict]
 Ref: shipment_events.shipment_id > shipments.id [delete: restrict]
 Ref: driver_location_history.driver_id > drivers.id [delete: restrict]
-Ref: driver_location_history.shipment_id >? shipments.id [delete: restrict]
+Ref: driver_location_history.shipment_id > shipments.id [delete: restrict]
 Ref: outbox_messages.shipment_id > shipments.id [delete: restrict]
+
+
+Table gps_processed_events {
+  event_id uuid [pk, not null]
+  driver_id uuid [not null]
+  payload jsonb [not null]
+  processed_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+}
+
+Table driver_latest_locations {
+  driver_id uuid [pk, not null]
+  event_id uuid [not null]
+  shipment_id uuid
+  recorded_at timestamptz [not null]
+  sequence_number bigint [not null, note: 'CHECK (sequence_number >= 0)']
+  payload jsonb [not null]
+
+  indexes {
+    shipment_id [name: 'idx_latest_location_shipment']
+  }
+}
+
+Ref: gps_processed_events.driver_id > drivers.id
+Ref: drivers.id - driver_latest_locations.driver_id
+Ref: driver_latest_locations.event_id > gps_processed_events.event_id
+Ref: driver_latest_locations.shipment_id > shipments.id

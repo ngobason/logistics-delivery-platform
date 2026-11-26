@@ -2,7 +2,7 @@
 
 > **Phạm vi:** Hợp đồng sự kiện nghiệp vụ của **Core Shipment & Dispatch** được phát qua **Transactional Outbox → RabbitMQ**.
 > **Định dạng:** JSON, `schemaVersion = 1`.
-> **Tài liệu liên quan:** [Container Architecture](<../architecture/Container Architecture.md>) · [ADR-03 – RabbitMQ](<../adr/ADR-03 - RabbitMQ.md>) · [Functional Requirements](<../requirements/Functional Requirements.md>) · [REST API (OpenAPI)](openapi.yaml).
+> **Tài liệu liên quan:** [System Architecture](../architecture/System-Architecture.md) · [Functional Requirements](../requirements/FRD-Logistics-Delivery-Platform.md) · [REST API (OpenAPI)](openapi.yaml).
 
 ## 1. Mục đích và ranh giới
 

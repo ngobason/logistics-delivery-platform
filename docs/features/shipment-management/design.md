@@ -1,0 +1,217 @@
+# Shipment Management – Technical Design
+
+## 1. Kiến trúc chức năng
+
+Shipment Management là một phần của Core API (Node.js, Express, TypeScript). Chức năng sử dụng PostgreSQL/PostGIS làm nguồn dữ liệu chuẩn và PostgreSQL transaction để bảo toàn tính nhất quán giữa vận đơn, lịch sử sự kiện và Outbox. Giao tiếp REST sử dụng JSON và JWT Bearer.
+
+| Thành phần | Trách nhiệm | Mã nguồn |
+|---|---|---|
+| Shipment Create Router | Xác thực, kiểm tra yêu cầu, phân quyền và tạo vận đơn | `apps/core-api/src/shipments.ts` |
+| Shipment List Router | Lọc, phân trang và truy vấn danh sách theo quyền | `apps/core-api/src/shipments-list.ts` |
+| Shipment Read Router | Kiểm tra quyền đối tượng, trả chi tiết | `apps/core-api/src/shipments-read.ts` |
+| Shipment Mapper | Truy vấn và chuyển dữ liệu DB thành đối tượng `Shipment` | `readShipment()` trong `shipments.ts` |
+| Database Pool | Quản lý kết nối PostgreSQL | `apps/core-api/src/db.ts` |
+| HTTP Server | Đăng ký các router | `apps/core-api/src/server.ts` |
+| Outbox Publisher | Phát sự kiện sau khi transaction đã commit | `apps/core-api/src/outbox-publisher.ts` |
+
+Chức năng ghi và tra cứu vận đơn không thực hiện trực tiếp publish RabbitMQ trong vòng đời HTTP request. Outbox Publisher xử lý phát sự kiện độc lập.
+
+## 2. REST API
+
+| Operation | Endpoint | Quyền | Thành công |
+|---|---|---|---|
+| Create Shipment | `POST /api/v1/shipments` | `CUSTOMER`, `DISPATCHER` | `201 Shipment` |
+| List Shipments | `GET /api/v1/shipments` | `CUSTOMER`, `DISPATCHER`, `ADMIN` | `200 {data,total,limit,offset}` |
+| Get Shipment | `GET /api/v1/shipments/{shipmentId}` | Chủ vận đơn, tài xế được gán, `DISPATCHER`, `ADMIN` | `200 Shipment` |
+
+Tất cả các operation yêu cầu `Authorization: Bearer <JWT>`. Tạo vận đơn yêu cầu thêm `Idempotency-Key`. Các request/response tuân theo schema `CreateShipmentRequest` và `Shipment` của OpenAPI.
+
+### 2.1. Cấu trúc đối tượng Shipment
+
+Các thuộc tính API chính:
+
+```text
+id, trackingCode, customerId, driverId,
+recipientName, recipientPhone,
+pickup: { address, coordinates: { latitude, longitude } },
+dropoff: { address, coordinates: { latitude, longitude } },
+weightKg, currentStatus,
+estimatedDeliveryAt, promisedDeliveryAt, lateRisk, version,
+createdAt, updatedAt, deliveredAt
+```
+
+Các trường thời gian được xuất thành chuỗi ISO 8601 khi có giá trị, nếu không có thì trả `null` theo schema. Trọng lượng từ PostgreSQL `NUMERIC` được chuyển thành number. Tọa độ được lấy bằng `ST_X/ST_Y` trên hình học PostGIS.
+
+## 3. Xác thực và phân quyền
+
+1. Đọc `JWT_SECRET` từ cấu hình môi trường; xác minh JWT bằng thuật toán `HS256`.
+2. Kiểm tra claim `sub` có định dạng UUID.
+3. Đối chiếu `sub` với bảng `users`, yêu cầu `is_active = true`.
+4. Áp dụng quyền theo endpoint:
+   - Create: `CUSTOMER` tạo cho mình; `DISPATCHER` chỉ định `customerId`.
+   - List: `CUSTOMER` được lọc bởi `shipments.customer_id = sub`; `DISPATCHER` và `ADMIN` xem toàn bộ.
+   - Read: `ADMIN`/`DISPATCHER` được xem; `CUSTOMER` có `customer_id = sub`; `DRIVER` có `drivers.user_id = sub` và `drivers.id = shipments.driver_id`.
+
+JWT được **xác minh**, không được cấp phát bởi Shipment Management. Tài khoản không hoạt động bị từ chối tại backend.
+
+## 4. Kiểm tra dữ liệu đầu vào
+
+Sử dụng Zod `strictObject` cho request tạo vận đơn và các đối tượng địa điểm/tọa độ. Các chuỗi người nhận và địa chỉ được trim; kiểm tra chiều dài, latitude [-90, 90], longitude [-180, 180], `weightKg > 0`. `promisedDeliveryAt` tùy chọn, cho phép `null` hoặc chuỗi ISO datetime có offset. Các thuộc tính không khai báo bị loại bỏ bằng lỗi validation, không được âm thầm ghi vào database.
+
+`shipmentId` của GET chi tiết phải là UUID. Tham số `status` của danh sách thuộc một trong sáu trạng thái. `limit` và `offset` chỉ nhận chuỗi chữ số nguyên không âm dạng chuẩn; `limit` từ 1 đến 100 (mặc định 20), `offset` từ 0 đến 2147483647 (mặc định 0).
+
+## 5. Thiết kế dữ liệu
+
+### 5.1. Bảng `shipments`
+
+Các cột được thao tác trực tiếp trong luồng tạo:
+
+| Nhóm dữ liệu | Cột |
+|---|---|
+| Định danh | `id` UUID, `tracking_code` UNIQUE |
+| Quan hệ | `customer_id` → `users.id`, `driver_id` → `drivers.id` (nullable) |
+| Thông tin người nhận | `recipient_name`, `recipient_phone`, `weight_kg` |
+| Điểm lấy/giao | `pickup_address`, `dropoff_address`, `pickup_geom`, `dropoff_geom` (`GEOGRAPHY(POINT,4326)`) |
+| Vòng đời | `current_status`, `version`, `late_risk`, `estimated_delivery_at`, `promised_delivery_at`, `delivered_at` |
+| Thời điểm | `created_at`, `updated_at` |
+
+Khi tạo, PostgreSQL tự cấp UUID và giá trị mặc định `CREATED`, `version=0`, `late_risk=false`; `driver_id` và `delivered_at` chưa có giá trị. Mã tracking có dạng `LGS-<milliseconds>-<8 hexadecimal uppercase>`; ràng buộc UNIQUE là lớp bảo vệ cuối cùng.
+
+Tọa độ được ghi bằng `ST_SetSRID(ST_MakePoint(longitude, latitude), 4326)::geography`. Thứ tự `longitude, latitude` tại `ST_MakePoint` khác thứ tự trường JSON `latitude, longitude`.
+
+### 5.2. Bảng `shipment_events`
+
+Ghi một bản ghi khi tạo vận đơn: `event_id` UUID, `shipment_id`, `idempotency_key` UNIQUE, `event_type='SHIPMENT_CREATED'`, `from_status=NULL`, `to_status='CREATED'`, `occurred_at`, `payload` JSONB. `payload` chứa `requestHash` và dữ liệu nghiệp vụ của sự kiện.
+
+### 5.3. Bảng `outbox_messages`
+
+Ghi một bản ghi Outbox với `shipment_id`, `event_type='SHIPMENT_CREATED'`, `routing_key='shipment.created'` và `payload` JSONB theo event envelope:
+
+```json
+{
+  "eventId": "550e8400-e29b-41d4-a716-446655440001",
+  "eventType": "SHIPMENT_CREATED",
+  "schemaVersion": 1,
+  "shipmentId": "550e8400-e29b-41d4-a716-446655440002",
+  "shipmentVersion": 0,
+  "occurredAt": "2026-10-22T10:00:00Z",
+  "data": {
+    "trackingCode": "LGS-1790000000000-AC24E3F1",
+    "customerId": "550e8400-e29b-41d4-a716-446655440003",
+    "status": "CREATED"
+  }
+}
+```
+
+Dữ liệu và kiểu cột dựa trên `database/migrations/001_initial_schema.sql`. Event envelope được quy định chung bởi hợp đồng sự kiện nghiệp vụ.
+
+## 6. Transaction tạo vận đơn và Idempotency
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Client
+    participant API as Shipment Create Router
+    participant DB as PostgreSQL
+    participant Outbox as Outbox Publisher
+    participant MQ as RabbitMQ
+    Client->>API: POST /api/v1/shipments + JWT + Idempotency-Key
+    API->>API: Kiểm tra schema và JWT
+    API->>DB: BEGIN transaction
+    API->>DB: Kiểm tra user, role và Customer
+    API->>DB: Advisory lock theo Idempotency-Key
+    API->>DB: Tra cứu shipment_events.idempotency_key
+    alt Khóa đã tồn tại, cùng requestHash
+        DB-->>API: shipment_id
+        API->>DB: Đọc Shipment và COMMIT
+        API-->>Client: 201 Shipment đã tạo trước đó
+    else Khóa đã tồn tại, khác requestHash
+        API->>DB: ROLLBACK
+        API-->>Client: 409 IDEMPOTENCY_CONFLICT
+    else Lệnh mới
+        API->>DB: INSERT shipments
+        API->>DB: INSERT shipment_events
+        API->>DB: INSERT outbox_messages
+        API->>DB: COMMIT
+        API-->>Client: 201 Shipment mới
+    end
+    Note over DB,Outbox: Sau khi transaction đã commit
+    Outbox->>DB: Đọc Outbox cần phát
+    Outbox->>MQ: Publish shipment.created
+```
+
+**Cơ chế chống trùng:**
+
+- `Idempotency-Key` được trim và giới hạn tối đa 128 ký tự.
+- `requestHash` là SHA-256 của JSON gồm `actorId`, `customerId` đã xác định và `body` đã qua Zod parsing.
+- `pg_advisory_xact_lock(hashtext(key)::bigint)` tuần tự hóa các request đồng thời dùng cùng khóa.
+- `shipment_events.idempotency_key` có UNIQUE để đảm bảo tính toàn vẹn ở tầng lưu trữ.
+- Nếu trùng khóa và cùng requestHash, đọc lại vận đơn và trả `201` mà không phát sinh bản ghi mới.
+- Nếu trùng khóa nhưng requestHash khác, rollback và trả `409 IDEMPOTENCY_CONFLICT`.
+- Khóa idempotency là duy nhất trên bảng sự kiện chung; client phải tạo khóa mới cho từng lệnh nghiệp vụ khác nhau, kể cả khi gửi tới endpoint khác.
+
+Nếu bất cứ câu lệnh ghi nào thất bại trước COMMIT, transaction được rollback; HTTP thành công chỉ trả sau khi COMMIT hoàn tất. Outbox Publisher không nằm trong transaction của request HTTP và có thể phát lại sự kiện theo cơ chế at-least-once.
+
+## 7. Truy vấn danh sách và chi tiết
+
+### 7.1. Danh sách
+
+- Truy vấn `COUNT(*)` với cùng bộ lọc dùng để truy xuất trang dữ liệu.
+- Với `CUSTOMER`, luôn thêm `s.customer_id = <actorId>` vào WHERE.
+- Nếu có `status`, thêm `s.current_status = <status>`.
+- Trả dữ liệu theo `ORDER BY s.created_at DESC, s.id DESC`, `LIMIT` và `OFFSET`.
+- Chuyển từng hàng thành đối tượng `Shipment`, bổ sung tọa độ đọc qua `ST_X/ST_Y`.
+
+`COUNT` và truy vấn trang là hai câu SELECT riêng, sử dụng kết nối từ pool. Nếu có cập nhật đồng thời giữa hai truy vấn, tổng số và dữ liệu trang có thể phản ánh hai thời điểm khác nhau trong mức cô lập mặc định của PostgreSQL.
+
+### 7.2. Chi tiết
+
+- Kiểm tra UUID và JWT; lấy vai trò của `users`.
+- Tra cứu `shipments.customer_id`, `shipments.driver_id` và `drivers.user_id` để quyết định quyền truy cập đối tượng.
+- Không có bản ghi → `404 NOT_FOUND`; có bản ghi nhưng không có quyền → `403 FORBIDDEN`.
+- Nếu có quyền, dùng `readShipment(client, shipmentId)` trả đối tượng `Shipment`.
+
+## 8. Xử lý lỗi
+
+| HTTP | Mã lỗi ứng dụng thường gặp | Điều kiện |
+|---|---|---|
+| `400` | `INVALID_REQUEST` | Dữ liệu, `Idempotency-Key`, `shipmentId` hoặc query parameter không hợp lệ |
+| `400` | `INVALID_CUSTOMER` | Khách hàng được chỉ định không tồn tại, không thuộc vai trò Customer hoặc không hoạt động |
+| `401` | `UNAUTHORIZED` | Thiếu/sai token, tài khoản không hoạt động |
+| `403` | `FORBIDDEN` | Không đủ quyền tạo, liệt kê hoặc đọc vận đơn |
+| `404` | `NOT_FOUND` | Không có vận đơn khi truy vấn chi tiết |
+| `409` | `IDEMPOTENCY_CONFLICT`, `CONFLICT` | Khóa dùng sai hoặc vi phạm ràng buộc duy nhất khi tạo |
+| `500` | `SERVER_CONFIG_ERROR`, `INTERNAL_ERROR` | Thiếu cấu hình JWT hoặc lỗi server |
+| `503` | `DATABASE_UNAVAILABLE` | Không lấy được kết nối PostgreSQL |
+
+Response lỗi theo cấu trúc `{ "code": "...", "message": "..." }`. Thông tin lỗi nội bộ được ghi log server, không trả chi tiết SQL hoặc stack trace cho client.
+
+## 9. Thiết kế kiểm thử
+
+| Mục tiêu | Phương pháp | Yêu cầu |
+|---|---|---|
+| Quyền tạo vận đơn | API integration test với JWT và users trong DB | `SM-REQ-01`, `SM-REQ-02` |
+| Validation | Thử thiếu trường, kiểu dữ liệu sai, tọa độ ngoài miền, thuộc tính lạ | `SM-REQ-03` |
+| Mã tracking và giá trị khởi tạo | Đọc response và `shipments` | `SM-REQ-04` |
+| Atomicity và Outbox | Kiểm tra ba bảng và rollback khi có lỗi ghi | `SM-REQ-05` |
+| Retry/Idempotency | Gửi lặp đồng thời, thử đổi payload cùng khóa | `SM-REQ-06` |
+| Quyền danh sách | Tạo hai Customer và đối chiếu tập bản ghi trả về | `SM-REQ-07` |
+| Filter/pagination | Thử status, limit, offset, thứ tự và tổng số | `SM-REQ-08` |
+| Quyền chi tiết | Thử chủ vận đơn, tài xế được gán, Dispatcher/Admin và người ngoài | `SM-REQ-09` |
+| Mapping response | Đối chiếu hình dạng JSON, thời gian, PostGIS latitude/longitude | `SM-REQ-10` |
+| Hiệu năng tạo vận đơn | Kiểm thử tải API tạo vận đơn trong kịch bản 20–50 request/giây theo Test Plan; đo p95, throughput, tỷ lệ lỗi và kiểm tra dữ liệu sau ghi | `NFR04`, `TC-NFR-04`; p95 ≤ 250 ms |
+
+Kiểm thử tích hợp phải sử dụng PostgreSQL có PostGIS và migration thực tế. Việc giả lập một vài query không thay thế các kiểm tra ràng buộc dữ liệu, transaction và PostGIS.
+
+## 10. Ranh giới thay đổi và truy vết yêu cầu
+
+| Điểm thiết kế | File xử lý | Bất biến bảo toàn | Yêu cầu |
+|---|---|---|---|
+| Tạo vận đơn và xác thực | `apps/core-api/src/shipments.ts` | JWT HS256; Customer chỉ tạo cho mình; schema Zod nghiêm ngặt | `SM-REQ-01`–`SM-REQ-03` |
+| Transaction tạo vận đơn | `apps/core-api/src/shipments.ts` | `shipments` + `shipment_events` + `outbox_messages` commit/rollback cùng nhau | `SM-REQ-04`, `SM-REQ-05` |
+| Chống lặp lệnh | `apps/core-api/src/shipments.ts` | `Idempotency-Key`, SHA-256 request hash và advisory transaction lock | `SM-REQ-06` |
+| Danh sách theo quyền | `apps/core-api/src/shipments-list.ts` | Customer không xem vận đơn người khác; pagination/filter nhất quán | `SM-REQ-07`, `SM-REQ-08` |
+| Chi tiết theo quyền đối tượng | `apps/core-api/src/shipments-read.ts` | Chỉ chủ vận đơn, tài xế được gán, Dispatcher, Admin được phép | `SM-REQ-09` |
+| Chuẩn hóa đối tượng `Shipment` | `apps/core-api/src/shipments.ts` (`readShipment`) | Tọa độ latitude/longitude đúng; nullable và datetime nhất quán | `SM-REQ-10` |
+
+Kiểm thử HTTP có DB thật cần môi trường test độc lập. `npm test` tại `apps/core-api` hiện chỉ chạy các file `test/*.test.ts`, vì vậy không được dùng kết quả của lệnh này để suy ra các yêu cầu tạo/đọc vận đơn đã được kiểm thử tích hợp nếu chưa có test tương ứng. Các bài kiểm thử tích hợp có thể nằm ở `apps/core-api/test/shipments.integration.ts` và chạy riêng bằng `npx tsx --test test/shipments.integration.ts` khi đã tạo test và chuẩn bị test DB.

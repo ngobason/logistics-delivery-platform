@@ -8,7 +8,7 @@
 
 **Người thực hiện:** Hoàng Linh
 
-**Phiên bản:** 1.1
+**Phiên bản:** 1.2
 
 **Ngày:** 26/11/2026
 
@@ -31,7 +31,9 @@ Nguồn GPS hoặc Simulator
   → REST API xác thực và kiểm tra dữ liệu
   → RabbitMQ xác nhận tiếp nhận
   → GPS Worker
-  → PostgreSQL và PostGIS lưu dữ liệu chuẩn
+  → PostgreSQL và PostGIS ghi ledger, lịch sử và upsert latest trong transaction
+  → SELECT latest chuẩn trong cùng transaction
+  → COMMIT PostgreSQL
   → Redis lưu vị trí nóng
   → RabbitMQ phát tracking update tới queue riêng của từng API instance
   → Tracking API và SSE
@@ -172,7 +174,7 @@ API chỉ kiểm tra quan hệ phân công và khoảng thời gian hợp lệ c
 - **FR-GPS-04.4:** Việc ghi ledger, lịch sử và vị trí mới nhất bền vững phải nằm trong cùng transaction PostgreSQL; lỗi trước commit phải rollback.
 - **FR-GPS-04.5:** Mỗi sự kiện mới hợp lệ được ghi lịch sử một lần, kể cả khi cũ hơn vị trí hiện tại. Điểm có mã sự kiện khác vẫn có thể là một bản ghi lịch sử khác dù tọa độ giống nhau.
 - **FR-GPS-04.6:** Upsert `driver_latest_locations` chỉ được thay bằng điểm mới hơn theo mục 3.4.
-- **FR-GPS-04.7:** Sau commit, worker phải đọc vị trí mới nhất chuẩn của các tài xế liên quan và cập nhật Redis; không dùng một message cũ được giao lại để ghi lùi Redis.
+- **FR-GPS-04.7:** Worker phải thực hiện đúng thứ tự `SELECT latest → COMMIT → cập nhật Redis`: đọc payload từ `driver_latest_locations` của các tài xế liên quan trong cùng transaction sau bước upsert, commit PostgreSQL thành công rồi mới dùng các payload đã đọc để cập nhật Redis. Khi xử lý giao lại cũng phải SELECT latest chuẩn, không dùng payload của message cũ để ghi lùi Redis. Nếu SELECT hoặc COMMIT lỗi thì không cập nhật Redis.
 - **FR-GPS-04.8:** Redis phải so sánh mốc thời gian và số thứ tự, cập nhật vị trí và chỉ mục bằng một thao tác Lua nguyên tử. Sau đó worker phải publish vị trí chuẩn tới RabbitMQ bằng hợp đồng tracking update tại mục 3.5 và chờ publisher confirm tối đa 5 giây. Publish không yêu cầu `mandatory` cho kênh live update vì không có queue SSE đang nghe là tình huống hợp lệ; hợp đồng `mandatory` của GPS ingestion vẫn giữ nguyên.
 - **FR-GPS-04.9:** Worker chỉ ACK sau khi xử lý bắt buộc, gồm cập nhật Redis và broker xác nhận tracking update nếu vị trí gắn vận đơn, thành công. PostgreSQL, Redis và RabbitMQ không nằm trong một distributed transaction; tính nhất quán sau lỗi được bảo đảm bằng giao lại và projection idempotent.
 - **FR-GPS-04.10:** Khi PostgreSQL đã commit nhưng Redis lỗi, lần xử lý lại phải có thể phục hồi Redis từ vị trí chuẩn mà không ghi trùng lịch sử.
@@ -398,6 +400,8 @@ Nhịp kiểm tra 5 giây, heartbeat 15 giây, gom lô 250 ms và cảnh báo 30
 
 ## 7 Tình huống và tiêu chí nghiệm thu
 
+Các mục AT dưới đây mô tả tiêu chí và mã nguồn kiểm thử liên quan, không phải bảng kết quả PASS. Tham chiếu video là bằng chứng lịch sử có giới hạn ở mục 9.2; trạng thái chạy lại trên code sau đồng bộ main được ghi riêng tại mục 9.3.
+
 ### AT-GPS-01 Xác thực và tiếp nhận
 
 Gửi request hợp lệ bằng tài xế được phân công: nhận 202 và danh sách eventId. Gửi thiếu token, token giả/hết hạn, tài khoản bị khóa, vai trò khách hàng, thêm `driverId` trong body, tọa độ sai hoặc vận đơn không được phân công: nhận mã từ chối đúng; dữ liệu sai không được xuất hiện như GPS đã xử lý hợp lệ.
@@ -476,7 +480,7 @@ Khách hàng gọi API bị 403. Điều phối viên truy vấn thấy tài x�
 
 GPS mới/cũ phải đổi màu và cảnh báo tương ứng; popup tài xế dùng được khi đứng trùng điểm giao. Khi SSE báo phiên bản cao hơn, chi tiết và dòng danh sách phải nhận trạng thái mới; không ghi đè bằng phiên bản cũ. Thử desktop và mobile, gồm thay đổi kích thước map: tuyến và các marker được căn lại, trang không tràn ngang. Khi đóng đơn, thời điểm giao và phiên bản trong chi tiết được cập nhật từ Core, không tự dựng ở client.
 
-**Căn cứ:** `delivery-route.spec.ts`, kiểm tra giao diện đã chạy và video thực tế. Ca độ cũ được kiểm tra bằng kịch bản smoke; không đánh đồng với phép đo độ trễ hệ thống.
+**Căn cứ:** `delivery-route.spec.ts` và artifact video lịch sử tại mục 9.2. Chưa chạy lại kiểm tra giao diện và smoke về độ cũ trong lần rà soát này; không đánh đồng với phép đo độ trễ hệ thống.
 
 ## 8 Truy vết URD sang SRS
 
@@ -509,8 +513,22 @@ GPS mới/cũ phải đổi màu và cảnh báo tương ứng; popup tài xế 
 - [Kiểm thử trình duyệt qua backend thật](../../apps/core-api/test/browser/gps.spec.ts).
 - [Kiểm thử dữ liệu tuyến đường](../../apps/core-api/test/delivery-route.test.ts).
 - [Kiểm thử giao diện tuyến và đồng bộ](../../apps/core-api/test/browser/delivery-route.spec.ts).
-- [Kết quả bản quay thực tế](../../reports/gps-flow-video/result.json), [Video](../../reports/gps-flow-video/luong-gps-thuc-te.webm).
+- Kết quả và video local: `reports/gps-flow-video/result.json`, `reports/gps-flow-video/luong-gps-thuc-te.webm` (đường dẫn từ gốc repository). Hai tệp nằm trong `reports/` bị ignore, không được commit và không có trong bản clone Git. Chưa có URL chia sẻ video hoặc artifact CI để người review truy cập; không dùng đường dẫn local làm liên kết bằng chứng trên GitHub.
 
-Bản quay thực tế đã xác nhận 15 điểm GPS duy nhất, năm trạng thái CREATED → ASSIGNED → PICKED_UP → IN_TRANSIT → DELIVERED, xử lý gửi trùng, phục hồi kết nối và giữ vị trí vận đơn sau khi giao. API, database, RabbitMQ, Redis, SSE và web chạy thật; GPS được mô phỏng và hành trình được rút ngắn. OSRM và OpenStreetMap được truy cập trực tiếp trong bản quay; các bài kiểm thử giao diện độc lập có thể thay dịch vụ bên ngoài bằng dữ liệu fixture để tránh phụ thuộc mạng.
+Ngày 26/11/2026 đã kiểm tra tệp JSON đọc được và video tồn tại (22.143.793 byte). JSON của lần chạy ngày 16/11/2026 ghi `result = PASS`, `gpsCount = 15`, `outboxCount = 5`, năm trạng thái CREATED → ASSIGNED → PICKED_UP → IN_TRANSIT → DELIVERED, `duplicateHandled = true`, `reconnectPassed = true`, `frozenAfterDelivery = true`, `browserErrors = []` và bốn response OSRM HTTP 200. Đây là nội dung do artifact cũ ghi lại, chưa phải kết quả chạy lại code hiện tại. Chưa xem lại nội dung video trong lần rà soát này; chưa xác minh độc lập toàn bộ pipeline hoặc việc tải nền OpenStreetMap. GPS trong kịch bản được mô phỏng và hành trình được rút ngắn; kiểm thử giao diện có thể dùng fixture cho dịch vụ bên ngoài.
+
+Định danh SHA-256 của artifact local đã kiểm tra:
+
+- `result.json`: `29a0b19da3892efa8c0c3f5ac99557658b39b6b2b3daadc5c217f98ab0cb446c`.
+- `luong-gps-thuc-te.webm`: `391f209214a1d5e30066c3491da5fc69bfe5a59ef8d71e92dc0ad4d35facc645`.
 
 Sự tồn tại của một ca kiểm thử không được dùng thay cho log chạy thành công của từng lần nghiệm thu; video cũng không thay cho kiểm thử tải, kiểm thử bảo mật toàn diện hoặc chứng nhận vận hành production.
+
+### 9.3 Kết quả rà soát ngày 26/11/2026
+
+Kiểm tra trên code nhánh GPS sau khi tích hợp `origin/main` tại `6297584`, gồm cả bộ kiểm thử Core mới. Thay đổi của lần rà soát này sửa tài liệu, chính sách ignore và kết hợp các npm script khi merge; không thay đổi logic GPS.
+
+- `apps/core-api`: `npm run typecheck`, `npm run typecheck:integration:core`, `npm run build` đều exit 0; `npm test` đạt **33/33**, không fail hoặc skip. Node test runner ban đầu lỗi môi trường sandbox Windows tại `uv_os_get_passwd`; chạy lại ngoài sandbox đạt kết quả trên.
+- `apps/frontend`: `npm run lint` và `npm run build` đều exit 0.
+- **Chưa xác minh lại:** GPS integration, Core HTTP/DB integration, browser E2E và E2E container production. Docker daemon trả HTTP 500 khi truy vấn `docker ps`, nên chưa có hạ tầng test để chạy các bộ này. Kết quả unit, typecheck và build không thay thế kết quả integration/E2E.
+- Log của lần rà soát được giữ local tại `reports/pre-merge-review-20261126/`, không đưa vào Git. Trước khi nghiệm thu, cần kiểm tra CI trên đúng commit được push, chạy integration/E2E và cung cấp URL artifact nếu dùng chúng làm bằng chứng chia sẻ.
