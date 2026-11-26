@@ -1,32 +1,62 @@
-
 # Logistics & Delivery Platform – Documentation
 
-Tài liệu kỹ thuật phục vụ thiết kế, phát triển, tích hợp, kiểm thử và vận hành hệ thống.
+Bộ tài liệu đặc tả, thiết kế, giao tiếp, dữ liệu, kiểm thử và vận hành của hệ thống Logistics & Delivery Platform.
 
-## 1. Requirements
+## 1. Yêu cầu hệ thống
 
-- [Functional Requirements](<requirements/Functional Requirements.md>)
-- [Workload & NFR](<requirements/Workload & NFR.md>)
+- [Business Requirements Document (BRD)](requirements/BRD-Logistics-Delivery-Platform.md)
+- [Functional Requirements Document (FRD)](requirements/FRD-Logistics-Delivery-Platform.md)
+- [Non-Functional Requirements (NFR)](requirements/NFR-Logistics-Delivery-Platform.md)
+- [Use Case Diagram](requirements/Use-Case-Diagram.md)
 
-## 2. Architecture
+## 2. Kiến trúc và thiết kế
 
-- [System Context – C4 Level 1](<architecture/System Context.md>)
-- [Container Architecture – C4 Level 2](<architecture/Container Architecture.md>)
+- [System Architecture](architecture/System-Architecture.md)
+- [UML Sequence Diagrams](architecture/Sequence-Diagrams.md)
 
-## 3. Architecture Decision Records
+## 3. API và Event Contracts
 
-- [ADR-01 – Hybrid Architecture](<adr/ADR-01 - Hybrid Architecture.md>)
-- [ADR-02 – Data Storage](<adr/ADR-02 - Data Storage.md>)
-- [ADR-03 – RabbitMQ](<adr/ADR-03 - RabbitMQ.md>)
-- [ADR-04 – Cloud Deployment](<adr/ADR-04 - Cloud Deployment.md>)
-
-## 4. API & Event Contracts
-
-- [REST API – OpenAPI](api/openapi.yaml)
+- [API Documentation](api/API-Documentation.md)
+- [OpenAPI Specification](api/openapi.yaml)
 - [Event Contract](api/event-contract.md)
 
-## 5. Database
+## 4. Thiết kế dữ liệu
 
-- [ERD](database/erd.md)
-- [ERD Image](database/erd.png)
-- [Database Schema – DBML](database/schema.dbml)
+- [Database Design](database/Database-Design.md)
+- [Database Schema (DBML)](database/schema.dbml)
+- [Entity Relationship Diagram (ERD)](database/erd.png)
+
+## 5. Kiểm thử
+
+- [Test Plan](testing/Test-Plan.md)
+- [Test Cases](testing/Test-Cases.md)
+
+## 6. Triển khai và vận hành
+
+- [Deployment Guide](operations/Deployment-Guide.md)
+
+## 7. Đặc tả theo feature (SDD)
+
+Mỗi feature được mô tả qua ba tài liệu: `requirements.md` (yêu cầu và tiêu chí chấp nhận), `design.md` (thiết kế kỹ thuật), `tasks.md` (công việc triển khai và kiểm chứng).
+
+| Feature | Requirements | Design | Tasks |
+|---|---|---|---|
+| Shipment Management | [requirements](features/shipment-management/requirements.md) | [design](features/shipment-management/design.md) | [tasks](features/shipment-management/tasks.md) |
+| Dispatch | [requirements](features/dispatch/requirements.md) | [design](features/dispatch/design.md) | [tasks](features/dispatch/tasks.md) |
+| Shipment Status | [requirements](features/shipment-status/requirements.md) | [design](features/shipment-status/design.md) | [tasks](features/shipment-status/tasks.md) |
+| GPS Ingestion | [requirements](features/gps-ingestion/requirements.md) | [design](features/gps-ingestion/design.md) | [tasks](features/gps-ingestion/tasks.md) |
+| GPS Processing | [requirements](features/gps-processing/requirements.md) | [design](features/gps-processing/design.md) | [tasks](features/gps-processing/tasks.md) |
+| Live Tracking | [requirements](features/live-tracking/requirements.md) | [design](features/live-tracking/design.md) | [tasks](features/live-tracking/tasks.md) |
+| Delivery History | [requirements](features/delivery-history/requirements.md) | [design](features/delivery-history/design.md) | [tasks](features/delivery-history/tasks.md) |
+| Delivery Exceptions | [requirements](features/delivery-exceptions/requirements.md) | [design](features/delivery-exceptions/design.md) | [tasks](features/delivery-exceptions/tasks.md) |
+| Identity & Access | [requirements](features/identity-access/requirements.md) | [design](features/identity-access/design.md) | [tasks](features/identity-access/tasks.md) |
+| Outbox Publishing | [requirements](features/outbox-publishing/requirements.md) | [design](features/outbox-publishing/design.md) | [tasks](features/outbox-publishing/tasks.md) |
+| Notifications | [requirements](features/notifications/requirements.md) | [design](features/notifications/design.md) | [tasks](features/notifications/tasks.md) |
+| ETA Estimation | [requirements](features/eta-estimation/requirements.md) | [design](features/eta-estimation/design.md) | [tasks](features/eta-estimation/tasks.md) |
+
+## 8. Mẫu đặc tả và quy tắc AI Agent
+
+- [Requirements Template](templates/features/requirements.md)
+- [Design Template](templates/features/design.md)
+- [Tasks Template](templates/features/tasks.md)
+- [AI Coding Agent Instructions](../AGENTS.md)

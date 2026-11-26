@@ -1,0 +1,595 @@
+# API DOCUMENTATION – LOGISTICS & DELIVERY PLATFORM
+
+## 1. Tổng quan giao tiếp API
+
+Hệ thống cung cấp HTTP API cho các nghiệp vụ vận đơn, điều phối tài xế, cập nhật trạng thái, tiếp nhận vị trí GPS và theo dõi vận đơn. Các giao tiếp nghiệp vụ đồng bộ sử dụng REST và JSON; cập nhật vị trí gần thời gian thực sử dụng Server-Sent Events (SSE). Việc xử lý sự kiện nền được thực hiện qua RabbitMQ.
+
+- **Base URL (môi trường phát triển):** `http://localhost:3000`
+- **REST API prefix:** `/api/v1`
+- **Request/response:** `application/json`, ngoại trừ luồng SSE dùng `text/event-stream`.
+- **Thời gian:** Chuỗi ISO 8601 có thông tin múi giờ; dữ liệu trả về được biểu diễn theo UTC khi chuyển thành JSON.
+- **Định danh:** Các `shipmentId`, `driverId`, `eventId` và `customerId` sử dụng UUID, trừ `trackingCode` là mã tra cứu nghiệp vụ.
+
+### 1.1. Xác thực và phân quyền
+
+Các endpoint nghiệp vụ yêu cầu JWT Bearer Token:
+
+```http
+Authorization: Bearer <access_token>
+```
+
+Backend xác minh chữ ký JWT bằng thuật toán `HS256`, sử dụng claim `sub` chứa UUID người dùng, sau đó truy vấn tài khoản đang hoạt động và vai trò trong bảng `users`. Quyền truy cập dữ liệu phụ thuộc vào vai trò và quan hệ sở hữu/phân công với từng vận đơn.
+
+| Vai trò | Quyền API chính |
+|---|---|
+| `CUSTOMER` | Tạo vận đơn cho bản thân; tra cứu vận đơn, lịch sử và tracking thuộc sở hữu của mình |
+| `DRIVER` | Cập nhật trạng thái vận đơn được phân công; gửi GPS; xem thông tin, lịch sử và tracking của vận đơn được phân công |
+| `DISPATCHER` | Tạo vận đơn cho khách hàng; xem các vận đơn; phân công tài xế; tra cứu tracking và tài xế gần vị trí chỉ định |
+| `ADMIN` | Xem vận đơn, lịch sử và tracking; cập nhật trạng thái; tra cứu tài xế gần vị trí chỉ định |
+
+JWT được dùng để **xác minh danh tính khi gọi API**. Không có quy ước endpoint đăng nhập hoặc cấp JWT trong tập API được đặc tả ở đây.
+
+### 1.2. Quy tắc gửi lệnh thay đổi dữ liệu
+
+Các thao tác `POST /shipments`, `PATCH /shipments/{shipmentId}/assignment` và `PATCH /shipments/{shipmentId}/status` bắt buộc có header:
+
+```http
+Idempotency-Key: 14e216f1-bca2-4738-9ae5-150165c868c5
+```
+
+`Idempotency-Key` là chuỗi không rỗng, tối đa 128 ký tự, do client tạo cho một lệnh nghiệp vụ. Khi gửi lại cùng lệnh, client giữ nguyên khóa và nội dung yêu cầu. Việc dùng lại khóa với nội dung khác dẫn đến xung đột `409`.
+
+Hai thao tác phân công và thay đổi trạng thái còn yêu cầu `expectedVersion` để kiểm soát cập nhật đồng thời. Nếu phiên bản gửi lên khác phiên bản lưu trữ, API trả `409 VERSION_CONFLICT`.
+
+### 1.3. Định dạng lỗi
+
+Phản hồi lỗi nghiệp vụ có dạng:
+
+```json
+{
+  "code": "INVALID_REQUEST",
+  "message": "Invalid shipment payload"
+}
+```
+
+| HTTP status | Ý nghĩa |
+|---|---|
+| `400 Bad Request` | Dữ liệu, tham số hoặc định dạng yêu cầu không hợp lệ |
+| `401 Unauthorized` | Thiếu token, token không hợp lệ hoặc tài khoản không hoạt động |
+| `403 Forbidden` | Vai trò hoặc quyền sở hữu/phân công không cho phép thao tác |
+| `404 Not Found` | Không tìm thấy tài nguyên yêu cầu |
+| `409 Conflict` | Xung đột phiên bản, trạng thái, tài xế hoặc khóa idempotency |
+| `500 Internal Server Error` | Lỗi xử lý nội bộ hoặc cấu hình máy chủ |
+| `503 Service Unavailable` | Database hoặc thành phần phụ thuộc không sẵn sàng |
+
+Mỗi endpoint áp dụng tập mã lỗi phù hợp; không phải endpoint nào cũng phát sinh tất cả các mã trong bảng.
+
+## 2. Danh mục endpoint
+
+| Method | Endpoint | Mục đích | Quyền |
+|---|---|---|---|
+| `POST` | `/api/v1/shipments` | Tạo vận đơn (UC01) | CUSTOMER, DISPATCHER |
+| `GET` | `/api/v1/shipments` | Danh sách vận đơn | CUSTOMER, DISPATCHER, ADMIN |
+| `GET` | `/api/v1/shipments/{shipmentId}` | Chi tiết vận đơn | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
+| `GET` | `/api/v1/shipments/{shipmentId}/history` | Lịch sử sự kiện trạng thái (UC06) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
+| `PATCH` | `/api/v1/shipments/{shipmentId}/assignment` | Phân công tài xế (UC02) | DISPATCHER |
+| `PATCH` | `/api/v1/shipments/{shipmentId}/status` | Cập nhật trạng thái/giao thất bại (UC03, UC07) | Tài xế được gán, ADMIN |
+| `POST` | `/api/v1/drivers/me/locations` | Gửi một lô điểm GPS (UC04) | DRIVER |
+| `GET` | `/api/v1/shipments/{shipmentId}/tracking` | Snapshot theo dõi vận đơn (UC05) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
+| `GET` | `/api/v1/shipments/{shipmentId}/tracking/stream` | Luồng cập nhật SSE (UC05) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
+| `GET` | `/api/v1/drivers/nearby` | Tra cứu tài xế khả dụng quanh tọa độ | DISPATCHER, ADMIN |
+
+Endpoint kiểm tra sức khỏe hệ thống được mô tả tại Mục 8.
+
+## 3. Cấu trúc dữ liệu dùng chung
+
+### 3.1. Shipment
+
+| Trường | Kiểu | Nội dung |
+|---|---|---|
+| `id` | UUID | ID vận đơn |
+| `trackingCode` | String | Mã tra cứu vận đơn |
+| `customerId` | UUID | ID khách hàng |
+| `driverId` | UUID hoặc `null` | Tài xế được phân công |
+| `recipientName` | String | Tên người nhận |
+| `recipientPhone` | String | Điện thoại người nhận |
+| `pickup` | Object | Điểm lấy hàng |
+| `dropoff` | Object | Điểm giao hàng |
+| `weightKg` | Number | Khối lượng hàng hóa, lớn hơn 0 |
+| `currentStatus` | String | Trạng thái vận đơn |
+| `estimatedDeliveryAt` | ISO datetime hoặc `null` | Thời điểm giao dự kiến |
+| `promisedDeliveryAt` | ISO datetime hoặc `null` | Thời điểm cam kết giao |
+| `lateRisk` | Boolean | Cờ nguy cơ giao trễ |
+| `version` | Integer | Phiên bản vận đơn, bắt đầu từ 0 |
+| `createdAt`, `updatedAt` | ISO datetime | Thời điểm tạo và cập nhật |
+| `deliveredAt` | ISO datetime hoặc `null` | Thời điểm giao thành công |
+
+Cấu trúc `pickup` và `dropoff`:
+
+```json
+{
+  "address": "Hoan Kiem, Ha Noi",
+  "coordinates": {
+    "latitude": 21.0285,
+    "longitude": 105.8542
+  }
+}
+```
+
+`latitude` thuộc `[-90, 90]`, `longitude` thuộc `[-180, 180]`. Địa chỉ là chuỗi không rỗng. Giá trị `estimatedDeliveryAt` và `lateRisk` là các trường trong phản hồi vận đơn; việc tính toán ETA là nghiệp vụ riêng, không phải tác động mặc định của API tạo vận đơn.
+
+### 3.2. Trạng thái vận đơn
+
+Các giá trị hợp lệ:
+
+`CREATED`, `ASSIGNED`, `PICKED_UP`, `IN_TRANSIT`, `DELIVERED`, `FAILED_DELIVERY`.
+
+| Trạng thái trước | Trạng thái sau được phép |
+|---|---|
+| `CREATED` | `ASSIGNED` (thông qua API phân công) |
+| `ASSIGNED` | `PICKED_UP` |
+| `PICKED_UP` | `IN_TRANSIT` |
+| `IN_TRANSIT` | `DELIVERED`, `FAILED_DELIVERY` |
+
+`DELIVERED` và `FAILED_DELIVERY` là trạng thái kết thúc. Cờ nguy cơ trễ `lateRisk` không phải một giá trị của `currentStatus`.
+
+## 4. API quản lý vận đơn
+
+### 4.1. Tạo vận đơn – `POST /api/v1/shipments`
+
+**Quyền:** `CUSTOMER`, `DISPATCHER`. **Headers:** `Authorization`, `Idempotency-Key`. **Kết quả thành công:** `201 Created` với đối tượng `Shipment`.
+
+| Trường request | Bắt buộc | Ràng buộc |
+|---|---|---|
+| `customerId` | Có đối với DISPATCHER | UUID của tài khoản CUSTOMER đang hoạt động; CUSTOMER không được gửi trường này |
+| `recipientName` | Có | Chuỗi 1–150 ký tự |
+| `recipientPhone` | Có | Chuỗi 1–20 ký tự |
+| `pickup`, `dropoff` | Có | Địa chỉ và tọa độ hợp lệ |
+| `weightKg` | Có | Số dương |
+| `promisedDeliveryAt` | Không | ISO datetime hoặc `null` |
+
+Ví dụ request của CUSTOMER:
+
+```http
+POST /api/v1/shipments HTTP/1.1
+Authorization: Bearer <access_token>
+Content-Type: application/json
+Idempotency-Key: 14e216f1-bca2-4738-9ae5-150165c868c5
+```
+
+```json
+{
+  "recipientName": "Nguyen Van An",
+  "recipientPhone": "0901234567",
+  "pickup": {
+    "address": "Hoan Kiem, Ha Noi",
+    "coordinates": { "latitude": 21.0285, "longitude": 105.8542 }
+  },
+  "dropoff": {
+    "address": "Ba Dinh, Ha Noi",
+    "coordinates": { "latitude": 21.0338, "longitude": 105.8142 }
+  },
+  "weightKg": 1.5,
+  "promisedDeliveryAt": "2026-12-01T10:00:00Z"
+}
+```
+
+Ví dụ phản hồi `201`:
+
+```json
+{
+  "id": "1fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "trackingCode": "LGS-1790000000000-AC24E3F1",
+  "customerId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "driverId": null,
+  "recipientName": "Nguyen Van An",
+  "recipientPhone": "0901234567",
+  "pickup": {
+    "address": "Hoan Kiem, Ha Noi",
+    "coordinates": { "latitude": 21.0285, "longitude": 105.8542 }
+  },
+  "dropoff": {
+    "address": "Ba Dinh, Ha Noi",
+    "coordinates": { "latitude": 21.0338, "longitude": 105.8142 }
+  },
+  "weightKg": 1.5,
+  "currentStatus": "CREATED",
+  "estimatedDeliveryAt": null,
+  "promisedDeliveryAt": "2026-12-01T10:00:00Z",
+  "lateRisk": false,
+  "version": 0,
+  "createdAt": "2026-11-30T09:00:00Z",
+  "updatedAt": "2026-11-30T09:00:00Z",
+  "deliveredAt": null
+}
+```
+
+Các lỗi điển hình: `400 INVALID_REQUEST`, `400 INVALID_CUSTOMER`, `401 UNAUTHORIZED`, `403 FORBIDDEN`, `409 IDEMPOTENCY_CONFLICT`, `409 CONFLICT`, `503 DATABASE_UNAVAILABLE`.
+
+Một lệnh tạo vận đơn thành công ghi vận đơn, một bản ghi lịch sử `SHIPMENT_CREATED` và một bản ghi Outbox trong cùng transaction.
+
+### 4.2. Danh sách vận đơn – `GET /api/v1/shipments`
+
+**Quyền:** `CUSTOMER` (chỉ vận đơn sở hữu), `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`.
+
+| Query parameter | Kiểu | Giá trị mặc định | Ràng buộc |
+|---|---|---|---|
+| `status` | Enum | Không lọc | Một trong sáu giá trị `currentStatus` |
+| `limit` | Integer | `20` | 1–100 |
+| `offset` | Integer | `0` | 0–2147483647 |
+
+Ví dụ:
+
+```http
+GET /api/v1/shipments?status=IN_TRANSIT&limit=20&offset=0
+Authorization: Bearer <access_token>
+```
+
+```json
+{
+  "data": [],
+  "total": 0,
+  "limit": 20,
+  "offset": 0
+}
+```
+
+`data` chứa mảng đối tượng `Shipment`; kết quả sắp xếp theo `createdAt` giảm dần, tiếp theo `id` giảm dần. `total` là tổng bản ghi thỏa điều kiện lọc, không chỉ số lượng trong trang hiện tại. Tham số sai trả `400 INVALID_REQUEST`.
+
+### 4.3. Chi tiết vận đơn – `GET /api/v1/shipments/{shipmentId}`
+
+**Quyền:** Khách hàng sở hữu, tài xế được phân công, `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`, một đối tượng `Shipment`.
+
+`shipmentId` bắt buộc là UUID. Nếu không tồn tại, API trả `404 NOT_FOUND`; nếu người gọi không có quyền xem, trả `403 FORBIDDEN`.
+
+### 4.4. Lịch sử vận đơn – `GET /api/v1/shipments/{shipmentId}/history`
+
+**Quyền:** Khách hàng sở hữu, tài xế được phân công, `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`.
+
+| Query parameter | Mặc định | Ràng buộc |
+|---|---|---|
+| `limit` | `20` | Số nguyên 1–100 |
+| `offset` | `0` | Số nguyên 0–2147483647 |
+
+Ví dụ phản hồi:
+
+```json
+{
+  "shipmentId": "1fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "events": [
+    {
+      "eventId": "5fa85f64-5717-4562-b3fc-2c963f66afa6",
+      "eventType": "SHIPMENT_CREATED",
+      "fromStatus": null,
+      "toStatus": "CREATED",
+      "occurredAt": "2026-11-30T09:00:00Z",
+      "reason": null
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "offset": 0
+}
+```
+
+Các phần tử trong `events` gồm `eventId`, `eventType`, `fromStatus`, `toStatus`, `occurredAt` và `reason` (chuỗi hoặc `null`). Sắp xếp theo `occurredAt` tăng dần rồi đến `eventId` tăng dần. `reason` phản ánh lý do giao thất bại ở sự kiện thay đổi sang `FAILED_DELIVERY`.
+
+Endpoint này trả về **lịch sử sự kiện trạng thái**, không phải toàn bộ tọa độ GPS trong `driver_location_history`.
+
+### 4.5. Phân công tài xế – `PATCH /api/v1/shipments/{shipmentId}/assignment`
+
+**Quyền:** `DISPATCHER`. **Headers:** `Authorization`, `Idempotency-Key`. **Kết quả:** `200 OK` với đối tượng `Shipment` đã cập nhật.
+
+```json
+{
+  "driverId": "2fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "expectedVersion": 0
+}
+```
+
+Quy tắc xử lý:
+
+1. Vận đơn tồn tại và có trạng thái `CREATED`.
+2. `expectedVersion` khớp với `version` trong cơ sở dữ liệu.
+3. Tài xế tồn tại và có trạng thái `AVAILABLE`.
+4. Vận đơn được gán `driverId`, chuyển thành `ASSIGNED`, tăng `version` và tài xế chuyển thành `BUSY`.
+5. Thay đổi vận đơn, tài xế, lịch sử `DRIVER_ASSIGNED` và Outbox cùng tham gia một transaction.
+
+Các lỗi điển hình: `404 NOT_FOUND`, `409 VERSION_CONFLICT`, `409 INVALID_TRANSITION`, `409 DRIVER_UNAVAILABLE`, `409 DRIVER_CONFLICT`, `409 IDEMPOTENCY_CONFLICT`, `403 FORBIDDEN`.
+
+### 4.6. Cập nhật trạng thái – `PATCH /api/v1/shipments/{shipmentId}/status`
+
+**Quyền:** `DRIVER` được phân công hoặc `ADMIN`. **Headers:** `Authorization`, `Idempotency-Key`. **Kết quả:** `200 OK` với đối tượng `Shipment` đã cập nhật.
+
+```json
+{
+  "newStatus": "PICKED_UP",
+  "expectedVersion": 1
+}
+```
+
+Khi giao thất bại:
+
+```json
+{
+  "newStatus": "FAILED_DELIVERY",
+  "expectedVersion": 3,
+  "reason": "Khach hang khong co mat tai dia chi giao"
+}
+```
+
+- `newStatus` nhận một trong `PICKED_UP`, `IN_TRANSIT`, `DELIVERED`, `FAILED_DELIVERY`.
+- `expectedVersion` là số nguyên không âm, bắt buộc.
+- `reason` là chuỗi không rỗng, tối đa 1000 ký tự nếu được gửi; **bắt buộc** khi chuyển sang `FAILED_DELIVERY`.
+- Chỉ chấp nhận các chuyển trạng thái tại Mục 3.2 và phiên bản vận đơn phù hợp.
+- Khi giao thành công, `deliveredAt` được cập nhật. Khi vận đơn kết thúc, tài xế đang `BUSY` được chuyển lại `AVAILABLE`.
+- API ghi `SHIPMENT_STATUS_CHANGED` vào lịch sử và Outbox trong cùng transaction.
+
+Các lỗi điển hình: `400 INVALID_REQUEST`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 VERSION_CONFLICT`, `409 INVALID_TRANSITION`, `409 IDEMPOTENCY_CONFLICT`.
+
+## 5. API GPS và theo dõi vận đơn
+
+### 5.1. Gửi GPS theo lô – `POST /api/v1/drivers/me/locations`
+
+**Quyền:** `DRIVER` có hồ sơ tài xế tương ứng. **Kết quả:** `202 Accepted`.
+
+Request có dạng `{ "events": [...] }` với **1–100 điểm GPS**. Mỗi điểm có cấu trúc:
+
+| Trường | Bắt buộc | Ràng buộc |
+|---|---|---|
+| `eventId` | Có | UUID do client tạo; giữ nguyên khi gửi lại |
+| `shipmentId` | Không | UUID hoặc `null`; nếu có phải thuộc vận đơn gán cho tài xế |
+| `latitude` | Có | Số trong khoảng -90 đến 90 |
+| `longitude` | Có | Số trong khoảng -180 đến 180 |
+| `speedKmh` | Không | Số 0–9999.99 hoặc `null` |
+| `heading` | Không | Số nguyên 0–359 hoặc `null` |
+| `sequenceNumber` | Có | Số nguyên không âm, không vượt quá `Number.MAX_SAFE_INTEGER` |
+| `recordedAt` | Có | ISO datetime có múi giờ, không vượt quá thời gian máy chủ quá 60 giây về tương lai |
+
+Ví dụ request:
+
+```http
+POST /api/v1/drivers/me/locations HTTP/1.1
+Authorization: Bearer <access_token>
+Content-Type: application/json
+```
+
+```json
+{
+  "events": [
+    {
+      "eventId": "6fa85f64-5717-4562-b3fc-2c963f66afa6",
+      "shipmentId": "1fa85f64-5717-4562-b3fc-2c963f66afa6",
+      "latitude": 21.0290,
+      "longitude": 105.8500,
+      "speedKmh": 22.5,
+      "heading": 90,
+      "sequenceNumber": 101,
+      "recordedAt": "2026-11-30T09:20:00Z"
+    }
+  ]
+}
+```
+
+Ví dụ phản hồi:
+
+```json
+{
+  "accepted": 1,
+  "eventIds": ["6fa85f64-5717-4562-b3fc-2c963f66afa6"]
+}
+```
+
+`202 Accepted` thể hiện các sự kiện đã được RabbitMQ xác nhận nhận để xử lý bất đồng bộ; **không đồng nghĩa** chúng đã được GPS Worker ghi thành công vào PostgreSQL và Redis.
+
+Nếu `shipmentId` được cung cấp, dữ liệu chỉ được gửi cho vận đơn đang phân công cho tài xế, có `recordedAt` nằm trong vòng đời vận đơn. Dữ liệu nằm ngoài vòng đời vận đơn kết thúc có thể nhận `409 SHIPMENT_CLOSED`. Thiếu quyền phân công nhận `403 FORBIDDEN`.
+
+Client đồng bộ bù sau mất mạng bằng cách gửi các điểm GPS cũ theo lô, giữ nguyên `eventId`, `recordedAt` và `sequenceNumber`. Các sự kiện được xử lý idempotent; điểm đến muộn được bảo toàn trong lịch sử nếu hợp lệ nhưng không được ghi đè vị trí hiện tại mới hơn.
+
+### 5.2. Snapshot tracking – `GET /api/v1/shipments/{shipmentId}/tracking`
+
+**Quyền:** Chủ vận đơn, tài xế được phân công, `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`.
+
+```json
+{
+  "shipmentId": "1fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "trackingCode": "LGS-1790000000000-AC24E3F1",
+  "currentStatus": "IN_TRANSIT",
+  "version": 3,
+  "driverId": "2fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "estimatedDeliveryAt": null,
+  "location": {
+    "eventId": "6fa85f64-5717-4562-b3fc-2c963f66afa6",
+    "driverId": "2fa85f64-5717-4562-b3fc-2c963f66afa6",
+    "shipmentId": "1fa85f64-5717-4562-b3fc-2c963f66afa6",
+    "latitude": 21.0290,
+    "longitude": 105.8500,
+    "speedKmh": 22.5,
+    "heading": 90,
+    "sequenceNumber": 101,
+    "recordedAt": "2026-11-30T09:20:00Z",
+    "receivedAt": "2026-11-30T09:20:01Z"
+  },
+  "stale": false,
+  "complete": false
+}
+```
+
+| Trường | Ý nghĩa |
+|---|---|
+| `location` | Vị trí mới nhất hợp lệ của tài xế đối với vận đơn, hoặc `null` |
+| `stale` | `true` nếu không có vị trí hoặc vị trí cũ hơn 30 giây |
+| `complete` | `true` nếu vận đơn đã `DELIVERED` hoặc `FAILED_DELIVERY` |
+
+Vị trí được ưu tiên đọc từ Redis; khi không có dữ liệu phù hợp, API tra cứu lịch sử GPS bền vững trong PostgreSQL. Với vận đơn kết thúc, snapshot lấy điểm lịch sử thích hợp và không hiển thị tọa độ hiện tại của tài xế cho phiên giao hàng đã kết thúc.
+
+### 5.3. Live Tracking SSE – `GET /api/v1/shipments/{shipmentId}/tracking/stream`
+
+**Quyền:** Tương tự Snapshot Tracking. **Kết quả:** HTTP `200`, `Content-Type: text/event-stream`.
+
+Luồng SSE gửi một `snapshot` khi thiết lập kết nối, sau đó phát các `snapshot` mới khi nhận cập nhật phù hợp. Mẫu dữ liệu:
+
+```text
+retry: 3000
+
+id: 3:6fa85f64-5717-4562-b3fc-2c963f66afa6
+event: snapshot
+data: {"shipmentId":"1fa85f64-5717-4562-b3fc-2c963f66afa6","currentStatus":"IN_TRANSIT","version":3,"driverId":"2fa85f64-5717-4562-b3fc-2c963f66afa6","location":null,"stale":true,"complete":false}
+
+```
+
+Các trường còn lại của `snapshot` giữ cùng cấu trúc với phản hồi ở Mục 5.2.
+
+- `retry: 3000` gợi ý thời gian kết nối lại 3 giây.
+- `id` có dạng `{version}:{eventId}`; khi không có GPS event, phần sau là `none`.
+- Server có heartbeat SSE dạng comment sau mỗi 15 giây.
+- Ngoài sự kiện realtime từ Redis Pub/Sub, server định kỳ lấy snapshot lại để cập nhật trạng thái/khôi phục cập nhật bị lỡ.
+- Khi vận đơn đạt trạng thái kết thúc, server gửi `event: complete` và đóng luồng.
+- Khi JWT hết hạn hoặc quyền truy cập không còn phù hợp, kết nối được đóng và client cần xác thực lại trước khi kết nối mới.
+
+Khi gọi bằng trình duyệt, client cần gửi được `Authorization: Bearer ...`; sử dụng `fetch()` với streaming reader là một cách đáp ứng yêu cầu này. Không giả định `EventSource` mặc định của trình duyệt có thể tùy ý thêm Authorization header.
+
+### 5.4. Tìm tài xế gần vị trí – `GET /api/v1/drivers/nearby`
+
+**Quyền:** `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`.
+
+| Query parameter | Bắt buộc | Ràng buộc |
+|---|---|---|
+| `latitude` | Có | Số trong `[-85.05112878, 85.05112878]` |
+| `longitude` | Có | Số trong `[-180, 180]` |
+| `radiusKm` | Không | Số dương tối đa 50 km; mặc định 5 km |
+
+Ví dụ:
+
+```http
+GET /api/v1/drivers/nearby?latitude=21.0285&longitude=105.8542&radiusKm=5
+Authorization: Bearer <access_token>
+```
+
+Ví dụ khi không có tài xế phù hợp:
+
+```json
+{
+  "data": []
+}
+```
+
+`data` chứa các phần tử bao gồm `id`, `fullName`, `vehicleType`, `location` của tài xế. Tài xế được trả về phải đang `AVAILABLE`, có tài khoản hoạt động và vị trí cập nhật trong vòng 120 giây. Truy vấn Redis Geo lấy tối đa 100 ID gần điểm tìm kiếm, sau đó lọc theo trạng thái tài xế trong PostgreSQL và độ mới của vị trí.
+
+Endpoint này chỉ cung cấp **danh sách tài xế gần vị trí chỉ định**; không tự động phân công vận đơn.
+
+## 6. Quy ước giao tiếp sự kiện
+
+### 6.1. Sự kiện nghiệp vụ vận đơn
+
+Khi một lệnh tạo, phân công hoặc đổi trạng thái vận đơn thành công, Core Backend ghi `shipment_events` và `outbox_messages` trong transaction PostgreSQL. Outbox Publisher phát sự kiện lên RabbitMQ sau khi transaction commit.
+
+| Event type | Routing key | Exchange |
+|---|---|---|
+| `SHIPMENT_CREATED` | `shipment.created` | `logistics.events` |
+| `DRIVER_ASSIGNED` | `shipment.assigned` | `logistics.events` |
+| `SHIPMENT_STATUS_CHANGED` | `shipment.status.changed` | `logistics.events` |
+
+Event Envelope có dạng:
+
+```json
+{
+  "eventId": "5fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "eventType": "SHIPMENT_STATUS_CHANGED",
+  "schemaVersion": 1,
+  "shipmentId": "1fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "shipmentVersion": 2,
+  "occurredAt": "2026-11-30T09:15:00Z",
+  "data": {
+    "fromStatus": "ASSIGNED",
+    "toStatus": "PICKED_UP",
+    "actorId": "8fa85f64-5717-4562-b3fc-2c963f66afa6",
+    "reason": null
+  }
+}
+```
+
+Các consumer phải sử dụng `eventId` để chống xử lý trùng khi bản tin được phát hoặc giao lại. Broker xác nhận publish không đồng nghĩa consumer đã xử lý xong.
+
+### 6.2. Sự kiện GPS
+
+API GPS đưa từng điểm hợp lệ thành sự kiện `DRIVER_LOCATION_RECORDED`, sử dụng routing key `driver.location.recorded` trên exchange `logistics.events`, queue xử lý `tracking.locations`.
+
+```json
+{
+  "eventId": "6fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "eventType": "DRIVER_LOCATION_RECORDED",
+  "schemaVersion": 1,
+  "driverId": "2fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "shipmentId": "1fa85f64-5717-4562-b3fc-2c963f66afa6",
+  "receivedAt": "2026-11-30T09:20:01Z",
+  "data": {
+    "latitude": 21.0290,
+    "longitude": 105.8500,
+    "speedKmh": 22.5,
+    "heading": 90,
+    "sequenceNumber": 101,
+    "recordedAt": "2026-11-30T09:20:00Z"
+  }
+}
+```
+
+GPS Worker ghi nhận và lọc sự kiện trùng qua dữ liệu bền vững, lưu lịch sử PostgreSQL/PostGIS, cập nhật vị trí Redis và phát bản tin qua Redis Pub/Sub để Core API chuyển thành SSE. Các sự kiện GPS không sử dụng trường `shipmentVersion` của sự kiện nghiệp vụ vận đơn.
+
+## 7. Quy tắc giao tiếp và xử lý lỗi
+
+### 7.1. Đồng bộ và bất đồng bộ
+
+- API tạo vận đơn, phân công và cập nhật trạng thái chỉ trả thành công khi transaction nghiệp vụ đã commit.
+- API GPS trả `202` khi sự kiện đã được RabbitMQ xác nhận nhận; quá trình xử lý/lưu trữ diễn ra bất đồng bộ.
+- SSE truyền snapshot và cập nhật gần thời gian thực; việc Redis Pub/Sub không lưu trữ lịch sử được bù bằng cơ chế đọc snapshot từ nguồn dữ liệu hiện có.
+
+### 7.2. Retry và idempotency
+
+- Với lệnh vận đơn, client dùng lại cùng `Idempotency-Key` và payload khi retry.
+- Với GPS, client dùng lại `eventId`, `recordedAt` và `sequenceNumber` khi đồng bộ bù.
+- Consumer có thể nhận lại message sau sự cố, vì vậy tác động lưu trữ phải chống trùng.
+- Không mặc định coi gửi lại HTTP request hoặc phát lại RabbitMQ message là một nghiệp vụ mới.
+
+### 7.3. Bảo vệ dữ liệu tracking
+
+- Các API tracking xác minh JWT và quyền với chính vận đơn trước khi trả dữ liệu.
+- Phản hồi theo dõi sử dụng `Cache-Control: private, no-store`.
+- Vận đơn kết thúc không tiếp tục hiển thị vị trí hiện tại của tài xế theo các chuyến giao khác.
+- Client cần dựa vào `recordedAt` và `stale` để phân biệt vị trí mới với vị trí không còn cập nhật.
+
+## 8. API kiểm tra sức khỏe hệ thống
+
+### 8.1. `GET /health`
+
+Không yêu cầu JWT. Phản hồi `200 OK`:
+
+```json
+{
+  "status": "ok",
+  "service": "core-api"
+}
+```
+
+Endpoint này xác nhận tiến trình HTTP của Core API đang phản hồi, không tự kiểm tra mọi phụ thuộc của hệ thống.
+
+### 8.2. `GET /health/db`
+
+Không yêu cầu JWT. Khi PostgreSQL kết nối thành công, trả `200 OK`:
+
+```json
+{
+  "status": "ok",
+  "service": "postgres",
+  "database": "logistics"
+}
+```
+
+Giá trị `database` là tên database thực tế được máy chủ trả về. Khi không kết nối được PostgreSQL, trả `503 Service Unavailable`:
+
+```json
+{
+  "status": "error",
+  "service": "postgres"
+}
+```

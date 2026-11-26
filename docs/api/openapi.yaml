@@ -3,8 +3,8 @@ info:
   title: Logistics & Delivery Platform - Core API
   version: 0.1.0
   description: >-
-    REST API contract for the Week 5 Core Shipment & Dispatch backend
-    (UC01 Create Shipment, UC02 Assign Driver, UC03 Update Status).
+    REST API contract for Core Shipment, Dispatch, Status, History
+    (UC01-UC03, UC06-UC07) and GPS Ingestion / Live Tracking (UC04-UC05).
 servers:
 - url: http://localhost:3000
   description: Local Core API development server
@@ -17,6 +17,12 @@ tags:
   description: Driver assignment
 - name: Status
   description: Shipment lifecycle transitions
+- name: GPS
+  description: Driver GPS ingestion
+- name: Tracking
+  description: Shipment tracking snapshot and SSE
+- name: Drivers
+  description: Nearby available drivers
 paths:
   /api/v1/shipments:
     post:
@@ -373,6 +379,157 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
         '409': {$ref: '#/components/responses/Conflict'}
+  /api/v1/drivers/me/locations:
+    post:
+      tags: [GPS]
+      operationId: submitDriverLocations
+      summary: Accept a batch of GPS points (UC04)
+      description: >-
+        Only authenticated DRIVER accounts with a driver profile may submit 1-100
+        events. The driver identity is inferred from the JWT, not from the request.
+        Each recordedAt must not exceed the server time by more than 60 seconds;
+        a point beyond that limit is rejected with 400 INVALID_REQUEST.
+        If shipmentId is provided, it must be assigned to that driver and the
+        point's recordedAt must be at or after shipments.created_at. For DELIVERED
+        shipments it must also be at or before delivered_at; for FAILED_DELIVERY
+        shipments it must be at or before updated_at. These lifetime boundaries
+        are inclusive. A point outside them is rejected with 409 SHIPMENT_CLOSED.
+        Offline points captured within the permitted lifetime may be submitted
+        after completion. Points without shipmentId (omitted or null) are not
+        subject to shipment lifetime checks; the 60-second future limit still applies.
+        A 202 response confirms RabbitMQ acceptance, not GPS Worker persistence.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GpsBatchRequest'
+      responses:
+        '202':
+          description: GPS events accepted for asynchronous processing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GpsBatchAccepted'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409':
+          description: A GPS point was recorded outside the assigned shipment's permitted lifetime
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiError'
+              example:
+                code: SHIPMENT_CLOSED
+                message: Point is outside the shipment lifetime
+        '500': {$ref: '#/components/responses/TrackingServerConfigError'}
+        '503': {$ref: '#/components/responses/TrackingUnavailable'}
+  /api/v1/shipments/{shipmentId}/tracking:
+    parameters:
+    - $ref: '#/components/parameters/ShipmentId'
+    get:
+      tags: [Tracking]
+      operationId: getShipmentTrackingSnapshot
+      summary: Get current or last known tracking snapshot (UC05)
+      description: >-
+        CUSTOMER may view owned shipments; DRIVER may view assigned shipments;
+        DISPATCHER and ADMIN may view all. The location is read from Redis with
+        PostgreSQL history fallback. After delivery completion, return an
+        appropriate last point rather than the driver's unrelated live position.
+      responses:
+        '200':
+          description: Shipment tracking snapshot
+          headers:
+            Cache-Control:
+              description: Private response; do not store
+              schema: {type: string, example: 'private, no-store'}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrackingSnapshot'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/TrackingServerConfigError'}
+        '503': {$ref: '#/components/responses/TrackingUnavailable'}
+  /api/v1/shipments/{shipmentId}/tracking/stream:
+    parameters:
+    - $ref: '#/components/parameters/ShipmentId'
+    get:
+      tags: [Tracking]
+      operationId: streamShipmentTracking
+      summary: Stream shipment tracking snapshots over SSE (UC05)
+      description: >-
+        Requires a Bearer JWT and per-shipment authorization. Sends an initial
+        'snapshot' event, subsequent 'snapshot' events, and a terminal 'complete'
+        event when delivery finishes. Each event's JSON data is a TrackingSnapshot.
+        The stream suggests retry: 3000 (ms), sends heartbeat comments every
+        15 seconds, and periodically refreshes snapshot/authorization.
+        A closed connection must be re-established with valid authentication.
+        HTTP errors are JSON before the SSE response headers have been sent.
+      responses:
+        '200':
+          description: SSE stream of snapshot and complete events
+          headers:
+            Cache-Control:
+              description: Private response; do not store
+              schema: {type: string, example: 'private, no-store, no-transform'}
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: >-
+                  SSE wire-format text: retry, id, event, data and heartbeat
+                  comment lines. Event data is serialized TrackingSnapshot JSON.
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/TrackingServerConfigError'}
+        '503': {$ref: '#/components/responses/TrackingUnavailable'}
+  /api/v1/drivers/nearby:
+    get:
+      tags: [Drivers]
+      operationId: listNearbyAvailableDrivers
+      summary: Find available drivers near coordinates
+      description: >-
+        Only ADMIN or DISPATCHER. Uses Redis Geo to search up to 100 nearby IDs,
+        then filters active users, AVAILABLE driver profiles, and locations
+        recorded within the past 120 seconds. This does not assign a driver.
+      parameters:
+      - name: latitude
+        in: query
+        required: true
+        schema: {type: number, minimum: -85.05112878, maximum: 85.05112878}
+      - name: longitude
+        in: query
+        required: true
+        schema: {type: number, minimum: -180, maximum: 180}
+      - name: radiusKm
+        in: query
+        required: false
+        schema: {type: number, minimum: 0, exclusiveMinimum: true, maximum: 50, default: 5}
+      responses:
+        '200':
+          description: Available drivers within the search radius
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/NearbyDriver'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/TrackingServerConfigError'}
+        '503': {$ref: '#/components/responses/TrackingUnavailable'}
 components:
   securitySchemes:
     bearerAuth:
@@ -454,6 +611,24 @@ components:
           example:
             code: DATABASE_UNAVAILABLE
             message: Database unavailable
+    TrackingServerConfigError:
+      description: Tracking authentication configuration error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: SERVER_CONFIG_ERROR
+            message: JWT_SECRET missing
+    TrackingUnavailable:
+      description: Tracking dependency is unavailable
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example:
+            code: SERVICE_UNAVAILABLE
+            message: Tracking dependency unavailable; retry with the same event IDs
   schemas:
     ShipmentStatus:
       type: string
@@ -561,6 +736,90 @@ components:
         total: {type: integer, minimum: 0}
         limit: {type: integer, minimum: 1}
         offset: {type: integer, minimum: 0}
+    GpsPoint:
+      type: object
+      additionalProperties: false
+      required: [eventId, latitude, longitude, sequenceNumber, recordedAt]
+      properties:
+        eventId: {type: string, format: uuid}
+        shipmentId: {type: string, format: uuid, nullable: true}
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+        speedKmh: {type: number, minimum: 0, maximum: 9999.99, nullable: true}
+        heading: {type: integer, minimum: 0, maximum: 359, nullable: true}
+        sequenceNumber: {type: integer, minimum: 0, maximum: 9007199254740991}
+        recordedAt:
+          type: string
+          format: date-time
+          description: >-
+            ISO 8601 with timezone offset. Must not exceed server time by more
+            than 60 seconds. When shipmentId is provided, must be at or after
+            shipment creation and no later than delivered_at for DELIVERED or
+            updated_at for FAILED_DELIVERY. Points outside the shipment lifetime
+            are rejected with 409 SHIPMENT_CLOSED.
+    GpsBatchRequest:
+      type: object
+      additionalProperties: false
+      required: [events]
+      properties:
+        events:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/GpsPoint'
+    GpsBatchAccepted:
+      type: object
+      additionalProperties: false
+      required: [accepted, eventIds]
+      properties:
+        accepted: {type: integer, minimum: 1, maximum: 100}
+        eventIds:
+          type: array
+          items: {type: string, format: uuid}
+    LiveLocation:
+      type: object
+      required: [eventId, driverId, latitude, longitude, sequenceNumber, recordedAt, receivedAt]
+      properties:
+        eventId: {type: string, format: uuid}
+        driverId: {type: string, format: uuid}
+        shipmentId: {type: string, format: uuid, nullable: true}
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
+        speedKmh: {type: number, nullable: true}
+        heading: {type: integer, minimum: 0, maximum: 359, nullable: true}
+        sequenceNumber: {type: integer, minimum: 0}
+        recordedAt: {type: string, format: date-time}
+        receivedAt: {type: string, format: date-time}
+    TrackingSnapshot:
+      type: object
+      required: [shipmentId, trackingCode, currentStatus, version, driverId, estimatedDeliveryAt, location, stale, complete]
+      properties:
+        shipmentId: {type: string, format: uuid}
+        trackingCode: {type: string}
+        currentStatus:
+          $ref: '#/components/schemas/ShipmentStatus'
+        version: {type: integer, minimum: 0}
+        driverId: {type: string, format: uuid, nullable: true}
+        estimatedDeliveryAt: {type: string, format: date-time, nullable: true}
+        location:
+          description: A valid GPS location, or null when no location is available
+          oneOf:
+          - $ref: '#/components/schemas/LiveLocation'
+          - type: object
+            nullable: true
+            enum: [null]
+        stale: {type: boolean}
+        complete: {type: boolean}
+    NearbyDriver:
+      type: object
+      required: [id, fullName, vehicleType, location]
+      properties:
+        id: {type: string, format: uuid}
+        fullName: {type: string}
+        vehicleType: {type: string, nullable: true}
+        location:
+          $ref: '#/components/schemas/LiveLocation'
     ApiError:
       type: object
       required: [code, message]

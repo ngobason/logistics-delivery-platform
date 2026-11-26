@@ -1,0 +1,345 @@
+# HƯỚNG DẪN TRIỂN KHAI VÀ VẬN HÀNH HỆ THỐNG
+
+## 1. Môi trường và điều kiện triển khai
+
+Logistics & Delivery Platform sử dụng Docker Compose để triển khai các thành phần ứng dụng và dịch vụ phụ thuộc. Môi trường chạy container sử dụng Node.js 22 cho Core API và các worker, Nginx phục vụ Frontend, PostgreSQL 16/PostGIS 3.4, Redis 7.4 và RabbitMQ 4.
+
+Máy triển khai cần có Docker Engine, Docker Compose V2 và quyền chạy Docker. Khi phát triển hoặc kiểm thử ngoài container, sử dụng Node.js 22 và npm. Các lệnh dưới đây được thực hiện tại thư mục gốc của repository; ví dụ sử dụng PowerShell trên Windows.
+
+Hệ thống cung cấp hai cấu hình Compose:
+
+| Tệp cấu hình | Thành phần |
+|---|---|
+| `compose.yaml` | PostgreSQL, Redis, RabbitMQ, Core API, Outbox Publisher và Frontend |
+| `compose.gps.yaml` | Cấu hình mở rộng Core API, bổ sung GPS Worker và health check cho các phụ thuộc |
+
+Cấu hình GPS được sử dụng cùng cấu hình cơ sở và yêu cầu mã nguồn tương ứng với các tiến trình `gps-worker` và API GPS/Tracking.
+
+## 2. Cấu hình môi trường
+
+Tạo tệp `.env` tại thư mục gốc của repository với các biến sau:
+
+```dotenv
+POSTGRES_USER=logistics_user
+POSTGRES_PASSWORD=replace-with-a-strong-password
+POSTGRES_DB=logistics_db
+RABBITMQ_USER=logistics_user
+RABBITMQ_PASSWORD=replace-with-another-strong-password
+JWT_SECRET=replace-with-a-long-random-secret
+```
+
+| Biến | Chức năng |
+|---|---|
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | Tài khoản và tên cơ sở dữ liệu PostgreSQL |
+| `RABBITMQ_USER`, `RABBITMQ_PASSWORD` | Tài khoản kết nối RabbitMQ và truy cập Management UI |
+| `JWT_SECRET` | Khóa dùng để xác minh chữ ký JWT của Core API |
+
+Mật khẩu và khóa bí mật phải là giá trị riêng của từng môi trường. Không commit `.env`, token đăng nhập hoặc bản sao cơ sở dữ liệu lên repository. Cấu hình ứng dụng trong Docker sử dụng hostname nội bộ `postgres`, `redis` và `rabbitmq`; không thay các tên này bằng `localhost` bên trong container.
+
+### 2.1. Cấu hình Outbox Publisher
+
+Outbox Publisher nhận các biến cấu hình tùy chọn qua Compose:
+
+| Biến | Giá trị mặc định | Ý nghĩa |
+|---|---:|---|
+| `OUTBOX_BATCH_SIZE` | `10` | Số bản ghi Outbox xử lý mỗi lô |
+| `OUTBOX_MAX_RETRIES` | `5` | Giới hạn số lần thử phát lại |
+| `OUTBOX_BASE_BACKOFF_MS` | `1000` | Thời gian chờ cơ sở (ms) |
+| `OUTBOX_MAX_BACKOFF_MS` | `60000` | Thời gian chờ tối đa (ms) |
+| `OUTBOX_POLL_INTERVAL_MS` | `1000` | Chu kỳ đọc Outbox (ms) |
+| `OUTBOX_PUBLISH_TIMEOUT_MS` | `10000` | Thời gian chờ Publisher Confirm (ms) |
+
+### 2.2. Cấu hình GPS/Tracking
+
+Khi sử dụng `compose.gps.yaml`, Core API và GPS Worker cùng nhận cấu hình PostgreSQL, RabbitMQ, `JWT_SECRET` và `REDIS_URL=redis://redis:6379`. GPS Worker cung cấp endpoint health nội bộ qua cổng `3001`; cổng này không được publish ra máy host.
+
+Frontend có thể cấu hình dịch vụ chỉ đường bằng `VITE_ROUTING_URL` tại `apps/frontend/.env.example`. Biến có tiền tố `VITE_` được đưa vào bản build Frontend; không sử dụng các biến này để lưu khóa bí mật.
+
+## 3. Khởi tạo hạ tầng và cơ sở dữ liệu
+
+### 3.1. Kiểm tra cấu hình Compose
+
+```powershell
+docker compose version
+docker compose config --quiet
+```
+
+Đối với cấu hình GPS mở rộng:
+
+```powershell
+docker compose -f compose.yaml -f compose.gps.yaml config --quiet
+```
+
+### 3.2. Khởi động các dịch vụ phụ thuộc
+
+```powershell
+docker compose up -d postgres redis rabbitmq
+docker compose ps
+```
+
+Chờ PostgreSQL đạt trạng thái `healthy` trước khi chạy migration. Redis và RabbitMQ có thể được kiểm tra trực tiếp:
+
+```powershell
+docker compose exec redis redis-cli ping
+docker compose exec rabbitmq rabbitmq-diagnostics -q ping
+```
+
+Kết quả Redis hợp lệ là `PONG`; lệnh kiểm tra RabbitMQ phải kết thúc thành công.
+
+### 3.3. Áp dụng migration PostgreSQL
+
+Trên cơ sở dữ liệu mới, áp dụng các migration theo đúng thứ tự. Các lệnh dưới đây dùng tài khoản và tên database từ tệp `.env` mẫu ở mục 2.
+
+```powershell
+docker compose cp .\database\migrations\001_initial_schema.sql postgres:/tmp/001_initial_schema.sql
+docker compose exec postgres psql -v ON_ERROR_STOP=1 -U logistics_user -d logistics_db -f /tmp/001_initial_schema.sql
+```
+
+Đối với cấu hình có GPS/Tracking, tiếp tục:
+
+```powershell
+docker compose cp .\database\migrations\002_gps_tracking.sql postgres:/tmp/002_gps_tracking.sql
+docker compose exec postgres psql -v ON_ERROR_STOP=1 -U logistics_user -d logistics_db -f /tmp/002_gps_tracking.sql
+```
+
+Nếu thay đổi `POSTGRES_USER` hoặc `POSTGRES_DB` trong `.env`, thay các đối số `-U`, `-d` tương ứng. Migration `001` tạo PostGIS, các bảng nghiệp vụ, lịch sử GPS và Outbox; migration `002` bổ sung sổ chống trùng GPS và bảng vị trí mới nhất bền vững.
+
+Các migration này tạo cấu trúc dữ liệu và không sinh sẵn tài khoản hoặc vận đơn mẫu. Chỉ áp dụng trên database chưa có schema tương ứng; không chạy lại vô điều kiện trên database đang sử dụng. Compose không tự thực thi migration.
+
+Kiểm tra các bảng sau khi áp dụng:
+
+```powershell
+docker compose exec postgres psql -U logistics_user -d logistics_db -c "\dt"
+docker compose exec postgres psql -U logistics_user -d logistics_db -c "SELECT PostGIS_Version();"
+```
+
+## 4. Khởi động ứng dụng
+
+### 4.1. Cấu hình cơ sở
+
+```powershell
+docker compose up -d --build
+docker compose ps
+```
+
+Compose khởi động Core API, Outbox Publisher, Frontend và các dịch vụ dữ liệu. Frontend được build thành tài nguyên tĩnh và phục vụ qua Nginx; Nginx chuyển tiếp các yêu cầu `/api/` tới `core-api:3000` và tắt proxy buffering cho luồng cập nhật SSE.
+
+### 4.2. Cấu hình có GPS Worker
+
+Áp dụng cả hai migration trước khi khởi động ứng dụng với cấu hình GPS.
+
+```powershell
+docker compose -f compose.yaml -f compose.gps.yaml up -d --build --wait
+docker compose -f compose.yaml -f compose.gps.yaml ps
+```
+
+Cấu hình mở rộng sử dụng chung image Core API cho `core-api` và `gps-worker`. GPS Worker chạy `node dist/gps-worker.js`, tiếp nhận sự kiện GPS từ RabbitMQ, ghi dữ liệu vào PostgreSQL/PostGIS và cập nhật vị trí vào Redis.
+
+Không chạy hai bộ Compose cùng tên dự án như hai môi trường độc lập trên một máy. Nếu đã khởi động cấu hình cơ sở, lệnh kết hợp ở trên sẽ cập nhật các service của cùng dự án Compose.
+
+### 4.3. Cổng dịch vụ
+
+| Thành phần | Địa chỉ từ máy chạy Docker | Ghi chú |
+|---|---|---|
+| Frontend | `http://localhost:5173` | Nginx phục vụ ứng dụng React |
+| Core API | `http://localhost:3000` | REST API |
+| API Health | `http://localhost:3000/health` | Kiểm tra tiến trình HTTP |
+| PostgreSQL Health | `http://localhost:3000/health/db` | Kiểm tra kết nối database |
+| RabbitMQ Management | `http://localhost:15672` | Đăng nhập bằng tài khoản RabbitMQ |
+| PostgreSQL | `127.0.0.1:5433` | Cổng truy cập từ host |
+| Redis | `127.0.0.1:6379` | Cổng truy cập từ host |
+| RabbitMQ AMQP | `127.0.0.1:5672` | Cổng broker từ host |
+
+Các cổng được publish trên `127.0.0.1` theo cấu hình hiện có, vì vậy không thể truy cập trực tiếp từ máy khác qua IP mạng LAN hoặc IP công khai.
+
+## 5. Kiểm tra sau triển khai
+
+### 5.1. Health checks
+
+```powershell
+curl.exe -i http://localhost:3000/health
+curl.exe -i http://localhost:3000/health/db
+curl.exe -i http://localhost:5173/health
+```
+
+Core API trả `200` khi tiến trình HTTP hoạt động; `/health/db` trả `200` khi kết nối PostgreSQL thành công và `503` khi database không khả dụng. Endpoint `/health` của Frontend được cung cấp bởi Nginx.
+
+Với cấu hình GPS, có thể xem health trạng thái container `gps-worker` bằng:
+
+```powershell
+docker compose -f compose.yaml -f compose.gps.yaml ps gps-worker
+```
+
+Health check nội bộ của worker trả `200` khi tiến trình sẵn sàng tiêu thụ sự kiện và `503` khi chưa sẵn sàng.
+
+### 5.2. Kiểm tra luồng sự kiện
+
+Outbox Publisher đọc `outbox_messages` trong PostgreSQL và phát lên exchange `logistics.events` của RabbitMQ. Queue `logistics.notifications` được bind với routing key `shipment.#`.
+
+```powershell
+docker compose exec postgres psql -U logistics_user -d logistics_db -c "SELECT status, COUNT(*) FROM outbox_messages GROUP BY status ORDER BY status;"
+docker compose logs --tail=100 outbox-publisher
+```
+
+Theo dõi queue tại RabbitMQ Management UI. Một bản ghi Outbox chỉ được đánh dấu `PUBLISHED` sau khi Publisher nhận xác nhận phát sự kiện. Việc message đã vào queue không đồng nghĩa consumer nghiệp vụ đã xử lý xong.
+
+Đối với GPS, worker tiêu thụ queue `tracking.locations` và sử dụng hàng đợi retry/DLQ theo cấu hình broker. Trạng thái GPS hiện tại được cập nhật vào Redis; các điểm lịch sử được ghi vào PostgreSQL/PostGIS. Core API sử dụng Redis Pub/Sub để chuyển cập nhật tới các kết nối SSE.
+
+## 6. Kiểm thử ứng dụng
+
+### 6.1. Core API và Frontend
+
+Chạy từ thư mục gốc dự án:
+
+```powershell
+Push-Location apps/core-api
+npm ci
+npm run build
+npm test
+Pop-Location
+
+Push-Location apps/frontend
+npm ci
+npm run lint
+npm run build
+Pop-Location
+```
+
+### 6.2. Integration tests cho GPS
+
+Bộ kiểm thử GPS sử dụng hạ tầng biệt lập tại `apps/core-api/test/compose.yaml` với các cổng và thông tin đăng nhập dành riêng cho kiểm thử.
+
+```powershell
+Push-Location apps/core-api
+npm ci
+npm run typecheck
+npm run build
+docker compose -f test/compose.yaml up -d --wait
+npm run test:integration:gps
+Pop-Location
+```
+
+Bộ kiểm thử trình duyệt dùng Playwright/Chromium. Giữ PostgreSQL/Redis/RabbitMQ của stack test hoạt động sau integration tests. Playwright tự khởi động Core API và Vite trong chế độ local, nhưng không tự khởi động các dịch vụ dữ liệu. Trước khi chạy browser E2E, cài dependencies của Frontend và Chromium; lệnh `up` dưới đây cũng cho phép chạy bước E2E riêng khi các bước typecheck/build ở trên đã hoàn tất:
+
+```powershell
+Push-Location apps/core-api
+npm ci --prefix ../frontend
+npx playwright install chromium
+docker compose -f test/compose.yaml up -d --wait
+npm run test:e2e:gps
+Pop-Location
+```
+
+Sau khi hoàn tất integration tests và browser E2E (hoặc sau khi thu thập log nếu kiểm thử lỗi), dừng stack test riêng:
+
+```powershell
+Push-Location apps/core-api
+docker compose -f test/compose.yaml down
+Pop-Location
+```
+
+Không thêm `-v` vào lệnh cleanup; không dùng cấu hình Compose nghiệp vụ cho bước này.
+
+Không sử dụng cơ sở dữ liệu nghiệp vụ hoặc môi trường Cloud cho những phép thử có thao tác khởi tạo, thay đổi hay xóa dữ liệu.
+
+## 7. Vận hành dịch vụ
+
+### 7.1. Xem trạng thái và log
+
+```powershell
+docker compose ps
+docker compose logs --tail=100 core-api
+docker compose logs --tail=100 outbox-publisher
+docker compose logs --tail=100 postgres redis rabbitmq
+```
+
+Với cấu hình GPS:
+
+```powershell
+docker compose -f compose.yaml -f compose.gps.yaml logs --tail=100 gps-worker
+```
+
+Để theo dõi log liên tục, sử dụng `docker compose logs -f <service>` và dừng theo dõi bằng `Ctrl+C`.
+
+### 7.2. Khởi động lại service
+
+```powershell
+docker compose restart core-api
+docker compose restart outbox-publisher
+```
+
+```powershell
+docker compose -f compose.yaml -f compose.gps.yaml restart gps-worker
+```
+
+`restart` khởi động lại container đang tồn tại; thay đổi source code hoặc image cần dùng `docker compose up -d --build` để tạo lại ứng dụng.
+
+### 7.3. Dừng hệ thống
+
+```powershell
+docker compose down
+```
+
+Với cấu hình GPS:
+
+```powershell
+docker compose -f compose.yaml -f compose.gps.yaml down
+```
+
+Các named volumes `postgres_data`, `redis_data`, `rabbitmq_data` được giữ khi chạy `down` thông thường. **Không dùng `docker compose down -v` trên môi trường cần bảo toàn dữ liệu**, vì tùy chọn `-v` xóa các volumes gắn với dự án.
+
+## 8. Sao lưu và khôi phục
+
+PostgreSQL là nguồn lưu trữ dữ liệu nghiệp vụ, lịch sử sự kiện và các bảng GPS bền vững. Trước khi nâng cấp hoặc áp dụng migration trên cơ sở dữ liệu có dữ liệu quan trọng, cần sao lưu và thử khả năng phục hồi.
+
+Ví dụ sao lưu PostgreSQL trong môi trường Compose:
+
+```powershell
+New-Item -ItemType Directory -Force ..\logistics-backups | Out-Null
+docker compose exec postgres sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc -f /tmp/logistics-db.dump'
+$pgContainer = (docker compose ps -q postgres).Trim()
+docker cp "${pgContainer}:/tmp/logistics-db.dump" "..\logistics-backups\logistics-db.dump"
+```
+
+Bản sao lưu phải được lưu bên ngoài repository, giới hạn quyền truy cập và kiểm tra khả năng đọc trước khi sử dụng. Việc khôi phục bằng `pg_restore` có thể ghi đè dữ liệu; chỉ thực hiện trong cửa sổ bảo trì, sau khi xác định database đích, dừng các tiến trình ghi và có phương án quay lui.
+
+Redis dùng AOF và named volume cho dữ liệu lưu trữ; RabbitMQ cũng dùng named volume. Các volumes này không nằm trong tệp sao lưu `pg_dump`. Đối với môi trường yêu cầu khôi phục đầy đủ, cần chính sách sao lưu, kiểm tra và khôi phục riêng cho các dữ liệu đó.
+
+## 9. Xử lý sự cố thường gặp
+
+| Biểu hiện | Nguyên nhân cần kiểm tra | Hướng xử lý |
+|---|---|---|
+| Core API không khởi động | `.env`, build lỗi, phụ thuộc hoặc cổng `3000` bị chiếm | Kiểm tra `docker compose config --quiet`, `ps`, `logs core-api` |
+| `/health/db` trả `503` | PostgreSQL chưa sẵn sàng, cấu hình đăng nhập hoặc DB sai | Kiểm tra `postgres` health, biến môi trường và kết nối |
+| Request API trả `401`/`403` | JWT không hợp lệ, hết hạn, vai trò hoặc quyền sở hữu dữ liệu không phù hợp | Kiểm tra token, `JWT_SECRET`, role và quan hệ vận đơn |
+| Không thấy bảng dữ liệu | Chưa áp dụng migration hoặc áp dụng sai database | Kiểm tra `\dt`, áp dụng migration đúng thứ tự |
+| Outbox tồn đọng `PENDING` | Publisher không chạy hoặc RabbitMQ không sẵn sàng | Xem log Publisher, kiểm tra RabbitMQ và kết nối |
+| GPS API trả `503` | Không thể xác nhận phát message tới RabbitMQ hoặc phụ thuộc GPS không sẵn sàng | Kiểm tra RabbitMQ, log Core API và thử gửi lại cùng `eventId` |
+| GPS Worker không `healthy` | Consumer chưa sẵn sàng hoặc mất kết nối RabbitMQ/Redis/PostgreSQL | Xem log `gps-worker`, kiểm tra health các phụ thuộc |
+| Bản đồ không cập nhật | GPS chưa đến Worker, lỗi Redis Pub/Sub hoặc mất kết nối SSE | Kiểm tra queue, logs, dữ liệu vị trí và kết nối `/tracking/stream` theo hợp đồng API |
+| Frontend không gọi được API | Nginx `/api/` proxy hoặc Core API không sẵn sàng | Kiểm tra `nginx.conf`, `core-api` health và log Frontend |
+
+Khi gửi lại cùng một sự kiện, giữ nguyên `eventId` hoặc `Idempotency-Key` tương ứng để các cơ chế chống xử lý trùng hoạt động đúng. Không tự xóa hàng đợi hoặc dữ liệu Outbox để xử lý sự cố kết nối.
+
+## 10. Triển khai trên máy chủ và bảo mật vận hành
+
+Khi triển khai trên máy chủ ngoài môi trường phát triển, cần thực hiện các biện pháp sau:
+
+1. Sử dụng phiên bản image cố định và lưu vết phiên bản mã nguồn tương ứng với bản phát hành.
+2. Đặt Nginx hoặc reverse proxy có HTTPS/TLS ở điểm truy cập công khai; chỉ công bố cổng Web cần thiết.
+3. Không mở trực tiếp PostgreSQL, Redis, RabbitMQ AMQP hoặc RabbitMQ Management UI ra Internet.
+4. Quản lý mật khẩu, JWT secret và khóa triển khai bằng cơ chế secret phù hợp; không ghi trong repository hoặc image.
+5. Giới hạn quyền mạng và hệ điều hành; duy trì backup định kỳ và kiểm tra phục hồi.
+6. Theo dõi log, trạng thái container, sức khỏe PostgreSQL, RabbitMQ queue và độ trễ của pipeline GPS.
+7. Kiểm tra tương thích database migration trước khi thay image hoặc quay về bản ứng dụng cũ.
+
+Các cổng ứng dụng trong `compose.yaml` hiện được bind vào loopback (`127.0.0.1`). Để truy cập từ bên ngoài máy chủ, phải cấu hình lớp reverse proxy và chính sách mạng thích hợp; không nên đổi trực tiếp các cổng dịch vụ dữ liệu sang public.
+
+## 11. Kiểm tra tự động qua CI
+
+Workflow `.github/workflows/ci.yml` sử dụng GitHub Actions trên Pull Request và thực thi:
+
+- Core API: `npm ci`, `npm run build`, `npm test`.
+- Frontend: `npm ci`, `npm run lint`, `npm run build`.
+
+Workflow kiểm thử GPS sử dụng thêm typecheck, integration tests với PostgreSQL/Redis/RabbitMQ riêng và Playwright browser E2E. Các workflow này kiểm tra mã nguồn, không thay thế quy trình phát hành và kiểm tra sức khỏe sau triển khai.

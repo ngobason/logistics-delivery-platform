@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1050" role="img" aria-labelledby="title desc">
+<title id="title">Use Case Diagram - Logistics &amp; Delivery Platform</title>
+<desc id="desc">Bốn tác nhân Customer, Driver, Dispatcher và Administrator tương tác với tám use case.</desc>
+<rect width="1440" height="1050" fill="white"/>
+<rect x="482" y="73" width="476" height="938" fill="#f9fbfd" stroke="#33475e" stroke-width="2"/>
+<rect x="552" y="58" width="336" height="31" fill="#f9fbfd" />
+<text x="720" y="80" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="19" fill="#2b4059">Logistics &amp; Delivery Platform</text>
+
+<path d="M 190 292 L 531 153" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 190 292 L 531 601" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 190 292 L 531 713" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 190 292 L 531 937" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 190 747 L 531 377" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 190 747 L 531 489" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 190 747 L 531 713" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 190 747 L 531 825" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 1250 292 L 909 153" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 1250 292 L 909 265" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 1250 292 L 909 601" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 1250 292 L 909 713" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 1250 292 L 909 825" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 1250 747 L 909 377" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<path d="M 1250 747 L 909 713" fill="none" stroke="#9caabd" stroke-width="1.5"/>
+<ellipse cx="720" cy="153" rx="189" ry="45" stroke="#30465f" stroke-width="2" fill="#ffffff"/>
+<text x="720" y="145" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="16" fill="#1c426d">UC01</text>
+<text x="720" y="170" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#243850">Tạo vận đơn</text>
+<ellipse cx="720" cy="265" rx="189" ry="45" stroke="#30465f" stroke-width="2" fill="#ffffff"/>
+<text x="720" y="257" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="16" fill="#1c426d">UC02</text>
+<text x="720" y="282" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#243850">Phân công tài xế</text>
+<ellipse cx="720" cy="377" rx="189" ry="45" stroke="#30465f" stroke-width="2" fill="#ffffff"/>
+<text x="720" y="369" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="16" fill="#1c426d">UC03</text>
+<text x="720" y="394" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#243850">Cập nhật trạng thái lấy / giao hàng</text>
+<ellipse cx="720" cy="489" rx="189" ry="45" stroke="#30465f" stroke-width="2" fill="#ffffff"/>
+<text x="720" y="481" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="16" fill="#1c426d">UC04</text>
+<text x="720" y="506" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#243850">Gửi vị trí GPS</text>
+<ellipse cx="720" cy="601" rx="189" ry="45" stroke="#30465f" stroke-width="2" fill="#ffffff"/>
+<text x="720" y="593" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="16" fill="#1c426d">UC05</text>
+<text x="720" y="618" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#243850">Theo dõi vận đơn</text>
+<ellipse cx="720" cy="713" rx="189" ry="45" stroke="#30465f" stroke-width="2" fill="#ffffff"/>
+<text x="720" y="705" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="16" fill="#1c426d">UC06</text>
+<text x="720" y="730" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#243850">Tra cứu lịch sử giao hàng</text>
+<ellipse cx="720" cy="825" rx="189" ry="45" stroke="#30465f" stroke-width="2" fill="#ffffff"/>
+<text x="720" y="817" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="16" fill="#1c426d">UC07</text>
+<text x="720" y="842" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#243850">Xử lý giao thất bại và giao trễ</text>
+<ellipse cx="720" cy="937" rx="189" ry="45" stroke="#30465f" stroke-width="2" fill="#ffffff"/>
+<text x="720" y="929" text-anchor="middle" font-family="Arial,sans-serif" font-weight="700" font-size="16" fill="#1c426d">UC08</text>
+<text x="720" y="954" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#243850">Thông báo khách hàng</text>
+<circle cx="160" cy="253" r="17" fill="white" stroke="#263e57" stroke-width="2.3"/>
+<path d="M 160 270 L 160 318 M 130 292 L 190 292 M 160 318 L 132 358 M 160 318 L 188 358" stroke="#263e57" stroke-linecap="round" stroke-width="2.5" fill="none"/>
+<text x="160" y="390" text-anchor="middle" font-family="Arial,sans-serif" font-weight="600" font-size="18" fill="#233750">Khách hàng</text>
+<text x="160" y="412" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#627086">(Customer)</text>
+<circle cx="160" cy="708" r="17" fill="white" stroke="#263e57" stroke-width="2.3"/>
+<path d="M 160 725 L 160 773 M 130 747 L 190 747 M 160 773 L 132 813 M 160 773 L 188 813" stroke="#263e57" stroke-linecap="round" stroke-width="2.5" fill="none"/>
+<text x="160" y="845" text-anchor="middle" font-family="Arial,sans-serif" font-weight="600" font-size="18" fill="#233750">Tài xế</text>
+<text x="160" y="867" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#627086">(Driver)</text>
+<circle cx="1280" cy="253" r="17" fill="white" stroke="#263e57" stroke-width="2.3"/>
+<path d="M 1280 270 L 1280 318 M 1250 292 L 1310 292 M 1280 318 L 1252 358 M 1280 318 L 1308 358" stroke="#263e57" stroke-linecap="round" stroke-width="2.5" fill="none"/>
+<text x="1280" y="390" text-anchor="middle" font-family="Arial,sans-serif" font-weight="600" font-size="18" fill="#233750">Điều phối viên</text>
+<text x="1280" y="412" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#627086">(Dispatcher)</text>
+<circle cx="1280" cy="708" r="17" fill="white" stroke="#263e57" stroke-width="2.3"/>
+<path d="M 1280 725 L 1280 773 M 1250 747 L 1310 747 M 1280 773 L 1252 813 M 1280 773 L 1308 813" stroke="#263e57" stroke-linecap="round" stroke-width="2.5" fill="none"/>
+<text x="1280" y="845" text-anchor="middle" font-family="Arial,sans-serif" font-weight="600" font-size="18" fill="#233750">Quản trị viên</text>
+<text x="1280" y="867" text-anchor="middle" font-family="Arial,sans-serif" font-size="15" fill="#627086">(Administrator)</text>
+</svg>

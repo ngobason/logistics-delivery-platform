@@ -1,0 +1,113 @@
+# Identity & Access – Functional Requirements
+
+## 1. Mục đích và phạm vi
+
+Identity & Access cung cấp xác thực JWT Bearer, phân quyền theo vai trò và kiểm soát quyền truy cập theo đối tượng cho các API của Logistics & Delivery Platform. Phạm vi áp dụng xuyên suốt UC01–UC08; đặc biệt bảo vệ vận đơn, thông tin người nhận, lịch sử và vị trí tài xế. Các yêu cầu được truy vết tới `FR-COM-01`–`FR-COM-05`, `FR-COM-10`, `NFR21`–`NFR24`, các quy tắc quyền của từng UC và `BREQ-12`–`BREQ-14`.
+
+Hệ thống sử dụng JWT để **xác minh danh tính khi gọi API**, không cung cấp API đăng ký, đăng nhập, cấp mới, làm mới hay thu hồi JWT trong hợp đồng hiện tại. Trường `password_hash` của bảng `users` không phải bằng chứng đã có hệ thống đăng nhập. Đặc tả này không thêm endpoint Identity hoặc sơ đồ quản lý phiên mới.
+
+## 2. Actor, quyền và điều kiện tiên quyết
+
+Bốn vai trò hợp lệ trong cơ sở dữ liệu là `CUSTOMER`, `DRIVER`, `DISPATCHER`, `ADMIN`. Mọi API nghiệp vụ được bảo vệ đều yêu cầu danh tính hợp lệ; với tài nguyên theo vận đơn còn cần quyền trên **đúng vận đơn đó**.
+
+| Hành động/API | CUSTOMER | DRIVER | DISPATCHER | ADMIN |
+|---|---|---|---|---|
+| `POST /api/v1/shipments` | Tạo cho chính mình | Không | Tạo cho Customer hợp lệ được chỉ định | Không |
+| `GET /api/v1/shipments` | Chỉ đơn của mình | Không được phép qua API danh sách hiện có | Tất cả | Tất cả |
+| `GET /api/v1/shipments/{id}` | Đơn của mình | Đơn được phân công | Tất cả | Tất cả |
+| `GET /api/v1/shipments/{id}/history` | Đơn của mình | Đơn được phân công | Tất cả | Tất cả |
+| `PATCH /api/v1/shipments/{id}/assignment` | Không | Không | Có | Không |
+| `PATCH /api/v1/shipments/{id}/status` | Không | Đơn được phân công | Không | Có |
+| `POST /api/v1/drivers/me/locations` | Không | Định danh driver suy từ tài khoản; nếu gắn vận đơn thì phải được phân công | Không | Không |
+| `GET /api/v1/shipments/{id}/tracking` và `/tracking/stream` | Đơn của mình | Đơn được phân công | Tất cả | Tất cả |
+| `GET /api/v1/drivers/nearby` | Không | Không | Có | Có |
+
+`/health` và `/health/db` là các route sức khỏe được triển khai riêng, không phải API nghiệp vụ cần JWT theo thiết kế route và API hiện hành. Phạm vi quản trị hệ thống không đồng nghĩa quyền tự động tạo vận đơn hoặc phân công tài xế; mỗi API có quy tắc riêng.
+
+## 3. Đầu vào, đầu ra và dữ liệu quyền
+
+| Dữ liệu | Kiểu / nguồn | Điều kiện |
+|---|---|---|
+| `Authorization` | HTTP header | `Bearer <JWT>` cho API được bảo vệ; không sử dụng token qua URL query |
+| JWT `sub` | UUID người dùng | Có giá trị, đúng định dạng UUID; được xác minh bằng `HS256` với `JWT_SECRET` |
+| JWT `exp` | NumericDate, nếu có | Token quá hạn bị thư viện xác minh JWT từ chối; không tự suy diễn bắt buộc có `exp` trên mọi HTTP request từ source hiện tại |
+| `users.id`, `users.role`, `users.is_active` | PostgreSQL | Xác định người dùng tồn tại, đang hoạt động và vai trò thực tế; không tin `role` do client/JWT payload tự khai |
+| `drivers.user_id`, `drivers.id` | PostgreSQL | Liên kết JWT của Driver với hồ sơ tài xế |
+| `shipments.customer_id`, `shipments.driver_id` | PostgreSQL | Xác lập chủ sở hữu và tài xế được phân công cho vận đơn |
+| `shipmentId` | Path parameter | UUID hợp lệ; kiểm tra tồn tại và quan hệ đối tượng |
+| `customerId` khi tạo vận đơn | Request body | Chỉ Dispatcher cung cấp; Customer tạo theo `sub` |
+| `shipmentId` trong điểm GPS | Request body, tùy chọn | Nếu được gửi, vận đơn phải gắn đúng driver đang xác thực; không chấp nhận `driverId` do client tự chọn |
+| Kết quả thất bại | JSON `{code, message}` | Không trả thông tin vận đơn/vị trí/người nhận khi thiếu quyền |
+
+Các thao tác ghi thành công tiếp tục tuân thủ quy tắc idempotency, transaction và State Machine của từng feature. Bị từ chối quyền không được tạo bản ghi vận đơn, GPS hoặc sự kiện nghiệp vụ trái phép.
+
+## 4. Yêu cầu chức năng
+
+| Mã | Yêu cầu kiểm thử được | Truy vết |
+|---|---|---|
+| `IA-REQ-01` | Mọi API nghiệp vụ được bảo vệ phải yêu cầu `Authorization: Bearer <token>` hợp lệ trước khi cung cấp dữ liệu hoặc thực thi thao tác. | `FR-COM-01`, `NFR21` |
+| `IA-REQ-02` | Backend phải xác minh chữ ký JWT với `HS256`, kiểm tra `sub` là UUID và từ chối token có chữ ký, thuật toán hoặc thời hạn không hợp lệ. | `FR-COM-01`, `FR-COM-05`, `NFR21` |
+| `IA-REQ-03` | Hệ thống phải truy vấn `users` theo `sub`, từ chối người dùng vắng mặt/ngừng hoạt động và chỉ lấy quyền từ `users.role`, không lấy từ claim `role` phía client. | `FR-COM-02`, `FR-COM-05`, `NFR21` |
+| `IA-REQ-04` | Tạo vận đơn chỉ cho CUSTOMER tự tạo hoặc DISPATCHER tạo cho Customer đang hoạt động; ngăn Customer chỉ định `customerId` khác. | `FR-UC01-01`, `FR-UC01-02`, `FR-COM-03` |
+| `IA-REQ-05` | API danh sách vận đơn phải giới hạn cho CUSTOMER, DISPATCHER, ADMIN; Customer chỉ nhìn thấy vận đơn của mình, kể cả khi phân trang/lọc. | `FR-COM-02`, `FR-COM-03`, `NFR22` |
+| `IA-REQ-06` | Các API chi tiết, lịch sử và tracking phải thực thi quyền theo vận đơn: chủ Customer, Driver được gán, Dispatcher hoặc Admin. | `FR-UC05-01`, `FR-UC06-01`, `FR-COM-03`, `NFR22` |
+| `IA-REQ-07` | Chỉ DISPATCHER được phân công tài xế; quyền thao tác phải được kiểm tra tại backend trước khi thay đổi dữ liệu. | `FR-UC02-05`, `FR-COM-02` |
+| `IA-REQ-08` | Chỉ Driver được gán hoặc ADMIN được cập nhật trạng thái; quyền này không được bỏ qua kiểm soát phiên bản, trạng thái và idempotency. | `FR-UC03-01`, `BR07`, `NFR22` |
+| `IA-REQ-09` | Chỉ Driver được gửi GPS; `driverId` được suy từ `drivers.user_id`, và GPS gắn vận đơn chỉ hợp lệ khi vận đơn được phân công cho driver đó. | `FR-UC04-01`, `FR-COM-04`, `NFR22` |
+| `IA-REQ-10` | Truy vấn tài xế gần vị trí chỉ cho DISPATCHER hoặc ADMIN, sau khi xác thực tài khoản hoạt động. | `FR-COM-02`, `NFR22` |
+| `IA-REQ-11` | Luồng SSE phải xác thực và kiểm tra quyền trước khi phát dữ liệu; chấm dứt/không tiếp tục phát khi quyền hoặc thời hạn truy cập không còn hợp lệ và yêu cầu xác thực lại khi kết nối mới. | `FR-UC05-01`, `FR-COM-05`, `NFR21`, `NFR22` |
+| `IA-REQ-12` | API phải trả lỗi xác thực/phân quyền theo hợp đồng (`401`, `403`; `400`/`404` cho đầu vào/tài nguyên tương ứng), không lộ dữ liệu nhạy cảm hoặc phát sinh thay đổi trái quyền. | `FR-COM-05`, `FR-COM-10`, `NFR22` |
+| `IA-REQ-13` | `JWT_SECRET`, mật khẩu và dữ liệu truy cập hạ tầng không được đưa vào source, response, log hoặc Git; cấu hình qua môi trường và kết nối công khai qua kênh bảo mật. | `NFR23`, `NFR24` |
+| `IA-REQ-14` | Frontend phải gửi JWT qua Authorization header cho REST và SSE streaming; việc nhập token thử nghiệm không tạo ra quyền hoặc cơ chế cấp token mới. | `FR-COM-01`, `FR-UC05-01`, `NFR21` |
+
+## 5. Quy tắc nghiệp vụ và bất biến
+
+1. JWT chỉ chứng minh danh tính đã được xác minh; `users.role` và quan hệ tới vận đơn trong DB quyết định quyền thực tế.
+2. `CUSTOMER` không thể lấy dữ liệu của Customer khác qua danh sách, truy vấn ID, lịch sử hoặc tracking.
+3. `DRIVER` phải được đối chiếu với `drivers.user_id` và `shipments.driver_id`; không tin `driverId` từ client.
+4. `ADMIN` chỉ có các quyền được từng endpoint quy định; không tự suy ra quyền tạo vận đơn/phân công.
+5. Kiểm tra quyền thực thi ở backend, không chỉ ẩn nút frontend.
+6. Không dùng `trackingCode` như bằng chứng được phép xem dữ liệu riêng tư; không thêm API tra cứu công khai không có trong contract.
+7. Không tạo login, refresh token, password reset, user management hoặc ACL mới nếu chưa có đặc tả/contract được duyệt.
+8. Không gửi nội dung bảo mật qua query-string của SSE; kết nối lại vẫn phải gửi Authorization hợp lệ.
+
+## 6. Luồng chính và ngoại lệ
+
+**Luồng cơ bản:** HTTP request có Bearer token → xác minh JWT → truy vấn `users` đang hoạt động → xác định quyền hành động và quyền trên đối tượng → xử lý route → trả dữ liệu hoặc commit nghiệp vụ theo feature tương ứng.
+
+| Tình huống | Phản hồi / xử lý | Tác động nghiệp vụ |
+|---|---|---|
+| Thiếu/sai Bearer, token sai chữ ký/thuật toán, hết hạn, `sub` không phải UUID | `401 UNAUTHORIZED` | Không thay đổi |
+| Người dùng không tồn tại hoặc `is_active = FALSE` | `401 UNAUTHORIZED` | Không thay đổi |
+| Vai trò không được phép hoặc tài nguyên không thuộc phạm vi truy cập | `403 FORBIDDEN` | Không thay đổi, không trả dữ liệu riêng tư |
+| Định dạng `shipmentId` không hợp lệ | `400 INVALID_REQUEST` theo route | Không thay đổi |
+| Vận đơn không tồn tại | `404 NOT_FOUND` theo route | Không thay đổi |
+| Thiếu `JWT_SECRET` | `500 SERVER_CONFIG_ERROR` theo source | Không thực hiện nghiệp vụ |
+| Dependency tracking không sẵn sàng | Mã lỗi phụ thuộc route và cơ chế xử lý; không xem là lỗi xác thực | Không tự nới quyền để fallback |
+| SSE token hết hạn hoặc quyền bị thu hồi | Kết thúc stream; kết nối mới phải xác thực lại | Không tiếp tục phát vị trí trái quyền |
+
+## 7. Acceptance Criteria
+
+| Mã | Given | When | Then | Requirement | Test ID |
+|---|---|---|---|---|---|
+| `IA-AC-01` | API nghiệp vụ được bảo vệ | Gửi không có Bearer header | Trả `401`, không có dữ liệu riêng tư | `IA-REQ-01` | `TC-SEC-01` |
+| `IA-AC-02` | Token sai chữ ký, HS384, hết hạn hoặc `sub` sai định dạng | Gọi API bảo vệ | Trả `401`, không nhận claims đó làm danh tính | `IA-REQ-02` | `TC-SEC-01` |
+| `IA-AC-03` | User trong DB ngừng hoạt động hoặc không tồn tại | Gọi API bằng JWT đã ký đúng | Trả `401` và không truy cập dữ liệu | `IA-REQ-03` | `TC-SEC-01` |
+| `IA-AC-04` | JWT mang claim `role=ADMIN` nhưng DB ghi CUSTOMER không có quyền | Gọi route đặc quyền | Vẫn bị từ chối theo vai trò trong DB | `IA-REQ-03` | `TC-SEC-02` |
+| `IA-AC-05` | Customer C1 và Dispatcher P1 đang hoạt động | Tạo đơn theo dữ liệu đúng cho từng vai trò | C1 tạo đơn của C1; P1 tạo được đơn cho Customer hợp lệ được chỉ định | `IA-REQ-04` | `TC-UC01-01`, `TC-UC01-02` |
+| `IA-AC-06` | Customer C1 hoặc Driver D1 | C1 gửi `customerId=C2`, hoặc D1 gọi API tạo đơn | C1 nhận `400`; D1 nhận `403`; không tạo đơn | `IA-REQ-04` | `TC-UC01-04`, `TC-UC01-07` |
+| `IA-AC-07` | C1, C2 có đơn riêng; người dùng Driver D1 | Gọi API danh sách bằng C1 và D1 | C1 chỉ nhận đơn của mình; D1 nhận `403` trên endpoint danh sách hiện có | `IA-REQ-05` | `TC-SEC-02` |
+| `IA-AC-08` | Vận đơn S1 thuộc C1; C2 không sở hữu | C2 gọi detail/history/tracking S1 | Trả `403`, không lộ dữ liệu người nhận hoặc vị trí | `IA-REQ-06` | `TC-SEC-02`, `TC-UC06-04` |
+| `IA-AC-09` | Vận đơn S1 gán Driver D1; D2 khác D1 | D1 và D2 đọc detail/history/tracking S1 | D1 được đọc theo contract, D2 nhận `403` | `IA-REQ-06` | `TC-SEC-03` |
+| `IA-AC-10` | Có đơn CREATED, driver AVAILABLE | DISPATCHER và ADMIN cùng thử PATCH assignment bằng yêu cầu hợp lệ | Dispatcher được thực thi theo quy tắc UC02; Admin bị `403` | `IA-REQ-07` | `TC-UC02-01`, `TC-UC02-05` |
+| `IA-AC-11` | Vận đơn được gán Driver D1, D2 khác D1 | D2, Dispatcher và D1/ADMIN thử PATCH status | D2 và Dispatcher bị `403`; D1/ADMIN chỉ thành công khi trạng thái/version/idempotency hợp lệ | `IA-REQ-08` | `TC-UC03-03`, `TC-SEC-03` |
+| `IA-AC-12` | D1 có user, hồ sơ driver hợp lệ | D1 gửi GPS; CUSTOMER gửi GPS; D1 cố gửi `driverId` tự chọn | GPS D1 hợp lệ được tiếp nhận; Customer bị `403`; payload có `driverId` bị `400` | `IA-REQ-09` | `TC-UC04-01`, `TC-UC04-05` |
+| `IA-AC-13` | S1 gán D1; D2 không được phân công | D2 gửi GPS có `shipmentId=S1` | `403`, không publish sự kiện GPS trái quyền | `IA-REQ-09` | `TC-UC04-05`, `TC-SEC-03` |
+| `IA-AC-14` | Có vị trí tài xế và 4 vai trò đang hoạt động | Gọi `GET /drivers/nearby` | Chỉ Dispatcher và Admin có quyền, Customer/Driver nhận `403` | `IA-REQ-10` | `TC-SEC-02` |
+| `IA-AC-15` | SSE hợp lệ đang mở | JWT hết hạn, user bị vô hiệu hóa hoặc mất quyền với đơn | Stream ngừng phát dữ liệu trái quyền; kết nối lại phải xác thực, không dùng token qua URL | `IA-REQ-11` | `TC-SEC-04` |
+| `IA-AC-16` | API nhận request không được cấp quyền hoặc UUID/ID không hợp lệ | Gửi request tương ứng | Trả mã lỗi theo route; không lộ `recipientPhone`, GPS hoặc payload nội bộ | `IA-REQ-12` | `TC-SEC-01`, `TC-SEC-02` |
+| `IA-AC-17` | Có secret giả lập và request gây lỗi | Đối chiếu response, log, source và env mẫu | Không có JWT nguyên văn, `JWT_SECRET` hoặc thông tin kết nối nhạy cảm bị lộ | `IA-REQ-13` | `TC-SEC-05` |
+| `IA-AC-18` | Frontend có JWT thử nghiệm hợp lệ | Gọi REST và mở SSE | Cả hai request dùng Bearer header; không đính token vào query string | `IA-REQ-14` | `TC-SEC-04` |
+| `IA-AC-19` | Có vận đơn/tracking dữ liệu ban đầu và request trái quyền | Thử POST/PATCH/GPS trái vai trò/quan hệ | Không thay đổi dữ liệu nghiệp vụ, không phát sự kiện trái phép | `IA-REQ-12` | `TC-SEC-03`, `TC-UC04-05` |
+
+Các Test ID là kịch bản trong `docs/testing/Test-Cases.md`. Sự tồn tại của test case không đồng nghĩa test tự động đã được viết hoặc chạy thành công.
