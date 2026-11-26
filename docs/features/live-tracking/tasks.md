@@ -4,7 +4,7 @@
 
 Đọc `AGENTS.md`, `requirements.md`, `design.md`, FRD UC05, API Documentation và mã nguồn/tests trên nhánh đang làm việc. Đối chiếu code trước khi chọn task; chỉ sửa hành vi thiếu hoặc sai, không tái triển khai chức năng đã đáp ứng. Các task mô tả khả năng thực thi và nghiệm thu, **không** ghi tình trạng hoàn thành.
 
-Không tự thay đổi OpenAPI, Event Contract, migration, JWT/RBAC, Redis keys/channel hoặc GPS Processing; các thay đổi GPS/Tracking cần được rà soát với nhóm phụ trách module tương ứng trước khi tích hợp. Không tự commit/push/merge. Phân biệt test hiện có với test bổ sung dự kiến.
+Không tự thay đổi OpenAPI, Event Contract, migration, JWT/RBAC, Redis keys, RabbitMQ tracking topology hoặc GPS Processing; các thay đổi GPS/Tracking cần được rà soát với nhóm phụ trách module tương ứng trước khi tích hợp. Không tự commit/push/merge. Phân biệt test hiện có với test bổ sung dự kiến.
 
 Trước khi thực hiện task, đối chiếu các đường dẫn GPS/Tracking với nhánh hiện hành; nếu thiếu module, xác minh nguồn code/PR thay vì tự tạo lại.
 
@@ -80,22 +80,24 @@ flowchart LR
 
 **Acceptance Criteria:** `LT-AC-07`, `LT-AC-08`.
 
-**Phụ thuộc:** `LT-TASK-02` và kênh Redis từ GPS Processing.
+**Phụ thuộc:** `LT-TASK-02` và RabbitMQ tracking publisher từ GPS Processing.
 
-**File liên quan:** `apps/core-api/src/tracking-routes.ts`, `tracking-cache.ts`, `gps-contract.ts`, `apps/core-api/test/gps.integration.ts`.
+**File liên quan:** `apps/core-api/src/tracking-routes.ts`, `tracking-updates.ts`, `gps-contract.ts`, `apps/core-api/test/gps.integration.ts`, `apps/core-api/test/tracking-updates.integration.ts`.
 
 **Thực hiện:**
 
-1. Xác minh HTTP stream có đúng headers SSE và gửi snapshot đầu tiên.
-2. Xác minh kênh `tracking:updates` từ Redis tới listener theo shipment; loại GPS sai tài xế/không mới hơn theo `isNewer`.
+1. Xác minh auth/snapshot trước response; với snapshot chưa complete, `await subscribeUpdates()` phải thành công trước status/headers/`flushHeaders()`. Snapshot đã complete không cần subscriber, gửi `snapshot` rồi `complete` và đóng.
+2. Xác minh `TrackingUpdateSubscriber` nhận `TRACKING_LOCATION_UPDATED` v1 từ topic exchange `logistics.events`, key `tracking.location.updated`; parse JSON/`trackingUpdateSchema`, kiểm tra identity, emit theo `data.shipmentId`. Route loại GPS sai tài xế/không mới hơn theo `isNewer`; không query quyền DB trên từng message mà kiểm tra lại qua polling.
 3. Kiểm tra server không giữ listener/timer sau khi client ngắt; dữ liệu không phát sang stream vận đơn khác.
 4. Bổ sung test cho điểm đến muộn, trùng timestamp với sequence cũ và GPS sai driver.
+5. Đối chiếu subscriber dùng chung mỗi API process, queue riêng tên do broker cấp, non-durable/exclusive/autoDelete; message TTL cấp queue `x-message-ttl=30000` ms, `x-max-length=1000`, prefetch 50; không cấu hình queue expiration `x-expires`/`expires`. Không tạo queue riêng cho từng SSE connection hoặc chia sẻ một queue giữa các API process.
+6. Kiểm tra manual ACK sau emit đồng bộ; SSE listener dùng `res.write()` rồi trả về, không chờ browser nhận dữ liệu. JSON/schema sai phải NACK không requeue. Tái sử dụng test malformed/schema/identity và queue độc lập; chỉ bổ sung assertion thiếu, không suy broker ACK là browser ACK.
 
 **Kiểm thử:** `TC-UC05-05`, `TC-UC05-06`.
 
 **Lệnh kiểm tra:** `npm run build`, `npm test`, `npm run test:integration:gps` (khi test stack có sẵn).
 
-**Giới hạn:** Không thay đổi Event Contract hay luồng RabbitMQ; không dùng Pub/Sub làm cơ chế lưu trữ bền vững.
+**Giới hạn:** Không thay đổi Event Contract hay luồng RabbitMQ; không dùng queue tracking ephemeral làm durable replay log hoặc gộp ACK với xác nhận browser nhận SSE.
 
 **Hoàn thành khi:** Stream phát đúng snapshot theo shipment, không làm lùi marker và không rò rỉ listener sau ngắt kết nối.
 
@@ -107,15 +109,15 @@ flowchart LR
 
 **Phụ thuộc:** `LT-TASK-03`.
 
-**File liên quan:** `apps/core-api/src/tracking-routes.ts`, `tracking-auth.ts`, `apps/core-api/test/gps.integration.ts` (bổ sung assertion `LT-TC-POLL-01` nếu cần).
+**File liên quan:** `apps/core-api/src/tracking-routes.ts`, `tracking-auth.ts`, `tracking-updates.ts`, `apps/core-api/test/gps.integration.ts`, `apps/core-api/test/tracking-updates.integration.ts` (bổ sung assertion `LT-TC-POLL-01` nếu cần).
 
 **Thực hiện:**
 
 1. Kiểm tra `retry: 3000`, ID SSE, heartbeat khoảng 15 giây và snapshot polling khoảng 5 giây.
-2. Kiểm tra giới hạn token và đóng stream nếu mất quyền hoặc quá thời hạn kết nối; cleanup timer/listener.
+2. Kiểm tra expiry timer cố định theo `min(JWT exp, thời điểm xác thực ban đầu + 15 phút)`; callback GPS kiểm tra expiry, polling xác thực lại active user/quyền theo shipment và đóng khi lỗi. Không mô tả revocation tức thời trên từng message; cleanup timer/listener khi response đóng.
 3. Kiểm tra buffer SSE tăng quá ngưỡng thì đóng stream để bảo vệ server.
 4. Khi `DELIVERED`/`FAILED_DELIVERY`, đảm bảo gửi `complete`, đóng stream, chỉ hiển thị điểm lịch sử của shipment kết thúc.
-5. Kiểm thử mất Pub/Sub và phục hồi từ snapshot, không phụ thuộc `Last-Event-ID` replay.
+5. Kiểm thử subscriber mất kết nối, reconnect khoảng 3 giây với queue mới, stream đã mở phục hồi từ snapshot polling; không phụ thuộc `Last-Event-ID` replay. Đối chiếu/bổ sung case subscriber ban đầu không sẵn sàng thì chưa mở SSE, còn snapshot complete không cần subscribe; không coi queue ephemeral là nơi giữ đủ mọi update.
 
 **Kiểm thử:** `TC-UC05-08`, `TC-UC05-09`, `LT-TC-POLL-01`, `LT-TC-EXP-01`.
 
@@ -139,7 +141,7 @@ flowchart LR
 
 1. Kiểm tra `fetch` streaming sử dụng Bearer header, không chuyển token sang URL.
 2. Kiểm tra parser xử lý frame bị chia nhỏ, UTF-8, CRLF, comment, `snapshot` và `complete`; cleanup reader khi lỗi.
-3. Kiểm tra reconnect/backoff sau gián đoạn và dừng đúng với 401/403/404.
+3. Kiểm tra reconnect/backoff 1/2/4/8/15 giây, reset khi nhận event và dừng với HTTP 401/403/404 hoặc stream kết thúc sau `complete`. Chỉ dẫn `retry: 3000` không điều khiển timer của parser; không gửi `Last-Event-ID` để yêu cầu replay.
 4. Chống lùi snapshot theo `version` và vị trí theo `(recordedAt, sequenceNumber)`; sau reconnect đồng bộ snapshot mới nhất.
 
 **Kiểm thử:** `TC-UC05-07`, `TC-UC05-09`; unit/parser tại `test/gps-contract.test.ts`.
@@ -183,12 +185,12 @@ flowchart LR
 
 **Phụ thuộc:** `LT-TASK-01`–`LT-TASK-05`.
 
-**File liên quan:** `apps/core-api/test/gps.integration.ts`, `test/gps-contract.test.ts`, `test/compose.yaml`, `test/compose.containers.yaml`.
+**File liên quan:** `apps/core-api/test/gps.integration.ts`, `test/tracking-updates.integration.ts`, `test/gps-contract.test.ts`, `test/compose.yaml`, `test/compose.containers.yaml`.
 
 **Thực hiện:**
 
-1. Rà soát test có sẵn về JWT, quyền theo shipment, snapshot, Redis fallback, SSE push/reconnect, terminal và token expiry.
-2. Chỉ thêm assertion còn thiếu: null/stale GPS, heartbeat/poll recovery, đổi quyền khi stream đang mở, server/client cleanup.
+1. Rà soát test có sẵn về JWT, quyền theo shipment, snapshot, Redis fallback, RabbitMQ tracking schema/queue độc lập/reconnect, SSE push/reconnect, terminal, token expiry và account revocation. `tracking-updates.integration.ts` dùng hai subscriber độc lập trong cùng tiến trình, không phải hai API container sau load balancer.
+2. Chỉ thêm assertion còn thiếu: null/stale GPS, heartbeat/poll recovery, initial subscriber readiness/failure, backpressure, đổi quyền khi stream đang mở, server/client cleanup; phân biệt test hiện có với case mới đề xuất, không tuyên bố đã cover chỉ từ tên test.
 3. Sử dụng PostgreSQL/PostGIS, Redis, RabbitMQ **test riêng**; không kết nối DB production hay xóa volume dự án thật.
 4. Ghi lại các test và kết quả thực tế, không suy luận PASS từ sự tồn tại của file test.
 

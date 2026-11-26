@@ -2,17 +2,18 @@
 
 ## 1. Ranh giới và trách nhiệm thành phần
 
-GPS Processing vận hành như Worker bất đồng bộ bên cạnh Core API trong mô hình Modular Monolith + Event-Driven Workers. RabbitMQ là nơi lưu và điều phối message; PostgreSQL/PostGIS giữ dữ liệu xác thực bền vững; Redis là bản chiếu để đọc nhanh và phát cập nhật đến Live Tracking.
+GPS Processing vận hành như Worker bất đồng bộ bên cạnh Core API trong mô hình Modular Monolith + Event-Driven Workers. RabbitMQ lưu/điều phối message GPS ingestion và truyền tracking update tới API subscriber qua luồng riêng; PostgreSQL/PostGIS giữ dữ liệu xác thực bền vững; Redis là bản chiếu Hash/Geo/time index để đọc nhanh.
 
 | Thành phần | Trách nhiệm | Vị trí mã nguồn hoặc giao tiếp |
 |---|---|---|
 | GPS Worker | Vòng đời kết nối, consume, gom batch, điều phối ACK/retry/DLQ, xử lý tín hiệu dừng | `apps/core-api/src/gps-worker.ts` |
 | GPS Event Contract | Parse/validate event version 1, chuẩn hóa kiểu và kiểm tra dữ liệu | `apps/core-api/src/gps-contract.ts` |
-| GPS Processor | Chống trùng và ghi transaction Postgres; đọc canonical latest rồi gọi Redis projection | `apps/core-api/src/gps-processor.ts` |
+| GPS Processor | Chống trùng và ghi transaction Postgres; đọc canonical latest, COMMIT, rồi gọi Redis projection và tracking publisher | `apps/core-api/src/gps-processor.ts` |
 | GPS Retry | Quyết định retry queue, publish replacement có Confirm, ACK bản gốc | `apps/core-api/src/gps-retry.ts` |
 | GPS Broker Adapter | Khai báo queue/exchange/binding và ConfirmChannel | `apps/core-api/src/gps-broker.ts` |
-| Publisher Confirm Utility | Publish persistent/mandatory, xử lý `basic.return`, timeout và channel close | `apps/core-api/src/gps-publish.ts` |
-| Tracking Cache | Redis Lua compare-and-update, Geo, time index và Pub/Sub | `apps/core-api/src/tracking-cache.ts` |
+| Publisher Confirm Utility | Publish persistent, mặc định mandatory; xử lý `basic.return`, timeout và channel close; tracking publisher đặt mandatory=false | `apps/core-api/src/gps-publish.ts` |
+| Tracking Cache | Redis Lua compare-and-update nguyên tử cho Hash/Geo/time index | `apps/core-api/src/tracking-cache.ts` |
+| Tracking Publisher | Publish canonical location gắn vận đơn qua RabbitMQ có confirm, độc lập với kết quả cache có thay đổi hay không | `apps/core-api/src/tracking-updates.ts::publishTrackingUpdate` |
 | Worker Health | Readiness HTTP nội bộ khi cấu hình | `apps/core-api/src/gps-worker-health.ts` |
 | PostgreSQL Pool | Kết nối DB cho GPS Processor | `apps/core-api/src/db.ts` |
 | GPS Schema | Các bảng GPS, FK, index và partition | `database/migrations/001_initial_schema.sql`, `database/migrations/002_gps_tracking.sql` |
@@ -30,13 +31,13 @@ GPS Ingestion, các REST tracking route và frontend không thuộc phạm vi ch
 | Queue Consumer | `tracking.locations`, durable, binding với exchange/routing key trên |
 | Queue dead-letter | `tracking.locations.dead`, durable |
 | Dead-letter exchange | `tracking.dead`, fanout, durable |
-| Retry queue 1 | `tracking.locations.retry.1`, TTL 2000 ms |
-| Retry queue 2 | `tracking.locations.retry.2`, TTL 4000 ms |
-| Retry queue 3 | `tracking.locations.retry.3`, TTL 8000 ms |
-| TTL expiry | Retry queue dead-letter trở lại `logistics.events` với routing key `driver.location.recorded` |
+| Retry queue 1 | `tracking.locations.retry.1`, message TTL cấp queue `x-message-ttl=2000` ms |
+| Retry queue 2 | `tracking.locations.retry.2`, message TTL cấp queue `x-message-ttl=4000` ms |
+| Retry queue 3 | `tracking.locations.retry.3`, message TTL cấp queue `x-message-ttl=8000` ms |
+| Message TTL expiry | Message hết TTL trong retry queue được dead-letter trở lại `logistics.events` với routing key `driver.location.recorded` |
 | Prefetch | `50` message tại một Consumer |
 | Consume mode | `noAck: false`, manual ACK/NACK |
-| Publish replacement | `persistent=true`, `mandatory=true`, ConfirmChannel; xác nhận `basic.return`, timeout 5 giây |
+| Publish replacement | `persistent=true`, `mandatory=true`, ConfirmChannel; lỗi khi `basic.return`, timeout 5 giây hoặc channel đóng |
 | Message identity | `messageId` giữ `eventId`, nội dung gốc không thay đổi khi retry |
 | Retry headers | `x-gps-retry`, `x-gps-attempts`, `x-gps-error=PROCESSING_FAILED` |
 
@@ -65,18 +66,31 @@ Nếu không thể confirm message replacement, **không ACK** message gốc. Đ
 }
 ```
 
-Đây là **ví dụ định dạng**, không phải bản ghi có thật. `gpsEventSchema` kiểm tra object nghiêm ngặt, `eventType` cố định và `schemaVersion=1`; `driverId` là UUID tài xế (khác với `users.id`). Nếu `shipmentId=null`, vị trí thuộc tài xế nhưng không gắn với vận đơn; Live Tracking tự xác định có được phát dữ liệu đó cho vận đơn cụ thể hay không.
+Đây là **ví dụ định dạng**, không phải bản ghi có thật. `gpsEventSchema` kiểm tra object nghiêm ngặt, `eventType` cố định và `schemaVersion=1`; `driverId` là UUID tài xế (khác với `users.id`). Nếu `shipmentId=null`, vị trí thuộc tài xế nhưng không gắn với vận đơn; vẫn xử lý dữ liệu GPS/Redis nhưng `publishTrackingUpdate()` bỏ qua publish.
 
 ### 2.3. Giao tiếp Redis
 
-| Khóa/kênh | Kiểu | Nội dung / chính sách |
+| Khóa | Kiểu | Nội dung / chính sách |
 |---|---|---|
 | `tracking:driver:{driverId}` | Hash | `time` = millis của `recordedAt`, `seq`, `payload` JSON của canonical latest; TTL `300s` sau cập nhật mới |
 | `drivers:active_locations` | Geo Set | Tọa độ `(longitude,latitude)` theo `driverId`, chỉ khi vĩ độ nằm trong giới hạn Web Mercator |
 | `drivers:location_times` | Sorted Set | `driverId` với score = millis `recordedAt` |
-| `tracking:updates` | Pub/Sub | JSON `LiveLocation` chỉ được publish khi phép cập nhật nguyên tử nhận điểm mới hơn |
 
 Hash có TTL 300 giây, **không đồng nghĩa** tự động TTL cho hai Sorted Set/Geo Set. Consumer của dữ liệu gần tài xế phải xét thời gian cập nhật và trạng thái tài xế theo thiết kế API, không suy rằng mọi Geo member luôn còn mới.
+
+### 2.4. RabbitMQ tracking update đầu ra
+
+`tracking-updates.ts::publishTrackingUpdate(location)` gửi event `TRACKING_LOCATION_UPDATED` với `eventId` của canonical location, `schemaVersion=1`, `occurredAt` tại thời điểm publish và `data=location`; `trackingUpdateSchema` xác thực envelope, gồm `eventId === data.eventId`.
+
+| Thành phần | Giá trị / điều kiện |
+|---|---|
+| Exchange / routing key | `logistics.events`, type **topic**, durable; `tracking.location.updated` |
+| Publish | ConfirmChannel qua `publishGpsConfirmed`, persistent, `mandatory=false`, `expiration: "30000"` (TTL riêng từng message, 30 giây) |
+| Đích nhận | Queue riêng mỗi API subscriber: tên do broker cấp, non-durable, exclusive, autoDelete; message TTL cấp queue `x-message-ttl=30000` ms, `x-max-length=1000`; `assertQueue` không cấu hình queue expiration (`x-expires`/`expires`). Không dùng queue `tracking.locations` |
+| Điều kiện publish | Canonical location có `shipmentId`; publish cả khi Redis projection không đổi cache |
+| Giới hạn | Không có subscriber vẫn có thể confirm; confirm không xác nhận API/browser nhận dữ liệu, queue ephemeral không bảo đảm replay |
+
+Redis Lua không phát tracking update. Tracking broadcast dùng các binding riêng trên topic exchange, không phải fanout exchange `tracking.dead` của DLQ GPS. API subscriber/SSE và snapshot recovery thuộc Live Tracking, không được gộp vào điều kiện ACK của Worker.
 
 ## 3. Thiết kế dữ liệu và tính nhất quán
 
@@ -97,11 +111,11 @@ Hash có TTL 300 giây, **không đồng nghĩa** tự động TTL cho hai Sorte
 3. `INSERT INTO gps_processed_events ... ON CONFLICT (event_id) DO NOTHING RETURNING payload`. Chỉ các payload được `RETURNING` là **fresh events** cần ghi lịch sử/lựa chọn latest.
 4. Nếu có fresh events, `INSERT INTO driver_location_history ... FROM jsonb_array_elements(...)`, bảo toàn `recordedAt`, `receivedAt`, `gps_event_id`, `driverId`, `shipmentId` và các trường tùy chọn.
 5. `INSERT ... SELECT DISTINCT ON (driver_id)` vào `driver_latest_locations`, lấy điểm lớn nhất trong batch theo `recorded_at DESC, sequence_number DESC` cho mỗi driver; khi đã tồn tại, `ON CONFLICT (driver_id) DO UPDATE ... WHERE (EXCLUDED.recorded_at, EXCLUDED.sequence_number) > (current.recorded_at, current.sequence_number)`.
-6. Dù batch chỉ chứa event gửi lại, `SELECT payload FROM driver_latest_locations WHERE driver_id = ANY(...)` với tập driver trong **toàn bộ** batch; giá trị trả về dùng để sửa Redis từ trạng thái hiện hành.
+6. Dù batch chỉ chứa event gửi lại, `SELECT payload FROM driver_latest_locations WHERE driver_id = ANY(...)` với tập driver trong **toàn bộ** batch; giá trị trả về dùng cho Redis projection và tracking publish từ trạng thái chuẩn.
 7. `COMMIT`. Nếu bất kỳ truy vấn nào lỗi trước COMMIT thì `ROLLBACK`, giải phóng client và chuyển lỗi lên Worker.
-8. **Sau COMMIT**, thực hiện `projectLocation` đối với từng payload canonical latest trả về. Nếu Redis lỗi, báo xử lý thất bại để message được retry; tuyệt đối không insert thêm history ở lần xử lý lại.
+8. **Sau COMMIT**, với từng payload canonical latest trả về, `await projectLocation(location)` rồi `await publishTrackingUpdate(location)`. Không dùng việc cache có thay đổi hay không để quyết định publish; `shipmentId=null` được publisher bỏ qua. Redis hoặc tracking publish lỗi đều làm processor báo thất bại để Worker điều phối retry; lần xử lý lại không insert thêm history cho ID đã có.
 
-Không được nới transaction sang Redis hoặc coi một lần COMMIT là điều kiện đủ để ACK RabbitMQ khi projection còn lỗi. Transaction không bao gồm ACK hoặc Redis; độ tin cậy đến từ ledger + redelivery + idempotent projection.
+Không được nới transaction sang Redis/RabbitMQ hoặc coi COMMIT là điều kiện đủ để ACK khi projection/tracking publish còn lỗi. `settle()` chỉ ACK sau khi toàn bộ `processGpsBatch()` thành công và channel còn mở, hoặc ACK sau confirm replacement theo nhánh lỗi. PostgreSQL COMMIT → Redis projection → tracking publish → ACK là các bước riêng, không phải distributed transaction; độ tin cậy của xử lý GPS dựa trên ledger + redelivery + idempotent projection, không bảo đảm giao đủ mọi tracking update realtime.
 
 ### 3.3. Quy tắc thứ tự của vị trí
 
@@ -123,9 +137,9 @@ So sánh sử dụng cặp:
 2. Nếu mới hơn, ghi `time`, `seq`, `payload` vào Hash và đặt `EXPIRE 300`.
 3. `GEOADD drivers:active_locations` nếu `abs(latitude) <= 85.05112878`; nếu không, loại member khỏi Geo Set để tránh tọa độ không biểu diễn được.
 4. `ZADD drivers:location_times` theo timestamp mới.
-5. `PUBLISH tracking:updates` với payload và trả `1`.
+5. Trả `1` sau cập nhật cache; không có lệnh publish trong Lua.
 
-Lua ngăn hai Worker song song đưa vị trí cũ lên trên vị trí mới hoặc phát event cũ sau event mới. TTL Hash là chính sách cache; lưu trữ lịch sử và canonical latest nằm ở PostgreSQL. Redis Pub/Sub không lưu replay: Live Tracking cần đọc snapshot để phục hồi khi client/SSE mất kết nối.
+Lua ngăn hai Worker song song làm lùi Redis cache, không bảo đảm thứ tự publish RabbitMQ. Sau Lua, processor vẫn publish canonical location gắn vận đơn kể cả khi cache không đổi, để phục hồi lỗi tracking publish sau một lần ghi cache thành công. Tracking update có thể trùng hoặc đến sai thứ tự; route SSE lọc theo tài xế và `isNewer`. TTL Hash là chính sách cache; lịch sử và canonical latest nằm ở PostgreSQL. Live Tracking khôi phục trạng thái bằng snapshot Redis/PostgreSQL, không replay đầy đủ từ queue tracking ephemeral.
 
 ## 4. Luồng xử lý
 
@@ -133,23 +147,24 @@ Lua ngăn hai Worker song song đưa vị trí cũ lên trên vị trí mới ho
 
 ```mermaid
 sequenceDiagram
-    participant MQ as RabbitMQ tracking.locations
+    participant MQ as RabbitMQ
     participant W as GPS Worker
     participant PG as PostgreSQL/PostGIS
     participant R as Redis
-    participant T as Live Tracking subscriber
-    MQ->>W: Deliver message (manual ack)
+    MQ->>W: Deliver driver.location.recorded từ tracking.locations (manual ack)
     W->>W: gpsEventSchema.parse, buffer max 50/250 ms
     W->>PG: BEGIN; INSERT ledger ON CONFLICT DO NOTHING
     PG-->>W: Fresh event payloads
     W->>PG: INSERT history, conditional UPSERT latest
     W->>PG: SELECT canonical latest; COMMIT
     PG-->>W: Latest LiveLocation per driver
-    W->>R: Lua compare + Hash/Geo/Sorted Set + PUBLISH
-    opt Newer location
-        R-->>T: tracking:updates
+    W->>R: Lua compare + Hash/Geo/Sorted Set
+    R-->>W: Projection complete, có thể không đổi cache
+    opt Canonical location gắn vận đơn
+        W->>MQ: Publish tracking.location.updated tới logistics.events (topic)
+        MQ-->>W: Publisher confirm
+        Note over W,MQ: mandatory=false; publish cả khi cache không đổi, không chờ SSE
     end
-    R-->>W: Projection complete
     W->>MQ: ACK original messages
 ```
 
@@ -162,27 +177,31 @@ sequenceDiagram
     participant PG as PostgreSQL
     participant R as Redis
     MQ->>W: Deliver event E
-    W->>PG: INSERT ledger/history/latest; COMMIT
+    W->>PG: BEGIN; INSERT ledger/history/latest; SELECT canonical latest; COMMIT
     PG-->>W: Committed
-    W-xR: projectLocation(E) fails
+    W-xR: projectLocation(canonical latest) fails
     W->>MQ: Publish E to retry.1 (ConfirmChannel)
     MQ-->>W: Publisher Confirm
     W->>MQ: ACK original E
-    MQ->>W: Redeliver E after queue TTL
-    W->>PG: INSERT ledger ON CONFLICT DO NOTHING
-    PG-->>W: No fresh history row; SELECT canonical latest
+    MQ->>W: Redeliver E after retry message TTL
+    W->>PG: BEGIN; INSERT ledger ON CONFLICT DO NOTHING; SELECT canonical latest; COMMIT
+    PG-->>W: No fresh history row; canonical latest
     W->>R: projectLocation(canonical latest)
     R-->>W: OK
+    opt Canonical location gắn vận đơn
+        W->>MQ: Publish tracking.location.updated tới logistics.events (topic)
+        MQ-->>W: Publisher confirm
+    end
     W->>MQ: ACK retried E
 ```
 
-Nếu publish replacement không được confirm, Worker phải đóng kết nối để Broker redeliver message gốc. Sơ đồ không hàm ý transaction xuyên PostgreSQL, Redis và RabbitMQ.
+Nếu publish replacement không được confirm, Worker phải đóng kết nối để Broker redeliver message gốc. Sơ đồ không hàm ý transaction xuyên PostgreSQL, Redis và RabbitMQ. Nếu Redis đã cập nhật nhưng tracking publish lỗi, Worker cũng điều phối retry; lần xử lý lại vẫn publish canonical location dù Lua không đổi cache. Lỗi Redis được kiểm tra bằng fault injection tại `gps.integration.ts:265`; lỗi tracking publish sau cache và publish lại được kiểm tra tại `gps.integration.ts:280`. Sự tồn tại của các test này không phải kết quả PASS trong lượt alignment tài liệu.
 
 ### 4.3. Poison message và phân lập lỗi batch
 
 - Sai JSON, sai schema version hoặc trường bắt buộc: `channel.nack(message, false, false)` từ Consumer; RabbitMQ dead-letter theo queue config.
 - Event đúng schema nhưng `driver_id`/`shipment_id` vi phạm FK hoặc gây SQLSTATE nhóm `22`/`23`: với batch nhiều message, chia đôi và xử lý từng nửa đến khi cô lập; phần hợp lệ có thể COMMIT/ACK; event đơn lẻ lỗi tiếp tục qua retry/DLQ.
-- Lỗi DB/Redis phụ thuộc: giữ batch để retry, tránh phân đôi thành nhiều lượt xử lý cơ sở dữ liệu gây thêm áp lực trong lúc dịch vụ đang ngừng.
+- Lỗi phụ thuộc DB/Redis hoặc tracking publish không có SQLSTATE nhóm `22`/`23`: giữ batch để retry, tránh phân đôi thành nhiều lượt xử lý cơ sở dữ liệu gây thêm áp lực trong lúc dịch vụ đang ngừng.
 - Bất kỳ lỗi khi publish replacement không được confirm: ngừng settling, đóng connection để original unacked được Broker phát lại.
 
 ## 5. Ngoại lệ, bảo mật và khả năng phục hồi
@@ -195,7 +214,7 @@ Nếu publish replacement không được confirm, Worker phải đóng kết n�
 | SQLSTATE 22/23 một phần batch | Chia đôi để cô lập message | Event hợp lệ được xử lý, transaction lỗi rollback | `GP-AC-09` |
 | PostgreSQL timeout/down | Rollback rồi chuyển retry | Không ACK thành công giả | `GP-AC-10` |
 | Redis down sau DB commit | Retry và dựng lại từ latest bền vững | Không ghi history lặp | `GP-AC-11` |
-| Redis GEO không hỗ trợ vĩ độ | Loại member khỏi Geo; giữ Hash/Sort/Publish | Không vi phạm giới hạn Redis Geo | `GP-AC-12` |
+| Redis GEO không hỗ trợ vĩ độ | Loại member khỏi Geo; giữ Hash/time index, rồi publish riêng qua RabbitMQ nếu có vận đơn | Không vi phạm giới hạn Redis Geo | `GP-AC-12` |
 | Hết retry | Publish sang `tracking.dead` có Confirm, rồi ACK original | Không âm thầm làm mất message | `GP-AC-13` |
 | Retry publish failure | Không ACK, connection close/redelivery | Message còn đường xử lý lại | `GP-AC-14` |
 | Consumer restart | Kết nối lại; ledger và Redis guard chống trùng | At-least-once an toàn | `GP-AC-15` |
@@ -209,13 +228,14 @@ Nếu publish replacement không được confirm, Worker phải đóng kết n�
 | Mục đích | File/hàm | Giới hạn |
 |---|---|---|
 | Topology queue và ConfirmChannel | `gps-broker.ts` – `connectGpsBroker` | Không đổi tên exchange/queue/routing key đã chốt |
-| Parse, buffer, settle, reconnect | `gps-worker.ts` – `consume`, `settle`, `flush`, `main` | Không tạo HTTP endpoint, không tự ACK trước commit/projection |
+| Parse, buffer, settle, reconnect | `gps-worker.ts` – `consume`, `settle`, `flush`, `main` | Không tạo HTTP endpoint, không ACK thành công trước COMMIT/projection/tracking confirm |
 | Idempotency, transaction, latest | `gps-processor.ts` – `processGpsBatch` | Không thay migration, giữ `event_id` global unique và PostGIS POINT 4326 |
 | Retry và DLQ | `gps-retry.ts` – `retryGpsMessage`, `GPS_RETRY_DELAYS` | Không đổi retry policy hay message ID khi chưa có quyết định |
-| RabbitMQ confirmed publication | `gps-publish.ts` – `publishGpsConfirmed` | Không bỏ mandatory/Confirm hoặc ACK trước Confirm |
-| Cache projection | `tracking-cache.ts` – `PROJECT_LOCATION`, `projectLocation` | Không phát cập nhật lùi thời gian, không dùng Redis làm nguồn bền vững duy nhất |
+| RabbitMQ confirmed publication | `gps-publish.ts` – `publishGpsConfirmed` | GPS ingestion/replacement dùng mandatory=true, tracking dùng mandatory=false; không ACK trước confirm theo từng luồng |
+| Cache projection | `tracking-cache.ts` – `PROJECT_LOCATION`, `projectLocation` | Không làm lùi cache, không dùng Redis làm nguồn bền vững duy nhất |
+| Tracking publication | `tracking-updates.ts` – `publishTrackingUpdate` | Giữ topic exchange/routing key, canonical identity và publish trên redelivery dù cache không đổi; không triển khai SSE ở Worker |
 | Worker readiness | `gps-worker-health.ts`, `compose.gps.yaml` | Không public health port, không tuyên bố readiness nếu chưa consume |
-| Kiểm thử | `apps/core-api/test/gps.integration.ts`, `gps-contract.test.ts` | Chỉ dùng các service của `apps/core-api/test/compose.yaml` |
+| Kiểm thử | `apps/core-api/test/gps.integration.ts`, `tracking-updates.integration.ts`, `gps-contract.test.ts` | Chỉ dùng các service của `apps/core-api/test/compose.yaml` |
 
 Không tự sửa `docs/api/openapi.yaml`, event contract, schema/migrations, endpoint Ingestion, chức năng SSE hoặc workflow CI ngoài phạm vi task đã được giao. Nếu đặc tả và source hiện tại khác nhau, báo cáo sai khác và chỉ sửa khi có task/yêu cầu phù hợp; không coi spec là bằng chứng code đã có.
 
@@ -233,13 +253,13 @@ Không tự sửa `docs/api/openapi.yaml`, event contract, schema/migrations, en
 | `GP-AC-09` | Integration | Batch gồm FK sai và event khỏe | `GP-TC-03` |
 | `GP-AC-10` | Failure injection | Lỗi DB trước COMMIT | `TC-UC04-12` |
 | `GP-AC-11` | Integration + fault injection | Redis lỗi sau DB COMMIT, cùng event được chạy lại | `TC-INT-05` |
-| `GP-AC-12` | Integration **cần bổ sung nếu thiếu** | Redis hash/TTL/Geo/Sorted Set/PubSub, biên latitude | `GP-TC-04` |
+| `GP-AC-12` | Integration **cần bổ sung nếu thiếu** | Redis Hash/TTL/Geo/time index, biên latitude và tracking publish riêng qua RabbitMQ | `GP-TC-04` |
 | `GP-AC-13` | Integration | 3 retry TTL và DLQ, header attempts | `TC-UC04-12`, `GP-TC-05` |
 | `GP-AC-14` | Integration **cần bổ sung nếu thiếu** | Giả lập replacement publish fail/broker close | `GP-TC-06` |
 | `GP-AC-15` | Process/Integration | Worker kill/restart, health 200/503 khi đổi trạng thái | `TC-UC04-10`, `GP-TC-07` |
 | `GP-AC-16` | Load + recovery | Môi trường đo độc lập; queue depth, tốc độ ingest/process, latency và RPO/RTO | `TC-NFR-01`, `TC-NFR-05`, `TC-NFR-09`, `TC-NFR-10` |
 
-`apps/core-api/test/gps.integration.ts` là nơi có kiểm thử tích hợp dùng **PostgreSQL/PostGIS, RabbitMQ, Redis thật nhưng tách biệt**. Tài liệu kiểm thử cấp hệ thống `docs/testing/Test-Cases.md` chứa các mã `TC-*`; `GP-TC-*` dành cho những phép thử đặc thù chưa có mã cấp hệ thống. Việc có tên test trong tài liệu không có nghĩa là đã chạy PASS.
+`apps/core-api/test/gps.integration.ts` là nơi có kiểm thử tích hợp dùng **PostgreSQL/PostGIS, RabbitMQ, Redis thật nhưng tách biệt**, gồm Redis fault sau COMMIT và tracking publish failure sau cache update. `tracking-updates.integration.ts` kiểm tra publish không có subscriber, hai subscriber độc lập có queue riêng và reconnect; không chứng minh hai API container sau load balancer. Tài liệu kiểm thử cấp hệ thống `docs/testing/Test-Cases.md` chứa các mã `TC-*`; `GP-TC-*` dành cho những phép thử đặc thù chưa có mã cấp hệ thống. Việc có tên test trong tài liệu không có nghĩa là đã chạy PASS.
 
 **Lệnh kiểm tra từ thư mục gốc repository (PowerShell):**
 
@@ -270,7 +290,7 @@ Không chạy integration/fault-injection hoặc `docker compose down -v` lên m
 | `GP-REQ-06` | PostGIS history, timestamp, FK/CHECK | `GP-TASK-04` |
 | `GP-REQ-07` | Conditional latest UPSERT theo timestamp/sequence | `GP-TASK-04` |
 | `GP-REQ-08` | Read canonical latest và Redis replay projection | `GP-TASK-05`, `GP-TASK-06` |
-| `GP-REQ-09` | Redis Lua atomic compare, Hash/Geo/time/PubSub | `GP-TASK-05` |
+| `GP-REQ-09` | Redis Lua atomic compare Hash/Geo/time index; RabbitMQ tracking publish riêng, kể cả redelivery không đổi cache | `GP-TASK-05` |
 | `GP-REQ-10` | ACK sau xử lý hoặc replacement Confirm | `GP-TASK-06`, `GP-TASK-07` |
 | `GP-REQ-11` | SQLSTATE 22/23 binary isolation | `GP-TASK-07` |
 | `GP-REQ-12` | RabbitMQ durable retry TTL, DLQ, retry metadata | `GP-TASK-07` |

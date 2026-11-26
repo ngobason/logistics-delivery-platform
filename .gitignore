@@ -21,8 +21,7 @@ Thumbs.db
 *.cache
 *.gps-buffer.json
 
-# Markdown is local by default; share exact main paths and approved GPS docs.
-*.[mM][dD]
+# Markdown documentation follows AGENTS.md and the assigned task scope.
 !/AGENTS.md
 !/apps/frontend/README.md
 !/docs/api/API-Documentation.md
