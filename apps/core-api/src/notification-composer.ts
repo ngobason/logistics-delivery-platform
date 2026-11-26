@@ -28,21 +28,25 @@ export async function prepareNotification(input: unknown, db: RecipientDatabase)
   const decision = evaluateNotificationPolicy(input);
   if (decision.action !== "SEND") return decision;
   const event = decision.event;
-  const lookup = await lookupNotificationRecipient(db, event.shipmentId);
-  if (lookup.status !== "FOUND") return lookup;
-
   // SEND is determined exclusively by the existing policy, not a second trigger policy.
   const milestone = (event.eventType === "DRIVER_ASSIGNED" ? event.eventType :
     event.eventType === "SHIPMENT_STATUS_CHANGED" ? event.data.toStatus : neverSend()) as NotificationMilestone;
-  const template = templates[milestone];
+  return composeStoredNotification({ eventId: event.eventId, shipmentId: event.shipmentId, milestone }, db);
+}
+
+/** Retry uses stored identity/milestone, never a reconstructed business event. */
+export async function composeStoredNotification(meta: { eventId: string; shipmentId: string; milestone: NotificationMilestone }, db: RecipientDatabase): Promise<PreparedNotification> {
+  const lookup = await lookupNotificationRecipient(db, meta.shipmentId);
+  if (lookup.status !== "FOUND") return lookup;
+  const template = templates[meta.milestone];
   return {
     status: "READY",
     notification: {
-      eventId: event.eventId, shipmentId: event.shipmentId, milestone, channel: "EMAIL",
+      eventId: meta.eventId, shipmentId: meta.shipmentId, milestone: meta.milestone, channel: "EMAIL",
       recipient: lookup.recipient, subject: template.subject,
       // Free-text reason is not classified/redacted by the current contract.
       // Keep it out of the MVP template rather than forwarding potentially private data.
-      text: `${template.text} Mã vận đơn: ${event.shipmentId}.`,
+      text: `${template.text} Mã vận đơn: ${meta.shipmentId}.`,
     },
   };
 }
