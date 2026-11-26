@@ -32,7 +32,7 @@ export function publishGpsConfirmed(channel: ConfirmChannel, exchange: string, r
     }
     active.set(id, finish);
     try {
-      channel.publish(exchange, route, content, { ...options, persistent: true, mandatory: true,
+      channel.publish(exchange, route, content, { ...options, persistent: true, mandatory: options.mandatory ?? true,
         headers: { ...options.headers, "x-gps-publish-id": id } }, finish);
     } catch (error) { finish(error instanceof Error ? error : new Error("GPS publish failed")); }
   });

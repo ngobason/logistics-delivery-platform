@@ -11,6 +11,7 @@ import { gpsRouter } from "./gps-routes";
 import { trackingRouter } from "./tracking-routes";
 import { closeGpsPublisher } from "./gps-broker";
 import { closeTrackingCache } from "./tracking-cache";
+import { closeTrackingUpdates } from "./tracking-updates";
 
 export const app = express();
 
@@ -59,6 +60,6 @@ if (require.main === module) {
   for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => {
     server.close();
     server.closeAllConnections();
-    void Promise.all([closeGpsPublisher(), closeTrackingCache(), pool.end()]);
+    void Promise.all([closeGpsPublisher(), closeTrackingCache(), closeTrackingUpdates(), pool.end()]);
   });
 }

@@ -8,9 +8,9 @@
 
 **Người thực hiện:** Hoàng Linh
 
-**Phiên bản:** 1.0
+**Phiên bản:** 1.1
 
-**Ngày:** 16/11/2026
+**Ngày:** 26/11/2026
 
 **Tài liệu yêu cầu đầu vào:** [URD GPS Tracking](URD_GPS_Tracking_Hoang_Linh.md)
 
@@ -32,7 +32,8 @@ Nguồn GPS hoặc Simulator
   → RabbitMQ xác nhận tiếp nhận
   → GPS Worker
   → PostgreSQL và PostGIS lưu dữ liệu chuẩn
-  → Redis lưu vị trí nóng và phát Pub/Sub
+  → Redis lưu vị trí nóng
+  → RabbitMQ phát tracking update tới queue riêng của từng API instance
   → Tracking API và SSE
   → Web React và Leaflet
 
@@ -40,15 +41,15 @@ Web → OSRM → hình học tuyến đường dự kiến
 Web → OpenStreetMap → nền bản đồ
 ```
 
-Luồng cập nhật từ Redis tới SSE dùng Redis Pub/Sub. Không mô tả thành một queue RabbitMQ broadcast khác chưa có trong phiên bản này.
+Worker phát cập nhật qua RabbitMQ sau khi ghi dữ liệu và cập nhật cache. Mỗi API instance nhận một bản sao qua queue riêng rồi chuyển tới các kết nối SSE có quyền của vận đơn tương ứng. Queue này tách biệt với queue GPS ingestion; Redis chỉ giữ cache và chỉ mục địa lý, không chuyển tiếp sự kiện SSE.
 
 ### 2.2 Thành phần và trách nhiệm
 
 - **Location Ingestion API:** xác thực tài xế, kiểm tra schema, phân công và thời gian thuộc vận đơn; publish sự kiện GPS.
-- **RabbitMQ:** đệm sự kiện GPS, chuyển tới worker, giữ các queue retry và dead letter.
+- **RabbitMQ:** đệm sự kiện GPS, chuyển tới worker, giữ các queue retry và dead letter; phân phối tracking update tới queue riêng của từng API instance.
 - **GPS Worker:** chống trùng, lưu lịch sử, duy trì vị trí mới nhất và cập nhật Redis; xác nhận xử lý sau các bước bắt buộc.
 - **PostgreSQL và PostGIS:** giữ ledger sự kiện, lịch sử không gian và vị trí mới nhất bền vững.
-- **Redis:** giữ dữ liệu vị trí nóng, chỉ mục địa lý, thời gian cập nhật và kênh Pub/Sub tracking.
+- **Redis:** giữ dữ liệu vị trí nóng, chỉ mục địa lý và thời gian cập nhật.
 - **Tracking API:** kiểm tra quyền trên vận đơn, đọc snapshot, cung cấp SSE và tìm tài xế gần vị trí.
 - **Web:** hiển thị dữ liệu, cảnh báo độ cũ, phục hồi kết nối, vẽ tuyến và đồng bộ thông tin vận đơn theo phiên bản.
 - **Simulator:** sinh tọa độ và gửi bù để kiểm thử; chưa phải bộ thu GPS trên thiết bị di động.
@@ -111,7 +112,12 @@ Nếu cả hai giá trị bằng nhau thì không thay vị trí hiện tại. `
 - **Redis `tracking:driver:{driverId}`:** hash giữ `time`, `seq`, `payload`; TTL 300 giây, được làm mới khi cập nhật bằng điểm mới hơn.
 - **Redis `drivers:active_locations`:** chỉ mục địa lý cho tìm tài xế.
 - **Redis `drivers:location_times`:** sorted set giữ mốc thời gian vị trí. Việc có chỉ mục này không đồng nghĩa đã có tác vụ tự dọn dữ liệu theo thời gian.
-- **Redis `tracking:updates`:** kênh Pub/Sub cập nhật vị trí cho SSE.
+- **RabbitMQ `logistics.events` / `tracking.location.updated`:** exchange topic bền vững và routing key riêng để đưa cập nhật từ worker tới API/SSE.
+- **Queue cập nhật của mỗi API instance:** tên do broker cấp, non-durable, exclusive và auto-delete; TTL message 30 giây, tối đa 1.000 message chờ, prefetch 50. Các API instance không dùng chung queue và không consume `tracking.locations` để phát SSE.
+
+Tracking update có envelope `{ eventId, eventType: "TRACKING_LOCATION_UPDATED", schemaVersion: 1, occurredAt, data }`. `eventId` trùng với sự kiện GPS của vị trí chuẩn; `data` là vị trí tại mục 3.3, gồm cả `driverId`, `shipmentId` và `receivedAt`. API phải kiểm tra schema và sự khớp mã sự kiện trước khi phát SSE; bản tin không hợp lệ bị loại, không giao lại vô hạn. Vị trí tài xế không gắn vận đơn không được phát qua kênh này.
+
+Đây là kênh cập nhật trực tiếp, không phải kho lịch sử hoặc log replay bền vững. Khi không có người xem, không yêu cầu tồn tại queue nhận tracking update. Snapshot ban đầu và kiểm tra định kỳ khôi phục vị trí hiện tại khi API mất kết nối, queue bị tạo lại, message hết TTL hoặc backlog vượt giới hạn.
 
 Vĩ độ vượt phạm vi hỗ trợ của Redis GEO, tức ngoài ±85,05112878 độ, vẫn có thể được nhận và lưu lịch sử theo hợp đồng GPS, nhưng không được thêm vào chỉ mục tìm gần. Chưa đặc tả một chính sách tự động xóa lịch sử hoặc lịch lưu trữ dài hạn chưa triển khai.
 
@@ -167,9 +173,10 @@ API chỉ kiểm tra quan hệ phân công và khoảng thời gian hợp lệ c
 - **FR-GPS-04.5:** Mỗi sự kiện mới hợp lệ được ghi lịch sử một lần, kể cả khi cũ hơn vị trí hiện tại. Điểm có mã sự kiện khác vẫn có thể là một bản ghi lịch sử khác dù tọa độ giống nhau.
 - **FR-GPS-04.6:** Upsert `driver_latest_locations` chỉ được thay bằng điểm mới hơn theo mục 3.4.
 - **FR-GPS-04.7:** Sau commit, worker phải đọc vị trí mới nhất chuẩn của các tài xế liên quan và cập nhật Redis; không dùng một message cũ được giao lại để ghi lùi Redis.
-- **FR-GPS-04.8:** Redis phải so sánh mốc thời gian và số thứ tự, cập nhật vị trí, chỉ mục và phát Pub/Sub bằng một thao tác Lua nguyên tử.
-- **FR-GPS-04.9:** Worker chỉ ACK sau khi xử lý bắt buộc, gồm cập nhật Redis, thành công. PostgreSQL và Redis không nằm trong một distributed transaction; tính nhất quán sau lỗi được bảo đảm bằng giao lại và projection idempotent.
+- **FR-GPS-04.8:** Redis phải so sánh mốc thời gian và số thứ tự, cập nhật vị trí và chỉ mục bằng một thao tác Lua nguyên tử. Sau đó worker phải publish vị trí chuẩn tới RabbitMQ bằng hợp đồng tracking update tại mục 3.5 và chờ publisher confirm tối đa 5 giây. Publish không yêu cầu `mandatory` cho kênh live update vì không có queue SSE đang nghe là tình huống hợp lệ; hợp đồng `mandatory` của GPS ingestion vẫn giữ nguyên.
+- **FR-GPS-04.9:** Worker chỉ ACK sau khi xử lý bắt buộc, gồm cập nhật Redis và broker xác nhận tracking update nếu vị trí gắn vận đơn, thành công. PostgreSQL, Redis và RabbitMQ không nằm trong một distributed transaction; tính nhất quán sau lỗi được bảo đảm bằng giao lại và projection idempotent.
 - **FR-GPS-04.10:** Khi PostgreSQL đã commit nhưng Redis lỗi, lần xử lý lại phải có thể phục hồi Redis từ vị trí chuẩn mà không ghi trùng lịch sử.
+- **FR-GPS-04.11:** Khi Redis đã cập nhật nhưng publish tracking update lỗi hoặc mất confirm, worker phải xử lý lại theo retry hiện có. Lần xử lý lại vẫn phải publish vị trí chuẩn dù cache không đổi; API/SSE phải bỏ cập nhật trùng hoặc cũ. Publisher confirm không chứng minh trình duyệt đã nhận hoặc hiển thị cập nhật.
 
 **Kiểm chứng:** AT-GPS-03, AT-GPS-05, AT-GPS-06.
 
@@ -196,7 +203,7 @@ Không có màn hình quản trị DLQ hoặc chức năng tự động sửa v�
 - **FR-GPS-06.5:** Phải tính `stale` và `complete` theo mục 3.3, trả phiên bản và trạng thái chuẩn của vận đơn.
 - **FR-GPS-06.6:** Đơn đã kết thúc phải chọn vị trí từ lịch sử và áp dụng mốc kết thúc tại FR-GPS-10; không đọc vị trí nóng hiện tại của tài xế để thay vị trí cuối của đơn.
 
-Fallback snapshot khi Redis lỗi không đồng nghĩa mở SSE mới vẫn thành công nếu hệ thống chưa kết nối được Redis Pub/Sub.
+Fallback snapshot khi Redis lỗi vẫn sử dụng PostGIS. SSE mới của đơn chưa kết thúc cần mở được subscription RabbitMQ; không phụ thuộc Redis Pub/Sub.
 
 **Kiểm chứng:** AT-GPS-04, AT-GPS-06, AT-GPS-10.
 
@@ -204,7 +211,7 @@ Fallback snapshot khi Redis lỗi không đồng nghĩa mở SSE mới vẫn th�
 
 - **FR-GPS-07.1:** Cung cấp `GET /api/v1/shipments/:shipmentId/tracking/stream`, phản hồi `text/event-stream`; xác thực và phân quyền trước khi mở stream.
 - **FR-GPS-07.2:** Phải gửi một sự kiện `snapshot` ban đầu. Nếu đơn đã kết thúc, gửi tiếp `complete` rồi đóng kết nối.
-- **FR-GPS-07.3:** Khi đơn đang mở, phải nhận cập nhật qua Redis Pub/Sub, chuyển tới đúng stream vận đơn, kiểm tra tài xế và chỉ chấp nhận điểm mới hơn.
+- **FR-GPS-07.3:** Khi đơn đang mở, phải nhận cập nhật qua RabbitMQ với queue riêng của API instance tại mục 3.5, chuyển tới đúng stream vận đơn, kiểm tra tài xế và chỉ chấp nhận điểm mới hơn. Consumer ACK sau khi chuyển cập nhật tới các listener cục bộ. Khi mất kết nối hoặc bị broker hủy consumer, API phải thử tạo lại subscription sau 3 giây; shutdown phải hủy chu kỳ thử lại và đóng kết nối.
 - **FR-GPS-07.4:** Server phải kiểm tra lại xác thực, quyền sở hữu, trạng thái và snapshot mỗi 5 giây để khôi phục dữ liệu lỡ và phát hiện thay đổi quyền hoặc nghiệp vụ. Không chạy chồng các lần kiểm tra chưa hoàn thành.
 - **FR-GPS-07.5:** Phải phát heartbeat dạng comment mỗi 15 giây. Heartbeat không phải điểm GPS mới.
 - **FR-GPS-07.6:** Sự kiện mang `id` theo `version:eventId`, với `none` khi chưa có vị trí. Khi nối lại, server trả snapshot hiện tại; không cam kết phát lại mọi sự kiện dựa trên `Last-Event-ID`.
@@ -423,7 +430,7 @@ Dừng worker, đưa dữ liệu vào queue, khởi động lại: dữ liệu p
 
 ### AT-GPS-06 Fallback và phục hồi projection
 
-Xóa cache: REST snapshot vẫn trả được điểm lịch sử đúng. Gây lỗi Redis ngay sau commit PostgreSQL rồi xử lý lại cùng sự kiện: lịch sử vẫn một lần, Redis được khôi phục bằng latest chuẩn. Không yêu cầu SSE mới mở thành công trong lúc Pub/Sub chưa khả dụng.
+Xóa cache: REST snapshot vẫn trả được điểm lịch sử đúng. Gây lỗi Redis ngay sau commit PostgreSQL rồi xử lý lại cùng sự kiện: lịch sử vẫn một lần, Redis được khôi phục bằng latest chuẩn. Gây lỗi publish RabbitMQ sau khi cache đã ghi: xử lý lại vẫn phát được tracking update và không ghi trùng lịch sử. Không yêu cầu SSE mới mở thành công khi RabbitMQ chưa khả dụng; Redis lỗi không tự ngăn mở SSE nếu snapshot PostGIS và RabbitMQ vẫn hoạt động.
 
 **Căn cứ:** `gps.integration.ts`.
 
@@ -444,6 +451,8 @@ Khách khác đọc vận đơn bị 403. Stream đang mở phải kết thúc k
 Kiểm tra frame bị chia nhỏ, tiếng Việt UTF-8, CRLF, heartbeat và nhiều event trong cùng khối. Tắt mạng trình duyệt, tiếp tục gửi GPS ở backend rồi bật mạng: web tự kết nối và nhận snapshot hiện tại; không cần phát lại mọi điểm đã bỏ lỡ và không để stream cũ tồn tại sau lỗi reader.
 
 **Căn cứ:** `gps-contract.test.ts`, `gps.spec.ts`, video thực tế.
+
+Mở hai subscriber đại diện cho hai API instance: cùng một tracking update phải đến cả hai queue, không cạnh tranh với queue GPS. Ngắt một kết nối rồi khôi phục: subscriber phải tự tạo lại queue/binding và nhận cập nhật tiếp theo. Kiểm tra riêng message sai schema, eventId không khớp và shutdown không tự kết nối lại. **Căn cứ bổ sung:** `tracking-updates.integration.ts`; các kiểm tra mới không được suy diễn từ video cũ.
 
 ### AT-GPS-10 Đơn kết thúc
 
@@ -488,7 +497,7 @@ GPS mới/cũ phải đổi màu và cảnh báo tương ứng; popup tài xế 
 - [Hợp đồng GPS](../../apps/core-api/src/gps-contract.ts), [API nhận GPS](../../apps/core-api/src/gps-routes.ts), [Simulator](../../apps/core-api/scripts/gps-simulator.ts).
 - [Publish vào broker](../../apps/core-api/src/gps-broker.ts), [Publisher confirm](../../apps/core-api/src/gps-publish.ts), [Retry](../../apps/core-api/src/gps-retry.ts).
 - [GPS Worker](../../apps/core-api/src/gps-worker.ts), [Xử lý dữ liệu](../../apps/core-api/src/gps-processor.ts), [Worker health](../../apps/core-api/src/gps-worker-health.ts).
-- [Xác thực tracking](../../apps/core-api/src/tracking-auth.ts), [Snapshot SSE và tìm tài xế](../../apps/core-api/src/tracking-routes.ts), [Redis projection](../../apps/core-api/src/tracking-cache.ts).
+- [Xác thực tracking](../../apps/core-api/src/tracking-auth.ts), [Snapshot SSE và tìm tài xế](../../apps/core-api/src/tracking-routes.ts), [Redis projection](../../apps/core-api/src/tracking-cache.ts), [RabbitMQ tracking updates](../../apps/core-api/src/tracking-updates.ts).
 - [Giao diện bản đồ](../../apps/frontend/src/TrackingMap.tsx), [Bộ đọc SSE](../../apps/frontend/src/tracking-stream.ts), [Tính tuyến](../../apps/frontend/src/delivery-route.ts), [Lịch cập nhật tuyến](../../apps/frontend/src/use-delivery-route.ts), [Đồng bộ thông tin vận đơn](../../apps/frontend/src/App.tsx).
 - [Schema ban đầu](../../database/migrations/001_initial_schema.sql), [Ledger GPS và latest bền vững](../../database/migrations/002_gps_tracking.sql).
 
@@ -496,6 +505,7 @@ GPS mới/cũ phải đổi màu và cảnh báo tương ứng; popup tài xế 
 
 - [Kiểm thử hợp đồng GPS và SSE](../../apps/core-api/test/gps-contract.test.ts).
 - [Kiểm thử tích hợp GPS](../../apps/core-api/test/gps.integration.ts).
+- [Kiểm thử phân phối và khôi phục RabbitMQ tracking](../../apps/core-api/test/tracking-updates.integration.ts).
 - [Kiểm thử trình duyệt qua backend thật](../../apps/core-api/test/browser/gps.spec.ts).
 - [Kiểm thử dữ liệu tuyến đường](../../apps/core-api/test/delivery-route.test.ts).
 - [Kiểm thử giao diện tuyến và đồng bộ](../../apps/core-api/test/browser/delivery-route.spec.ts).

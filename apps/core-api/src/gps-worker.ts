@@ -5,6 +5,7 @@ import { connectGpsBroker, GPS_QUEUE } from "./gps-broker";
 import { gpsEventSchema, type GpsEvent } from "./gps-contract";
 import { processGpsBatch } from "./gps-processor";
 import { closeTrackingCache } from "./tracking-cache";
+import { closeTrackingUpdates } from "./tracking-updates";
 import { retryGpsMessage } from "./gps-retry";
 import { startWorkerHealthServer } from "./gps-worker-health";
 
@@ -97,6 +98,7 @@ async function main() {
     if (!stopping) await delay(3000);
   }
   await closeTrackingCache();
+  await closeTrackingUpdates();
   await pool.end();
 }
 for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => {

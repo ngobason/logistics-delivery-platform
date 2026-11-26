@@ -2,7 +2,8 @@ import { Router } from "express";
 import { z } from "zod";
 import { pool } from "./db";
 import { ApiError, authenticate, authorizedShipment, type Actor } from "./tracking-auth";
-import { connectRedis, redis, subscribeUpdates, updates } from "./tracking-cache";
+import { connectRedis, redis } from "./tracking-cache";
+import { subscribeUpdates, updates } from "./tracking-updates";
 import { isNewer, type LiveLocation } from "./gps-contract";
 import { sendTrackingError } from "./gps-routes";
 
@@ -86,7 +87,7 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
       if (polling) return;
       polling = true;
       void (async () => {
-        // Recheck account/ownership and recover missed Redis pub/sub updates.
+        // Recheck account/ownership and recover missed RabbitMQ tracking updates.
         const freshActor = await authenticate(req);
         snapshot = await trackingSnapshot(freshActor, id);
         send("snapshot", snapshot);

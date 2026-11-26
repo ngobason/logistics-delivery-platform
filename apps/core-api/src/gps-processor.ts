@@ -1,6 +1,7 @@
 import { pool } from "./db";
 import type { GpsEvent, LiveLocation } from "./gps-contract";
 import { projectLocation } from "./tracking-cache";
+import { publishTrackingUpdate } from "./tracking-updates";
 
 export async function processGpsBatch(events: GpsEvent[]) {
   if (!events.length) return;
@@ -57,5 +58,10 @@ export async function processGpsBatch(events: GpsEvent[]) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally { client.release(); }
-  for (const location of locations) await projectLocation(location);
+  for (const location of locations) {
+    await projectLocation(location);
+    // Publish even on redelivery after a successful cache write: a previous
+    // RabbitMQ confirm may have failed. SSE consumers discard duplicate/old points.
+    await publishTrackingUpdate(location);
+  }
 }

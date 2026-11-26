@@ -25,6 +25,7 @@ const { redis, connectRedis, closeTrackingCache } = require("../src/tracking-cac
 const { connectGpsBroker, closeGpsPublisher, GPS_QUEUE, GPS_EXCHANGE, GPS_ROUTING_KEY } = require("../src/gps-broker") as typeof import("../src/gps-broker");
 const { processGpsBatch } = require("../src/gps-processor") as typeof import("../src/gps-processor");
 const { publishGpsConfirmed } = require("../src/gps-publish") as typeof import("../src/gps-publish");
+const trackingUpdates = require("../src/tracking-updates") as typeof import("../src/tracking-updates");
 
 async function eventually(check: () => Promise<boolean> | boolean, timeout = 15_000) {
   const deadline = Date.now() + timeout;
@@ -87,6 +88,7 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
     await closeGpsPublisher();
+    await trackingUpdates.closeTrackingUpdates();
     await broker.connection.close();
     await redis.del(`tracking:driver:${driverId}`);
     await redis.zRem("drivers:active_locations", driverId);
@@ -174,7 +176,8 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await eventually(() => seen.length > 0);
     latest = point(3);
     await request(submitPath, driverUserId, { events: [latest] });
-    await eventually(() => seen.some(s => s.location?.eventId === latest.eventId));
+    // Must arrive over the broker, before the five-second snapshot repair poll.
+    await eventually(() => seen.some(s => s.location?.eventId === latest.eventId), 3000);
     controller.abort(); await reading;
     const reconnect = new AbortController(); controllers.push(reconnect);
     const restored: TrackingSnapshot[] = [];
@@ -227,7 +230,6 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     const poison: GpsEvent = { eventId: randomUUID(), eventType: "DRIVER_LOCATION_RECORDED", schemaVersion: 1,
       driverId: randomUUID(), shipmentId, receivedAt: new Date().toISOString(),
       data: { latitude: 21, longitude: 105, sequenceNumber: 1, recordedAt: new Date().toISOString() } };
-    const deadBefore = (await broker.channel.checkQueue(`${GPS_QUEUE}.dead`)).messageCount;
     broker.channel.sendToQueue(GPS_QUEUE, Buffer.from(JSON.stringify(poison)), { persistent: true, messageId: poison.eventId });
     await broker.channel.waitForConfirms();
     // Queue healthy data beside the poison point before starting the consumer.
@@ -241,18 +243,22 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     // The next retry must survive a consumer process restart.
     await stopWorker(); startWorker();
     await eventually(async () => (await broker.channel.checkQueue(`${GPS_QUEUE}.retry.3`)).messageCount > 0);
-    await eventually(async () => (await broker.channel.checkQueue(`${GPS_QUEUE}.dead`)).messageCount > deadBefore, 20_000);
     let found = false;
-    for (;;) {
-      const message = await broker.channel.get(`${GPS_QUEUE}.dead`, { noAck: true });
-      if (!message) break;
-      if (JSON.parse(message.content.toString()).eventId === poison.eventId) {
-        found = true;
-        assert.equal(message.properties.headers?.["x-gps-retry"], 3);
-        assert.equal(message.properties.headers?.["x-gps-attempts"], 4);
-        assert.equal(message.properties.messageId, poison.eventId);
+    // A retry from an interrupted earlier run can reach DLQ first. Wait for this
+    // fixture's event identity rather than any increase in the shared queue count.
+    await eventually(async () => {
+      for (;;) {
+        const message = await broker.channel.get(`${GPS_QUEUE}.dead`, { noAck: true });
+        if (!message) return false;
+        if (JSON.parse(message.content.toString()).eventId === poison.eventId) {
+          found = true;
+          assert.equal(message.properties.headers?.["x-gps-retry"], 3);
+          assert.equal(message.properties.headers?.["x-gps-attempts"], 4);
+          assert.equal(message.properties.messageId, poison.eventId);
+          return true;
+        }
       }
-    }
+    }, 20_000);
     assert.ok(found);
     assert.equal((await pool.query("SELECT count(*)::int n FROM gps_processed_events WHERE event_id=$1", [poison.eventId])).rows[0].n, 0);
   });
@@ -270,6 +276,31 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     assert.equal(JSON.parse((await redis.hGet(`tracking:driver:${driverId}`, "payload"))!).eventId, eventId);
     latest = newer;
     startWorker();
+  });
+  await t.test("RabbitMQ publish failure after cache commit is republished on redelivery without duplicate history", async () => {
+    await stopWorker();
+    const newer = point(41);
+    const { eventId, shipmentId: sid, ...data } = newer;
+    const event: GpsEvent = { eventId, driverId, shipmentId: sid, data,
+      eventType: "DRIVER_LOCATION_RECORDED", schemaVersion: 1, receivedAt: new Date().toISOString() };
+    try {
+      await trackingUpdates.closeTrackingUpdates();
+      const brokerUrl = process.env.RABBITMQ_URL;
+      process.env.RABBITMQ_URL = "amqp://127.0.0.1:1";
+      try { await assert.rejects(processGpsBatch([event]), { code: "ECONNREFUSED" }); }
+      finally { process.env.RABBITMQ_URL = brokerUrl; }
+      assert.equal(JSON.parse((await redis.hGet(`tracking:driver:${driverId}`, "payload"))!).eventId, eventId);
+      await trackingUpdates.subscribeUpdates();
+      const received: string[] = [];
+      const listener = (location: import("../src/gps-contract").LiveLocation) => received.push(location.eventId);
+      trackingUpdates.updates.on(shipmentId, listener);
+      try {
+        await processGpsBatch([event]);
+        await eventually(() => received.includes(eventId), 3000);
+        assert.equal((await pool.query("SELECT count(*)::int AS n FROM driver_location_history WHERE gps_event_id=$1", [eventId])).rows[0].n, 1);
+      } finally { trackingUpdates.updates.off(shipmentId, listener); }
+      latest = newer;
+    } finally { startWorker(); }
   });
   await t.test("SSE closes when JWT expires", async () => {
     const controller = new AbortController(); controllers.push(controller);

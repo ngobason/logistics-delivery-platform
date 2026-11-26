@@ -6,7 +6,7 @@
   "scripts": {
     "test": "tsx --test test/*.test.ts",
     "test:integration": "tsx --test test/*.integration.ts",
-    "test:integration:gps": "tsx --test test/gps.integration.ts",
+    "test:integration:gps": "tsx --test test/gps.integration.ts test/tracking-updates.integration.ts",
     "test:e2e:gps": "npm run build && playwright test --config playwright.gps.config.ts",
     "worker:gps": "tsx src/gps-worker.ts",
     "worker:gps:prod": "node dist/gps-worker.js",

@@ -32,6 +32,18 @@ export type LiveLocation = z.infer<typeof locationSchema> & {
   receivedAt: string;
 };
 
+export const trackingUpdateSchema = z.strictObject({
+  eventId: z.uuid(),
+  eventType: z.literal("TRACKING_LOCATION_UPDATED"),
+  schemaVersion: z.literal(1),
+  occurredAt: z.iso.datetime(),
+  data: locationSchema.extend({
+    driverId: z.uuid(),
+    shipmentId: z.uuid().nullable(),
+    receivedAt: z.iso.datetime(),
+  }),
+}).refine(event => event.eventId === event.data.eventId, "Tracking event identity must match its location");
+
 // Timestamp is primary so a device can restart its sequence counter. Old offline
 // points remain in history, but never move a marker backwards in time.
 export function isNewer(a: LiveLocation, b: LiveLocation): boolean {
