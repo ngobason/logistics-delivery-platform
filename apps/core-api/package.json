@@ -5,6 +5,8 @@
   "main": "index.js",
   "scripts": {
     "test": "tsx --test test/*.test.ts",
+    "test:integration:core": "tsx --test --test-concurrency=1 test/shipments.integration.ts test/dispatch.integration.ts test/status.integration.ts",
+    "typecheck:integration:core": "tsc -p tsconfig.integration.json",
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",

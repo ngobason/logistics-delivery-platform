@@ -1,0 +1,22 @@
+# From apps/core-api:
+#   docker compose -f test/compose.core.yaml up -d --wait
+#   npm run test:integration:core
+#   docker compose -f test/compose.core.yaml down
+# Reuses the GPS test PostGIS image, loopback port and synthetic credentials.
+# If the GPS test PostgreSQL already listens on 55433, reuse it without starting
+# this stack. Tests create/drop only their own uniquely named databases; they
+# never migrate, truncate or delete data in logistics_gps_test or postgres.
+name: logistics-core-test
+services:
+  postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_USER: gps_test
+      POSTGRES_PASSWORD: gps_test_local
+      POSTGRES_DB: logistics_gps_test
+    ports: ["127.0.0.1:55433:5432"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gps_test -d logistics_gps_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 30

@@ -1,0 +1,14 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "noEmit": true
+  },
+  "include": [
+    "src",
+    "test/helpers/core-integration.ts",
+    "test/shipments.integration.ts",
+    "test/dispatch.integration.ts",
+    "test/status.integration.ts"
+  ]
+}
