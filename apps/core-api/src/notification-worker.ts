@@ -1,35 +1,82 @@
 import type { ConsumeMessage, ConfirmChannel } from "amqplib";
+import { randomUUID } from "node:crypto";
 import type { Broker } from "./outbox-publisher";
 import { evaluateNotificationPolicy } from "./notification-policy";
-import { prepareNotification } from "./notification-composer";
+import { prepareNotification, composeStoredNotification } from "./notification-composer";
 import type { RecipientDatabase } from "./notification-recipient";
 import type { NotificationProvider, ProviderResult } from "./notification-provider";
 import { NotificationStoreError, NOTIFICATION_HEARTBEAT_SECONDS, type NotificationStore } from "./notification-store";
+import { retrySignalSchema, type NotificationHandoffPublisher } from "./notification-handoff-publisher";
+import { DEFAULT_RETRY_DELAYS, READY_QUEUE, validateRetryDelays } from "./notification-topology";
 
 export type ConsumerStore = Pick<NotificationStore, "recoverExpired" | "createOrFind" | "claim" | "markCallStarted" | "heartbeat" | "saveOutcome">;
-export type ConsumerDependencies = { store: ConsumerStore; db: RecipientDatabase; provider: NotificationProvider };
+export type ConsumerDependencies = { store: ConsumerStore; db: RecipientDatabase; provider: NotificationProvider;
+  handoff?: NotificationHandoffPublisher; retryDelays?: readonly number[];
+  findDelivery?: NotificationStore["findDelivery"] };
 export type ProcessingResult = { action: "ACK" | "DEFER"; reason: string };
 
 /** No broker ACK here. The transport ACKs only on the original live channel. */
 export async function processNotification(input: unknown, deps: ConsumerDependencies,
-  canCall: () => boolean = () => true): Promise<ProcessingResult> {
+  canCall: () => boolean = () => true, sourceId: string = randomUUID(), ready = false): Promise<ProcessingResult> {
   const defer = (reason: string): ProcessingResult => ({ action: "DEFER", reason });
-  const decision = evaluateNotificationPolicy(input);
-  if (decision.action === "SKIP") return { action: "ACK", reason: "SKIP" };
-  if (decision.action === "INVALID") return defer("INVALID");
+  const reject = async (reason: "INVALID_EVENT" | "EVENT_ID_CONFLICT" | "RECIPIENT_ERROR" | "RECIPIENT_CHANGED") =>
+    deps.handoff && await deps.handoff.reject(input, reason, sourceId, ready ? READY_QUEUE : undefined)
+      ? { action: "ACK" as const, reason } : defer(reason === "INVALID_EVENT" ? "INVALID" : reason);
   try {
+    const delays = deps.retryDelays ?? DEFAULT_RETRY_DELAYS; validateRetryDelays(delays);
+    const decision = ready ? undefined : evaluateNotificationPolicy(input);
+    if (decision?.action === "SKIP") return { action: "ACK", reason: "SKIP" };
+    if (decision?.action === "INVALID") return await reject("INVALID_EVENT");
     await deps.store.recoverExpired();
     // Consult durable identity first, including when the current recipient has
     // become inactive since a successful delivery. Never bypass event conflicts.
-    const delivery = await deps.store.createOrFind(decision.event);
+    let delivery;
+    let prepared;
+    let retryIdentity: { handoffId: string; generation: number } | undefined;
+    if (ready) {
+      if (!deps.handoff || !deps.findDelivery) return defer("RETRY_NOT_ENABLED");
+      let value: unknown = input;
+      try { if (typeof input === "string") value = JSON.parse(input); } catch { return await reject("INVALID_EVENT"); }
+      const signal = retrySignalSchema.safeParse(value);
+      if (!signal.success || !signal.data.deliveryId) return await reject("INVALID_EVENT");
+      const h = await deps.handoff.store.find(signal.data.handoffId);
+      if (!h || h.delivery_id !== signal.data.deliveryId || h.generation !== signal.data.generation || h.destination !== "RETRY") return await reject("INVALID_EVENT");
+      if (h.status !== "CONFIRMED") return defer("HANDOFF_PENDING");
+      const latest = await deps.handoff.store.forDelivery(h.delivery_id!);
+      const stored = await deps.findDelivery(h.delivery_id!);
+      if (!stored) return await reject("INVALID_EVENT");
+      if (latest?.id !== h.id) {
+        return stored.status === "SENT" || await deps.handoff.ensure(latest)
+          ? { action: "ACK", reason: "STALE_RETRY_SIGNAL" } : defer("HANDOFF_PENDING");
+      }
+      delivery = stored;
+      retryIdentity = { handoffId: h.id, generation: h.generation };
+      prepared = () => composeStoredNotification({ eventId: stored.event_id, shipmentId: stored.shipment_id, milestone: stored.milestone }, deps.db);
+    } else {
+      if (decision?.action !== "SEND") return await reject("INVALID_EVENT");
+      delivery = await deps.store.createOrFind(decision.event);
+      prepared = () => prepareNotification(decision.event, deps.db);
+    }
     if (delivery.status === "SENT") return { action: "ACK", reason: "SENT" };
-    if (delivery.status !== "PENDING") return defer(delivery.status);
-    const prepared = await prepareNotification(decision.event, deps.db);
-    if (!("status" in prepared)) return defer(prepared.action);
-    if (prepared.status !== "READY") return defer(prepared.status);
-    if (prepared.notification.recipient.customerId !== delivery.customer_id) return defer("RECIPIENT_CHANGED");
+    if (delivery.status === "PROCESSING") return defer("PROCESSING");
+    if (delivery.status !== "PENDING" && !(ready && delivery.status === "RETRY_WAIT")) {
+      return deps.handoff && await deps.handoff.settle(delivery.id) ? { action: "ACK", reason: delivery.status } : defer(delivery.status);
+    }
+    const composed = await prepared();
+    if (!("status" in composed)) return defer(composed.action);
+    if (composed.status === "LOOKUP_ERROR") return defer("LOOKUP_ERROR");
+    const recipientError = composed.status === "RECIPIENT_ERROR" ? "RECIPIENT_ERROR" :
+      composed.notification.recipient.customerId !== delivery.customer_id ? "RECIPIENT_CHANGED" : undefined;
+    if (recipientError) {
+      if (ready && retryIdentity && deps.handoff) {
+        const intent = await deps.handoff.store.rejectRetry(delivery.id, retryIdentity, input, recipientError, sourceId, READY_QUEUE);
+        return await deps.handoff.ensure(intent) ? { action: "ACK", reason: recipientError } : defer(recipientError);
+      }
+      return await reject(recipientError);
+    }
+    if (composed.status !== "READY") return defer("RECIPIENT_ERROR");
     if (!canCall()) return defer("SESSION_ENDED");
-    const claim = await deps.store.claim(delivery.id);
+    const claim = await deps.store.claim(delivery.id, retryIdentity);
     if (!claim) return defer("CONCURRENT_CLAIM");
     if (!canCall()) return defer("SESSION_ENDED");
     await deps.store.markCallStarted(delivery.id, claim.token);
@@ -43,18 +90,21 @@ export async function processNotification(input: unknown, deps: ConsumerDependen
     let outcome: ProviderResult;
     try {
       outcome = await Promise.race([
-        Promise.resolve().then(() => deps.provider.send(prepared.notification)).catch((): ProviderResult => ({ status: "UNKNOWN", code: "MOCK_TIMEOUT" })),
+        Promise.resolve().then(() => deps.provider.send(composed.notification)).catch((): ProviderResult => ({ status: "UNKNOWN", code: "MOCK_TIMEOUT" })),
         new Promise<ProviderResult>(resolve => { deadline = setTimeout(() => resolve({ status: "UNKNOWN", code: "MOCK_TIMEOUT" }), 10_000); }),
       ]);
     } finally {
       clearInterval(interval); if (deadline) clearTimeout(deadline);
       await heartbeat;
     }
-    // No retry execution in C2.1e. Only the first retry's store intent is recorded;
-    // existing RETRY_WAIT deliveries remain deferred until C2.1f.
-    await deps.store.saveOutcome(delivery.id, claim.token, outcome.status, 5000);
-    return outcome.status === "SUCCESS" ? { action: "ACK", reason: "SENT" } : defer(outcome.status);
+    // Provider budget belongs to Store. Broker redelivery does not advance it.
+    await deps.store.saveOutcome(delivery.id, claim.token, outcome.status, delays[Math.min(claim.delivery.attempt_count, 2)]);
+    if (outcome.status === "SUCCESS") return { action: "ACK", reason: "SENT" };
+    return deps.handoff && await deps.handoff.settle(delivery.id) ? { action: "ACK", reason: outcome.status } : defer(outcome.status);
   } catch (error) {
+    if (error instanceof NotificationStoreError && ["EVENT_ID_CONFLICT","RECIPIENT_ERROR"].includes(error.code)) {
+      try { return await reject(error.code as "EVENT_ID_CONFLICT" | "RECIPIENT_ERROR"); } catch { return defer("STORE_UNAVAILABLE"); }
+    }
     return defer(error instanceof NotificationStoreError ? error.code : "PROCESSING_FAILED");
   }
 }
@@ -65,12 +115,13 @@ export type ConsumerConfig = {
   prefetch: number;
   reconnectMs: number;
   shutdownMs?: number;
+  queue?: "logistics.notifications" | typeof READY_QUEUE;
 };
 type BrokerHandle = Pick<Broker, "connect" | "close">;
 
-/** Explicit opt-in only; production consumption is blocked until C2.1f.
- * PAUSED is latched: no automatic reconnect/resume after a business defer.
- * stop/start is an explicit retry of consumption, not a handoff publisher.
+/** Explicit opt-in only; production deployment remains a separate checkpoint.
+ * Without a handoff publisher, business DEFER stays PAUSED as in C2.1e.
+ * With one, retained messages are rechecked at 1s intervals, never NACK-looped.
  */
 export class NotificationConsumer {
   state: "STOPPED" | "CONNECTING" | "RUNNING" | "RECONNECTING" | "PAUSED" | "STOPPING" = "STOPPED";
@@ -124,7 +175,7 @@ export class NotificationConsumer {
       await channel.prefetch(this.config.prefetch);
       if (generation !== this.generation) return;
       this.state = "RUNNING";
-      const consumed = await channel.consume("logistics.notifications", msg => {
+      const consumed = await channel.consume(this.config.queue ?? "logistics.notifications", msg => {
         if (!msg) { lost(); return; }
         if (generation !== this.generation || this.state !== "RUNNING") return;
         // Both completion paths settle the tracked task. Do not discard the
@@ -160,7 +211,16 @@ export class NotificationConsumer {
   private async receive(msg: ConsumeMessage, channel: ConfirmChannel, generation: number): Promise<void> {
     const alive = () => generation === this.generation && this.channel === channel;
     const active = () => alive() && this.state === "RUNNING";
-    const result = await processNotification(msg.content.toString("utf8"), this.deps, active);
+    const raw = msg.content.toString("utf8");
+    // Absent messageId: use a fresh source identity, preferring extra audit rows
+    // on broker redelivery over merging unrelated identical malformed messages.
+    const source = msg.properties?.messageId || randomUUID();
+    let result = await processNotification(raw, this.deps, active, source, this.config.queue === READY_QUEUE);
+    while (result.action === "DEFER" && this.deps.handoff && active()) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      if (!active()) break;
+      result = await processNotification(raw, this.deps, active, source, this.config.queue === READY_QUEUE);
+    }
     if (!alive()) return; // delivery tags are channel-local; never ACK on a replacement
     if (result.action === "ACK") {
       try { channel.ack(msg); } catch { this.pause("ACK_FAILED"); }

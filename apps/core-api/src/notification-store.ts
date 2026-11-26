@@ -3,6 +3,7 @@ import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { evaluateNotificationPolicy } from "./notification-policy";
 import { lookupNotificationRecipient } from "./notification-recipient";
+import type { NotificationMilestone } from "./notification-composer";
 
 export class NotificationStoreError extends Error {
   constructor(public readonly code: "INVALID_EVENT" | "NOT_SEND" | "EVENT_ID_CONFLICT" | "RECIPIENT_ERROR" | "STALE_CLAIM" | "INVALID_ARGUMENT" | "STORE_UNAVAILABLE") {
@@ -18,6 +19,28 @@ export type StoreOutcome = "SUCCESS" | "TRANSIENT_FAILURE" | "PERMANENT_FAILURE"
 export const NOTIFICATION_LEASE_SECONDS = 60;
 export const NOTIFICATION_HEARTBEAT_SECONDS = 15;
 export const NOTIFICATION_MAX_PROVIDER_ATTEMPTS = 4;
+
+export type RetryIdentity = { handoffId: string; generation: number };
+/** Caller owns the transaction. A recovered pre-call retry may have newer
+ * ABANDONED attempts, but no later provider call may descend from this signal.
+ */
+export async function lockRetryLineage(client: PoolClient, id: string, retry: RetryIdentity): Promise<string | null> {
+  await client.query("SELECT id FROM notification_deliveries WHERE id=$1 FOR UPDATE", [id]);
+  const valid = await client.query<{ attempt_id: string }>(`SELECT
+    (SELECT id FROM notification_attempts WHERE delivery_id=d.id ORDER BY attempt_no DESC LIMIT 1) AS attempt_id
+    FROM notification_deliveries d JOIN notification_handoffs h ON h.delivery_id=d.id
+    JOIN notification_attempts anchor ON anchor.id=h.attempt_id
+    WHERE d.id=$1 AND h.id=$2 AND h.generation=$3 AND h.generation=anchor.attempt_no
+    AND h.status='CONFIRMED' AND h.destination='RETRY'
+    AND anchor.phase='FINISHED' AND anchor.outcome='TRANSIENT_FAILURE'
+    AND ((d.status='RETRY_WAIT' AND d.next_attempt_at<=clock_timestamp()) OR
+      (d.status='PENDING' AND EXISTS(SELECT 1 FROM notification_attempts later
+        WHERE later.delivery_id=d.id AND later.attempt_no>anchor.attempt_no AND later.phase='ABANDONED')))
+    AND NOT EXISTS(SELECT 1 FROM notification_attempts later WHERE later.delivery_id=d.id
+      AND later.attempt_no>anchor.attempt_no AND (later.phase<>'ABANDONED' OR later.call_started_at IS NOT NULL))`,
+    [id, retry.handoffId, retry.generation]);
+  return valid.rows[0]?.attempt_id ?? null;
+}
 
 /** No default DB, network broker or provider. Caller supplies a stable secret
  * (at least 32 bytes) shared across workers; rotating it requires a migration plan.
@@ -70,13 +93,26 @@ export class NotificationStore {
     return row;
   }
 
+  async findDelivery(id: string): Promise<(Delivery & { shipment_id: string; milestone: NotificationMilestone }) | null> {
+    this.ids(id);
+    return this.transaction(async client => (await client.query<Delivery & { shipment_id: string; milestone: NotificationMilestone }>(
+      "SELECT * FROM notification_deliveries WHERE id=$1", [id])).rows[0] ?? null);
+  }
+
   private ids(...values: string[]) {
     if (values.some(value => !z.uuid().safeParse(value).success)) throw new NotificationStoreError("INVALID_ARGUMENT");
   }
 
-  async claim(id: string): Promise<{ delivery: Delivery; token: string; attemptId: string } | null> {
+  async claim(id: string, retry?: RetryIdentity): Promise<{ delivery: Delivery; token: string; attemptId: string } | null> {
     this.ids(id);
     return this.transaction(async client => {
+      if (retry) {
+        this.ids(retry.handoffId);
+        if (!Number.isSafeInteger(retry.generation) || retry.generation < 1) throw new NotificationStoreError("INVALID_ARGUMENT");
+        // Recheck after locking delivery. A duplicate signal must not spend a
+        // later retry budget if another worker progressed while it was waiting.
+        if (!await lockRetryLineage(client, id, retry)) return null;
+      }
       const token = randomUUID();
       const result = await client.query<Delivery>(`UPDATE notification_deliveries SET status='PROCESSING', claim_token=$2,
         lease_until=clock_timestamp()+interval '60 seconds', next_attempt_at=NULL, updated_at=clock_timestamp()
