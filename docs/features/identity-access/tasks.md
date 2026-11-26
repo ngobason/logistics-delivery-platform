@@ -179,7 +179,7 @@ npm run test:integration:gps
 
 **Lệnh kiểm tra:** `npm run build`; `npm run test:integration:gps` khi sẵn sàng.
 
-**Giới hạn thay đổi:** Không thêm token query-string hoặc EventSource không có header; không thay đổi GPS Pub/Sub hoặc event payload.
+**Giới hạn thay đổi:** Không thêm token query-string hoặc EventSource không có header; không thay đổi RabbitMQ tracking subscriber/topology hoặc event payload.
 
 **Hoàn thành khi:** Không tiếp tục cấp dữ liệu tracking sau khi quyền không hợp lệ được phát hiện, kết nối lại phải xác thực.
 

@@ -136,7 +136,7 @@ sequenceDiagram
 ### 4.3. Quyền trên SSE
 
 1. `tracking-routes.ts` gọi `authenticate` và `trackingSnapshot` (bên trong gọi `authorizedShipment`) trước khi mở stream SSE.
-2. Stream phát `snapshot` và cập nhật Redis Pub/Sub theo `shipmentId`, không phát dữ liệu nếu không được phép.
+2. Stream phát `snapshot` qua HTTP SSE; cập nhật realtime đến từ RabbitMQ tracking subscriber, emit nội bộ theo `shipmentId` tới SSE route, không phát dữ liệu nếu không được phép.
 3. Với snapshot ban đầu chưa kết thúc, code thiết lập polling mỗi 5 giây để xác thực lại và tải snapshot, đồng thời lập timeout kết nối tối đa `min(exp, now+15 phút)` theo `tracking-auth.ts`.
 4. Nếu bị vô hiệu hóa/không còn quyền, `authenticate`/`trackingSnapshot` gây lỗi trong polling, stream được đóng. Khi JWT hết hạn, timeout cũng đóng kết nối. Kết nối mới phải gửi JWT Bearer hợp lệ.
 5. Frontend dùng `fetch` có Authorization header để đọc `text/event-stream`; không chuyển JWT sang URL của native `EventSource`.

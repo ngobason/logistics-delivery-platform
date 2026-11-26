@@ -30,7 +30,7 @@ flowchart LR
         NOTIFY["Notification Worker"]
         MQ["RabbitMQ<br/>Topic Exchange và Queues"]
         DB[("PostgreSQL + PostGIS<br/>Business Data / History / Outbox")]
-        REDIS[("Redis<br/>Geo / Live Cache / Pub-Sub")]
+        REDIS[("Redis<br/>Geo / Live Cache / Time Index")]
     end
 
     USER --> WEB
@@ -39,12 +39,14 @@ flowchart LR
     CORE -->|SSE qua proxy| NGINX
     SIM -->|GPS batch REST| CORE
     CORE <-->|Business transaction / Query| DB
-    CORE <-->|Tracking snapshot / Pub-Sub| REDIS
+    CORE -->|Tracking snapshot / Geo query| REDIS
 
     CORE -->|Confirmed GPS publish| MQ
     MQ -->|GPS event| GPSWORKER
     GPSWORKER -->|History / Latest ledger| DB
-    GPSWORKER -->|Geo update và Pub-Sub| REDIS
+    GPSWORKER -->|Geo / Hash / Time index projection| REDIS
+    GPSWORKER -->|Confirmed tracking update| MQ
+    MQ -->|Tracking updates / Queue riêng mỗi API| CORE
 
     OUTBOX <-->|Claim / Update outbox| DB
     OUTBOX -->|Confirmed business event| MQ
@@ -53,7 +55,7 @@ flowchart LR
     WEB -->|Map tiles / Route query| ROUTE
 ```
 
-Các kênh trong sơ đồ có vai trò khác nhau: RabbitMQ phân phối sự kiện qua hàng đợi; Redis Pub/Sub phát cập nhật vị trí cho các kết nối SSE; PostgreSQL duy trì dữ liệu bền vững. Redis Pub/Sub không thay thế RabbitMQ và cũng không được sử dụng làm nơi lưu lịch sử GPS.
+Các kênh trong sơ đồ có vai trò khác nhau: RabbitMQ phân phối GPS ingestion tới Worker và tracking updates tới các API subscriber qua những queue riêng; Core API phát SSE tới trình duyệt. Redis giữ cache vị trí, Geo index và time index; PostgreSQL/PostGIS duy trì dữ liệu bền vững.
 
 ## 3. Các thành phần của hệ thống
 
@@ -101,11 +103,11 @@ Outbox Publisher chỉ bảo đảm việc chuyển sự kiện **từ database 
 GPS Tracking Worker tiêu thụ sự kiện vị trí từ RabbitMQ, xử lý theo lô và duy trì hai loại dữ liệu:
 
 - **Dữ liệu bền vững:** bản ghi GPS đã xử lý, lịch sử hành trình và vị trí mới nhất theo tài xế trong PostgreSQL/PostGIS.
-- **Dữ liệu phục vụ trực tiếp:** vị trí mới nhất được chiếu sang Redis Geo/Hash để đọc nhanh và phát qua Redis Pub/Sub.
+- **Dữ liệu phục vụ trực tiếp:** vị trí mới nhất được chiếu sang Redis Hash/Geo/time index để đọc nhanh; tracking update được publish riêng qua RabbitMQ cho các API subscriber.
 
 Worker sử dụng định danh sự kiện để chống trùng, so sánh thời gian ghi nhận và số thứ tự để chống ghi đè vị trí mới bằng GPS cũ. Khi gửi bù dữ liệu offline, sự kiện hợp lệ được đưa vào lịch sử nhưng chỉ sự kiện mới hơn mới làm thay đổi vị trí hiện tại.
 
-Việc ghi dữ liệu bền vững và cập nhật Redis không thuộc một transaction phân tán. PostgreSQL duy trì bản ghi vị trí chuẩn để có thể tạo lại dữ liệu nóng; việc nhận lại thông điệp sau sự cố cho phép thực hiện lại bước đồng bộ Redis mà không tạo bản ghi lịch sử trùng lặp.
+Worker đọc vị trí chuẩn từ `driver_latest_locations` trong transaction, COMMIT PostgreSQL, rồi cập nhật Redis và publish tracking update nếu vị trí gắn với vận đơn. Các bước này không thuộc một transaction phân tán. Khi nhận lại thông điệp, Worker chiếu lại vị trí chuẩn và publish lại tracking update kể cả khi cache không đổi, không tạo lịch sử trùng lặp. Worker chỉ ACK sau khi processor hoàn tất; nếu xử lý lỗi, chỉ ACK thông điệp gốc sau khi publish thông điệp thay thế sang retry/DLQ được confirm. Nếu publish thay thế chưa được confirm, Worker đóng kết nối để thông điệp chưa ACK được giao lại.
 
 ### 3.5. Notification Worker
 
@@ -143,20 +145,25 @@ RabbitMQ sử dụng topic exchange `logistics.events`. Những luồng sự ki�
 | Phân công tài xế | `shipment.assigned` | `logistics.notifications` | Thông báo sự kiện phân công |
 | Thay đổi trạng thái | `shipment.status.changed` | `logistics.notifications` | Thông báo cập nhật trạng thái |
 | Ghi nhận vị trí GPS | `driver.location.recorded` | `tracking.locations` / GPS Tracking Worker | Xử lý sự kiện tọa độ |
+| Cập nhật tracking | `tracking.location.updated` | Queue tạm riêng mỗi API subscriber | Phân phối `TRACKING_LOCATION_UPDATED` tới SSE |
 
-Queue `logistics.notifications` nhận nhóm sự kiện vận đơn qua binding `shipment.#`. Queue `tracking.locations` nhận sự kiện GPS theo routing key chuyên biệt; các queue retry `tracking.locations.retry.*` và queue `tracking.locations.dead` phục vụ xử lý lỗi GPS.
+Queue `logistics.notifications` nhận nhóm sự kiện vận đơn qua binding `shipment.#`. Queue durable `tracking.locations` nhận sự kiện GPS theo routing key chuyên biệt; các queue retry `tracking.locations.retry.1`–`3` có TTL 2/4/8 giây, dead-letter về `logistics.events` với key `driver.location.recorded`. Exchange `tracking.dead` có type **fanout**, dẫn tới queue durable `tracking.locations.dead`; đây là luồng lỗi GPS, khác với tracking broadcast qua topic exchange `logistics.events`.
 
 Sự kiện nghiệp vụ vận đơn sử dụng envelope có các trường `eventId`, `eventType`, `schemaVersion`, `shipmentId`, `shipmentVersion`, `occurredAt` và `data`. Sự kiện GPS sử dụng cấu trúc phù hợp dữ liệu định vị gồm `eventId`, `driverId`, `shipmentId`, `receivedAt` cùng các trường tọa độ, thời gian và số thứ tự trong `data`.
 
-RabbitMQ được cấu hình hàng đợi bền vững và xác nhận publish. Việc giao lại thông điệp có thể xảy ra; hệ thống sử dụng **at-least-once delivery kết hợp idempotent processing**, không giả định message chỉ được nhận đúng một lần.
+Các luồng nghiệp vụ và GPS ingestion sử dụng queue bền vững và publisher confirm; GPS ingestion yêu cầu `mandatory: true` và không có unroutable return trước khi trả HTTP 202. Việc giao lại thông điệp có thể xảy ra và cần idempotent processing. Tính bền vững này không áp dụng cho các queue tracking realtime tạm thời bên dưới; publisher confirm cũng không xác nhận trình duyệt đã nhận SSE.
 
-### 4.3. Kênh realtime qua Redis Pub/Sub và SSE
+### 4.3. Kênh realtime qua RabbitMQ tracking updates và SSE
 
-GPS Tracking Worker cập nhật Redis bằng thao tác so sánh và ghi nguyên tử; sau khi vị trí mới hợp lệ được ghi, Redis phát thông tin qua kênh `tracking:updates`.
+Sau Redis projection nguyên tử, `publishTrackingUpdate()` gửi `TRACKING_LOCATION_UPDATED` v1 với vị trí chuẩn trong `data` tới topic exchange durable `logistics.events`, routing key `tracking.location.updated`. Điểm không gắn vận đơn không được publish. Message persistent, có publisher confirm và expiration 30 giây, nhưng dùng `mandatory: false`: không có người xem là bình thường, không làm lỗi GPS processing.
 
-Core API đăng ký nhận cập nhật, phân phối đến các kết nối SSE theo vận đơn và quyền truy cập. Mỗi kết nối nhận snapshot ban đầu, các bản cập nhật và heartbeat. Khi kết nối bị gián đoạn, client kết nối lại và lấy snapshot mới nhất. Core API cũng có cơ chế đọc lại snapshot để khôi phục cập nhật có thể bỏ lỡ trong Redis Pub/Sub.
+Mỗi API process dùng chung một `TrackingUpdateSubscriber`, tạo queue tên do broker cấp với `durable: false`, `exclusive: true`, `autoDelete: true`, TTL 30 giây, giới hạn 1.000 message và prefetch 50; queue bind đúng key `tracking.location.updated`. Các subscriber độc lập nhận bản sao qua các binding riêng trên **topic exchange**, không cạnh tranh queue GPS ingestion hoặc queue của API khác. Subscriber kiểm tra schema, phát cập nhật theo shipment qua EventEmitter nội bộ rồi ACK RabbitMQ; API lọc tài xế và thứ tự vị trí trước khi gửi SSE. ACK này không phải xác nhận từ trình duyệt.
 
-Redis Pub/Sub không lưu message cho subscriber vắng mặt. Vì vậy, khả năng khôi phục dựa trên **snapshot từ Redis/PostgreSQL**, không dựa trên việc phát lại Pub/Sub.
+Core API xác thực và lấy snapshot từ Redis Hash hoặc lịch sử PostGIS. Với vận đơn chưa kết thúc, API phải đăng ký RabbitMQ thành công trước khi mở SSE; vận đơn đã kết thúc nhận snapshot và `complete` rồi đóng luồng. SSE đang mở kiểm tra lại quyền và đọc snapshot mỗi 5 giây, heartbeat mỗi 15 giây, đóng khi hết hạn xác thực hoặc mất quyền. Subscriber tự kết nối lại sau 3 giây khi mất kết nối; trong thời gian đó, stream đã mở vẫn có thể đồng bộ bằng snapshot định kỳ.
+
+Queue tracking là ephemeral: mất kết nối sẽ mất queue, message có thể hết TTL hoặc vượt giới hạn backlog. Client reconnect nhận **snapshot hiện tại từ Redis/PostgreSQL**, không replay toàn bộ message hoặc dựa vào `Last-Event-ID`. Snapshot khôi phục trạng thái hiện tại, không bảo đảm giao đủ từng cập nhật realtime.
+
+Căn cứ: `gps-processor.ts::processGpsBatch`, `tracking-updates.ts::publishTrackingUpdate/TrackingUpdateSubscriber` và `tracking-routes.ts::trackingSnapshot` cùng route SSE trong `apps/core-api/src/`. `apps/core-api/test/tracking-updates.integration.ts` có kịch bản hai subscriber độc lập và reconnect; không phải bằng chứng đã kiểm thử hai API container sau load balancer hoặc đạt ngưỡng NFR.
 
 ## 5. Kiến trúc dữ liệu
 
@@ -179,11 +186,11 @@ Việc chống trùng GPS bằng `gps_processed_events` tránh phụ thuộc ho�
 
 ### 5.2. Redis Geo và dữ liệu nóng
 
-Redis phục vụ dữ liệu vị trí đang hoạt động, truy vấn không gian và phát sự kiện cập nhật trực tiếp. Các cấu trúc trọng yếu gồm:
+Redis phục vụ cache vị trí đang hoạt động, truy vấn không gian và time index; không làm transport realtime GPS. Các cấu trúc trọng yếu gồm:
 
 - `tracking:driver:<driverId>`: dữ liệu vị trí mới nhất của một tài xế cùng thời gian/số thứ tự.
 - `drivers:active_locations`: tập hợp Geo cho phép tìm tài xế theo bán kính.
-- `tracking:updates`: kênh Pub/Sub phục vụ SSE.
+- `drivers:location_times`: Sorted Set lập chỉ mục thời gian vị trí theo tài xế.
 
 Thông tin trong Redis là **projection** của dữ liệu GPS bền vững. Khi dữ liệu cache bị mất hoặc quá cũ, hệ thống có thể truy vấn PostgreSQL và tạo lại projection. Quyết định cập nhật vị trí hiện tại phải xét thời gian ghi nhận GPS, không chỉ thời điểm message được xử lý.
 
@@ -213,7 +220,7 @@ Vòng đời vận đơn được kiểm soát theo các trạng thái `CREATED`
 2. Nếu không có mạng, thiết bị/Simulator giữ các điểm GPS trong bộ đệm cục bộ. Khi kết nối phục hồi, dữ liệu được gửi lại theo các lô có giới hạn kích thước.
 3. Core GPS Ingestion xác thực tài xế, kiểm tra dữ liệu và mối liên hệ với vận đơn, sau đó publish tới RabbitMQ và xác nhận tiếp nhận khi publish thành công.
 4. GPS Worker nhận event, kiểm tra trùng lặp và ghi lịch sử/vị trí mới nhất bền vững trong PostgreSQL.
-5. Worker chiếu vị trí mới nhất sang Redis; các vị trí mới hợp lệ được phát qua Pub/Sub tới kênh SSE.
+5. Sau COMMIT, Worker chiếu vị trí chuẩn sang Redis rồi publish tracking update qua RabbitMQ nếu có vận đơn; API subscriber nhận cập nhật để phát SSE.
 
 Các điểm GPS đến muộn có thể bổ sung lịch sử mà không được thay thế vị trí hiện tại mới hơn.
 
@@ -221,9 +228,9 @@ Các điểm GPS đến muộn có thể bổ sung lịch sử mà không đư�
 
 1. Client yêu cầu tracking snapshot theo mã vận đơn nội bộ và quyền truy cập.
 2. Core API lấy trạng thái vận đơn từ PostgreSQL; vị trí lấy từ Redis hoặc truy vấn lịch sử bền vững khi cần.
-3. Client mở kết nối SSE để nhận snapshot và các cập nhật GPS.
+3. Client mở kết nối SSE để nhận snapshot và các cập nhật GPS do API subscriber nhận qua RabbitMQ.
 4. Khi dữ liệu GPS cũ quá ngưỡng freshness, giao diện hiển thị thời điểm cập nhật gần nhất và trạng thái vị trí cũ.
-5. Nếu SSE bị ngắt, client kết nối lại và đồng bộ snapshot, không giả định đã nhận đủ tất cả các message Pub/Sub trung gian.
+5. Nếu SSE bị ngắt, client kết nối lại và đồng bộ snapshot, không giả định đã nhận đủ tất cả các tracking update trung gian.
 
 Việc vẽ bản đồ và tuyến đường tham khảo nằm ở Frontend; dịch vụ định tuyến ngoài chỉ cung cấp thông tin tuyến đường, không quyết định trạng thái vận đơn.
 
@@ -241,7 +248,7 @@ Các thay đổi nghiệp vụ phát sự kiện thông qua Outbox. Notification
 | Sự kiện GPS hoặc lệnh nghiệp vụ gửi trùng | Event ID / idempotency key và ràng buộc nhất quán dữ liệu |
 | GPS đến sai thứ tự | Lưu lịch sử hợp lệ nhưng chỉ cập nhật live location khi sự kiện mới hơn |
 | RabbitMQ tạm ngừng khi phát event nghiệp vụ | Outbox giữ event trong PostgreSQL để publisher phát lại |
-| GPS Worker lỗi trước ACK | RabbitMQ giao lại; Worker chống trùng và đồng bộ lại projection Redis |
+| GPS Worker lỗi trước ACK | Worker chống trùng, chiếu lại Redis và publish lại tracking update; ACK gốc chỉ sau xử lý thành công hoặc retry/DLQ replacement được confirm, nếu không giữ đường redelivery |
 | Redis không khả dụng hoặc mất dữ liệu | Phục hồi vị trí từ PostgreSQL, kết nối SSE đồng bộ lại snapshot |
 | Client mất SSE | Tự kết nối lại, nhận snapshot mới và đánh dấu dữ liệu cũ nếu không còn GPS mới |
 | Notification Provider lỗi | Retry có giới hạn, DLQ và không chặn luồng xử lý vận đơn |
@@ -273,7 +280,7 @@ Mọi thành phần nhận dữ liệu không tin cậy phải kiểm tra schema
 | `outbox-publisher` | Tiến trình phát sự kiện từ PostgreSQL Outbox |
 | `gps-worker` | Tiến trình tiêu thụ và xử lý GPS |
 | `postgres` | PostgreSQL/PostGIS và dữ liệu bền vững |
-| `redis` | Geo, live location cache và Pub/Sub |
+| `redis` | Geo, live location cache và time index |
 | `rabbitmq` | Exchanges, queues, routing, retry/DLQ |
 | `notification-worker` | Tiến trình xử lý thông báo và tích hợp provider |
 
@@ -289,7 +296,7 @@ Các chỉ số giám sát trọng yếu bao gồm throughput GPS, HTTP p95 late
 | RabbitMQ cho sự kiện bất đồng bộ | Có queue, routing, publisher confirm, ACK và cơ chế retry phù hợp MVP | Cần vận hành Broker và xử lý redelivery/idempotency |
 | Transactional Outbox | Tránh khoảng trống giữa commit database và publish event | Phát sự kiện có độ trễ nền và có thể bị phát lại |
 | PostgreSQL/PostGIS + Redis Geo | Cân bằng độ bền nghiệp vụ/lịch sử và tốc độ truy cập vị trí nóng | Phải đồng bộ projection và xử lý dữ liệu cache cũ |
-| Redis Pub/Sub + SSE cho Live Tracking | Đẩy thay đổi vị trí nhanh, kết nối trình duyệt một chiều, ít phức tạp | Pub/Sub không lưu lịch sử và SSE cần kết nối lại, lấy snapshot |
+| RabbitMQ tracking updates + SSE cho Live Tracking | Topic binding tới queue riêng mỗi API subscriber, API phát SSE một chiều tới trình duyệt | Queue ephemeral có TTL/backlog giới hạn; reconnect đồng bộ snapshot, không replay đủ cập nhật |
 | GPS Worker xử lý batch và chống trùng | Hấp thụ tải GPS đột biến, giảm số lần ghi và tránh trùng dữ liệu | Phải quản lý batch, thứ tự thời gian, retry và độ trễ |
 | Rule-based ETA Estimation | Tận dụng GPS, khoảng cách và tốc độ mà không cần dữ liệu huấn luyện | Độ chính xác phụ thuộc chất lượng GPS/tuyến đường, không phản ánh đầy đủ giao thông thực tế |
 

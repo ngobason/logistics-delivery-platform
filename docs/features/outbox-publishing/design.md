@@ -37,7 +37,7 @@ RabbitMQ Publisher Confirm không đồng nghĩa xác nhận xử lý của cons
 
 ### 2.2. Tách biệt các luồng event
 
-Business event của Core đi qua `outbox_messages` → Outbox Publisher → `logistics.events` → `logistics.notifications`. GPS Ingestion gửi GPS event theo luồng RabbitMQ của GPS, không ghi thành business event Outbox. Redis Pub/Sub phục vụ cập nhật SSE, không thay thế business-event exchange. Retry/DLQ của Notification Worker bắt đầu **sau khi consumer nhận event** và không sử dụng `outbox_messages.status='FAILED'` như RabbitMQ DLQ.
+Business event của Core đi qua `outbox_messages` → Outbox Publisher → `logistics.events` → `logistics.notifications`. GPS Ingestion gửi GPS event theo luồng RabbitMQ của GPS, không ghi thành business event Outbox. Tracking realtime dùng topic exchange `logistics.events`, routing key `tracking.location.updated` tới queue riêng của API subscriber; API phát SSE qua HTTP, còn Redis giữ cache/Geo/time index. Luồng tracking này tách khỏi business Outbox và Notification Worker. Retry/DLQ của Notification Worker bắt đầu **sau khi consumer nhận event** và không sử dụng `outbox_messages.status='FAILED'` như RabbitMQ DLQ.
 
 ## 3. Thiết kế dữ liệu và transaction
 

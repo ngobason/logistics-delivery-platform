@@ -2,7 +2,7 @@
 
 ## 1. Ranh giới thành phần và trách nhiệm
 
-Notifications là consumer của business events do Core API ghi trong Transactional Outbox và Outbox Publisher phát qua RabbitMQ. Consumer áp dụng chính sách UC08, tìm Customer, gửi bằng provider và xử lý kết quả. Thiết kế không chuyển quyền gửi thông báo về request handler của Core API và không dùng Redis Pub/Sub phục vụ SSE như một hàng đợi thông báo bền vững.
+Notifications là consumer của business events do Core API ghi trong Transactional Outbox và Outbox Publisher phát qua RabbitMQ. Consumer áp dụng chính sách UC08, tìm Customer, gửi bằng provider và xử lý kết quả. Thiết kế không chuyển quyền gửi thông báo về request handler của Core API và không dùng các queue RabbitMQ tracking realtime phục vụ API/SSE như một hàng đợi thông báo bền vững.
 
 | Thành phần | Trách nhiệm | Vị trí / giao tiếp |
 |---|---|---|

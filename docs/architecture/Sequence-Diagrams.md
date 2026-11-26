@@ -206,7 +206,7 @@ sequenceDiagram
     participant MQ as RabbitMQ
     participant Worker as GPS Tracking Worker
     participant DB as PostgreSQL / PostGIS
-    participant Redis as Redis Geo / Pub-Sub
+    participant Redis as Redis Geo / Hash / Time Index
 
     MQ->>Worker: Phân phối driver.location.recorded
     Worker->>Worker: Kiểm tra schema và gom lô
@@ -218,10 +218,15 @@ sequenceDiagram
     Worker->>DB: Đọc vị trí mới nhất chuẩn từ PostgreSQL
     Worker->>DB: COMMIT
     Worker->>Redis: Chiếu vị trí mới bằng phép so sánh nguyên tử
-    opt Vị trí mới hợp lệ
-        Redis->>Redis: Cập nhật Geo/Hash và PUBLISH tracking:updates
+    opt Vị trí chuẩn mới hơn cache
+        Redis->>Redis: Cập nhật Hash, Geo và time index nguyên tử
     end
-    alt Toàn bộ xử lý thành công
+    opt Vị trí chuẩn gắn với vận đơn
+        Worker->>MQ: Publish tracking.location.updated tới logistics.events (topic)
+        MQ-->>Worker: Publisher confirm
+        Note over Worker,MQ: mandatory=false, expiration 30 giây; publish cả khi cache không đổi
+    end
+    alt PostgreSQL, Redis và tracking publish hoàn tất
         Worker->>MQ: ACK thông điệp
     else Xử lý thất bại
         Worker->>MQ: Publish sang retry queue hoặc dead-letter
@@ -230,7 +235,7 @@ sequenceDiagram
     end
 ```
 
-GPS Worker ghi lịch sử và sổ chống trùng tại PostgreSQL trước khi xác nhận message. Việc cập nhật Redis diễn ra sau transaction và có thể thực hiện lại. Điểm GPS đến muộn được ghi nhận vào lịch sử nhưng không ghi đè vị trí mới hơn.
+`processGpsBatch()` đọc vị trí chuẩn trong transaction rồi COMMIT PostgreSQL, chiếu Redis và gọi `publishTrackingUpdate()`; `gps-worker.ts::settle()` chỉ ACK sau khi processor thành công. Khi redelivery, Worker dùng vị trí chuẩn và publish lại kể cả khi Redis không đổi, không ghi trùng lịch sử. Điểm GPS đến muộn được ghi nhận vào lịch sử nhưng không ghi đè vị trí mới hơn. Đây là các bước riêng, không phải transaction phân tán; confirm tracking không bảo đảm có subscriber hay trình duyệt đã nhận SSE. Nếu xử lý lỗi, Worker chỉ ACK gốc sau confirm retry/DLQ replacement; nếu confirm thất bại, đóng kết nối để giữ đường redelivery.
 
 ## 7. Theo dõi vận đơn bằng SSE (UC05)
 
@@ -240,8 +245,10 @@ sequenceDiagram
     actor User as Customer / Dispatcher
     participant Web as React Tracking Map
     participant API as Core Tracking API
+    participant Sub as TrackingUpdateSubscriber (trong API process)
     participant DB as PostgreSQL
-    participant Redis as Redis Cache / Pub-Sub
+    participant Redis as Redis Hash Cache
+    participant MQ as RabbitMQ logistics.events (topic)
 
     User->>Web: Mở trang theo dõi vận đơn
     Web->>API: GET /api/v1/shipments/{id}/tracking/stream
@@ -251,28 +258,42 @@ sequenceDiagram
     opt Redis không có vị trí phù hợp
         API->>DB: Truy vấn vị trí từ lịch sử GPS
     end
-    API->>Redis: Subscribe tracking:updates
+    opt Vận đơn chưa kết thúc
+        API->>Sub: subscribeUpdates(), dùng chung subscriber trong API process
+        Sub->>MQ: Bảo đảm subscription đã sẵn sàng
+        Note over Sub,MQ: Queue riêng do broker đặt tên; exclusive, autoDelete, non-durable
+        Note over Sub,MQ: Bind tracking.location.updated; TTL 30 giây, max-length 1000
+    end
     API-->>Web: SSE snapshot ban đầu
-    loop Khi vị trí GPS được cập nhật
-        Redis-->>API: Pub/Sub tracking:updates
-        API->>API: Lọc theo vận đơn và thứ tự vị trí
-        API-->>Web: SSE snapshot mới
-        Web-->>User: Cập nhật vị trí và trạng thái trên bản đồ
-    end
-    loop Trong thời gian kết nối còn mở
-        API->>API: Kiểm tra lại quyền và lấy snapshot định kỳ
-        API-->>Web: SSE snapshot hoặc heartbeat
-    end
-    alt Vận đơn kết thúc
-        API-->>Web: SSE complete
-        API-->>Web: Đóng luồng SSE
-    else Mất kết nối
-        Web->>API: Kết nối lại với JWT hợp lệ
-        API-->>Web: Snapshot hiện tại để đồng bộ lại
+    alt Snapshot ban đầu đã complete
+        API-->>Web: SSE complete và đóng luồng
+    else Vận đơn chưa kết thúc
+        loop Khi vị trí GPS được cập nhật
+            MQ-->>Sub: TRACKING_LOCATION_UPDATED qua queue của subscriber
+            Sub->>Sub: Parse JSON và xác thực trackingUpdateSchema
+            Sub->>API: updates.emit(shipmentId, location), gọi listener đồng bộ
+            API->>API: Lọc theo tài xế và thứ tự vị trí
+            API-->>Web: res.write SSE snapshot nếu hợp lệ, không chờ client nhận
+            API-->>Sub: Listener trả về
+            Sub->>MQ: ACK tracking message
+            Note over Sub,Web: ACK không phụ thuộc browser nhận SSE thành công
+            Web-->>User: Cập nhật vị trí và trạng thái trên bản đồ
+        end
+        loop Trong thời gian kết nối còn mở
+            API->>API: Kiểm tra lại quyền và lấy snapshot mỗi 5 giây
+            API-->>Web: SSE snapshot; heartbeat riêng mỗi 15 giây
+        end
+        alt Vận đơn kết thúc
+            API-->>Web: SSE complete
+            API-->>Web: Đóng luồng SSE
+        else Mất kết nối
+            Web->>API: Kết nối lại với JWT hợp lệ
+            API-->>Web: Snapshot hiện tại để đồng bộ lại
+        end
     end
 ```
 
-Redis Pub/Sub là kênh truyền cập nhật đến kết nối SSE, không phải hàng đợi lưu bền vững. Sau khi kết nối lại, client lấy snapshot mới thay vì giả định có thể phát lại toàn bộ bản tin đã bỏ lỡ. Snapshot cho biết thời điểm vị trí cuối cùng và trạng thái dữ liệu cũ (`stale`).
+`TrackingUpdateSubscriber` trong `tracking-updates.ts` nhận cập nhật RabbitMQ và phân phối nội bộ tới route SSE trong `tracking-routes.ts`; Redis chỉ phục vụ cache/Geo/time index. Các API subscriber có queue độc lập cùng bind topic key, không dùng chung queue để cạnh tranh message. Queue ephemeral bị mất khi ngắt kết nối, có TTL/backlog giới hạn; subscriber reconnect sau 3 giây. Stream đã mở có snapshot polling để bù cập nhật bỏ lỡ; mở stream chưa complete cần đăng ký RabbitMQ thành công. Client reconnect lấy snapshot hiện tại, không replay theo `Last-Event-ID`. Snapshot cho biết thời điểm vị trí cuối cùng và trạng thái dữ liệu cũ (`stale`); luồng đóng khi hết hạn xác thực hoặc mất quyền.
 
 ## 8. Truy vấn lịch sử trạng thái vận đơn (UC06)
 

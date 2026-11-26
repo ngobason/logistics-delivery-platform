@@ -8,7 +8,7 @@ Trước khi thay đổi, báo cáo: **Task ID → Requirements/AC → code và 
 
 Chỉ thực hiện kiểm thử RabbitMQ/PostgreSQL/Redis trên **stack GPS test cô lập** định nghĩa tại `apps/core-api/test/compose.yaml`; không dùng `.env`, database hoặc broker sản xuất để tạo lỗi, xóa queue, thay đổi schema hay dừng Worker. Không dùng `docker compose down -v` với dữ liệu cần giữ.
 
-**Ranh giới feature:** các task này xử lý Consumer, ledger/history/latest, Redis projection, ACK/retry/DLQ và health/observability. Không triển khai GPS Ingestion API, frontend/SSE, Dispatch hay Shipment Status ở đây.
+**Ranh giới feature:** các task này xử lý Consumer, ledger/history/latest, Redis projection, RabbitMQ tracking publisher, ACK/retry/DLQ và health/observability. Không triển khai GPS Ingestion API, frontend/SSE, Dispatch hay Shipment Status ở đây.
 
 ## 2. Phụ thuộc giữa các task
 
@@ -76,7 +76,7 @@ npm run test:integration:gps
 
 1. Kiểm tra queue `pending`, timer và `flushing` để bảo đảm mỗi lượt lấy tối đa 50 message đã parse; batch chưa đạt ngưỡng vẫn flush sau 250 ms.
 2. Xác minh việc hoàn tất một flush không làm bỏ quên message vừa vào lúc flush đang chạy. Không tạo xử lý chồng chéo gây mất ACK hoặc giữ mãi message trong `pending`.
-3. Đối chiếu `settle` với xử lý thành công/thất bại; ACK được giữ ở tầng Worker, không tách xử lý Redis khỏi điều kiện ACK.
+3. Đối chiếu `settle` với xử lý thành công/thất bại; ACK được giữ ở tầng Worker, không tách Redis projection hoặc tracking publish có confirm (nếu có vận đơn) khỏi điều kiện ACK thành công.
 4. Bổ sung kiểm thử 1, 49, 50, 100 điểm, sau đó gửi một batch nhỏ; kiểm tra đủ `eventId` trong history sau khi Worker xử lý xong.
 5. Nếu cần thay đổi timer hoặc buffer, giữ nguyên yêu cầu thông lượng/cách ACK; không tự tăng `prefetch` để sửa test.
 
@@ -166,15 +166,16 @@ npm run test:integration:gps
 
 **Phụ thuộc:** `GP-TASK-04`.
 
-**File liên quan:** `apps/core-api/src/gps-processor.ts`, `apps/core-api/src/tracking-cache.ts`, `apps/core-api/src/gps-contract.ts`, `apps/core-api/test/gps.integration.ts`.
+**File liên quan:** `apps/core-api/src/gps-processor.ts`, `apps/core-api/src/tracking-cache.ts`, `apps/core-api/src/tracking-updates.ts`, `apps/core-api/src/gps-publish.ts`, `apps/core-api/src/gps-contract.ts`, `apps/core-api/test/gps.integration.ts`, `apps/core-api/test/tracking-updates.integration.ts`.
 
 **Thực hiện:**
 
-1. Đối chiếu truy vấn `driver_latest_locations` sau các thao tác ghi trong transaction cho **mọi driver** thuộc batch, kể cả event đã xử lý trước đó. Redis projection phải nhận trạng thái canonical chứ không phải payload redelivery có timestamp cũ.
-2. Kiểm tra Lua `PROJECT_LOCATION`: so sánh `time`/`seq` nguyên tử; chỉ khi mới hơn mới `HSET`, `EXPIRE 300`, `GEOADD`/`ZREM`, `ZADD` và `PUBLISH`.
-3. Kiểm thử hai event cùng tài xế đến ngược thứ tự, hai lần xử lý trùng/đồng thời, cache hash bị xóa và event redelivery. Đảm bảo không phát cập nhật lùi hoặc thay latest khi event cũ.
+1. Đối chiếu truy vấn `driver_latest_locations` sau các thao tác ghi, **trong transaction trước COMMIT**, cho mọi driver thuộc batch, kể cả event đã xử lý trước đó. Redis projection và tracking publish phải nhận trạng thái canonical chứ không phải payload redelivery có timestamp cũ.
+2. Kiểm tra Lua `PROJECT_LOCATION`: so sánh `time`/`seq` nguyên tử; chỉ khi mới hơn mới `HSET`, `EXPIRE 300`, `GEOADD`/`ZREM`, `ZADD`; Lua không publish tracking update.
+3. Kiểm thử hai event cùng tài xế đến ngược thứ tự, hai lần xử lý trùng/đồng thời, cache hash bị xóa và event redelivery. Đảm bảo DB latest/cache không lùi; tracking publisher dùng canonical location và vẫn được gọi khi cache không đổi. Không suy từ tính nguyên tử Redis rằng RabbitMQ không thể có cập nhật trùng/sai thứ tự.
 4. Kiểm tra vĩ độ Web Mercator ngoài `±85.05112878`: hash/payload vẫn được xử lý nếu dữ liệu GPS hợp lệ nhưng Geo member bị loại; không yêu cầu thay đổi giới hạn input GPS của Ingestion.
-5. Thêm assertion phù hợp cho TTL Hash, `drivers:active_locations`, `drivers:location_times` và Pub/Sub; không giả định Geo/time Sorted Set có TTL bằng Hash.
+5. Thêm assertion phù hợp cho TTL Hash, `drivers:active_locations`, `drivers:location_times` và tracking publish RabbitMQ riêng; không giả định Geo/time Sorted Set có TTL bằng Hash hoặc cache update/publish là nguyên tử.
+6. Đối chiếu `publishTrackingUpdate`: bỏ qua `shipmentId=null`; còn lại publish `TRACKING_LOCATION_UPDATED` v1 tới topic exchange `logistics.events`, key `tracking.location.updated`, persistent, confirm, `mandatory=false`, expiration 30 giây. Tái sử dụng test publish không có subscriber và các queue subscriber độc lập; không coi confirm là xác nhận SSE tới browser.
 
 **Kiểm thử:** `TC-UC04-08`, `TC-INT-05`, `TC-UC05-06`; **bổ sung nếu thiếu:** `GP-TC-04` (projection/Geo limit/TTL).
 
@@ -188,9 +189,9 @@ npm run test:integration:gps
 
 **Giới hạn thay đổi:** Không viết SSE/REST tracking endpoint, không tự thay đổi key Redis, không dùng Redis để thay thế lịch sử DB.
 
-**Hoàn thành khi:** Hash/Geo/time index đúng và cập nhật nguyên tử; Pub/Sub chỉ phát điểm mới; cache phục hồi từ DB mà không ghi lại history.
+**Hoàn thành khi:** Hash/Geo/time index đúng và cập nhật nguyên tử; tracking publish canonical gắn vận đơn được confirm riêng, kể cả redelivery không đổi cache; cache phục hồi từ DB mà không ghi lại history. Có bằng chứng kiểm thử tương ứng, không suy ra hoàn thành chỉ từ sự tồn tại của code.
 
-### GP-TASK-06 – ACK sau commit và khôi phục khi lỗi giữa DB–Redis
+### GP-TASK-06 – ACK sau COMMIT/projection/tracking publish và khôi phục lỗi
 
 **Yêu cầu:** `GP-REQ-05`, `GP-REQ-08`, `GP-REQ-10`.
 
@@ -198,15 +199,16 @@ npm run test:integration:gps
 
 **Phụ thuộc:** `GP-TASK-05`.
 
-**File liên quan:** `apps/core-api/src/gps-worker.ts`, `apps/core-api/src/gps-processor.ts`, `apps/core-api/src/gps-retry.ts`, `apps/core-api/test/gps.integration.ts`.
+**File liên quan:** `apps/core-api/src/gps-worker.ts`, `apps/core-api/src/gps-processor.ts`, `apps/core-api/src/tracking-updates.ts`, `apps/core-api/src/gps-publish.ts`, `apps/core-api/src/gps-retry.ts`, `apps/core-api/test/gps.integration.ts`.
 
 **Thực hiện:**
 
-1. Xác nhận `processGpsBatch` chỉ return thành công sau SQL COMMIT và tất cả Redis projections; `channel.ack` trong `settle` chỉ xuất hiện sau return thành công.
+1. Xác nhận thứ tự SELECT canonical latest trong transaction → COMMIT → với từng location: Redis projection rồi tracking publish có confirm nếu có vận đơn. `processGpsBatch` phải hoàn tất mọi location trước khi `settle` ACK thành công trên channel còn mở.
 2. Thử lỗi DB trước COMMIT: rollback, không ledger/history mới, original phải được retry hoặc vẫn có đường redelivery.
 3. Thử lỗi Redis sau COMMIT: xác nhận ledger/history đã commit; tiến hành retry cùng `eventId` khi Redis phục hồi và xác nhận dữ liệu DB vẫn duy nhất, Redis phản ánh latest.
-4. Xác nhận lỗi publish replacement không tạo ACK gốc; nếu kết nối đóng, Broker redeliver message unacked.
-5. Không cố thực hiện distributed transaction; test cần kiểm tra trạng thái DB và Broker ở từng ranh giới lỗi, không chỉ dựa trên log.
+4. Tái sử dụng test `RabbitMQ publish failure after cache commit is republished on redelivery without duplicate history` trong `gps.integration.ts`: DB/cache đã ghi nhưng tracking publish lỗi; retry cùng ID vẫn publish canonical location dù Lua không đổi cache, history chỉ có một dòng. Test gọi processor với fault injection, không được suy thành bằng chứng đã kiểm chứng mọi nhánh ACK của Worker hoặc broker failover.
+5. Xác nhận lỗi publish replacement không tạo ACK gốc; nếu kết nối đóng, Broker redeliver message unacked.
+6. Không cố thực hiện distributed transaction; test cần kiểm tra trạng thái DB, Redis và Broker ở từng ranh giới lỗi, không chỉ dựa trên log. Phân biệt confirm của tracking publish (`mandatory=false`) với confirm của retry/DLQ replacement (`mandatory=true`, không có `basic.return`).
 
 **Kiểm thử:** `TC-INT-05`, `TC-UC04-10`, `TC-UC04-12`; **bổ sung nếu thiếu:** `GP-TC-06` (replacement confirm fail).
 
@@ -218,9 +220,9 @@ npm run typecheck
 npm run test:integration:gps
 ```
 
-**Giới hạn thay đổi:** Không ACK ngay sau COMMIT trước khi Redis hoàn tất; không thêm rollback SQL cho lỗi Redis đã xảy ra sau COMMIT.
+**Giới hạn thay đổi:** Không ACK thành công ngay sau COMMIT trước khi Redis và tracking publish cần thiết hoàn tất; không rollback SQL đã COMMIT vì lỗi Redis/RabbitMQ xảy ra sau đó; không chờ browser nhận SSE để quyết định ACK.
 
-**Hoàn thành khi:** Không có message đã ACK mất khả năng phục hồi; retry sau Redis fault không nhân đôi ledger/history, phục hồi đúng cache.
+**Hoàn thành khi:** Có bằng chứng ACK sau xử lý thành công hoặc confirm replacement; lỗi chưa có confirm còn đường redelivery. Retry sau Redis/tracking publish fault không nhân đôi ledger/history, phục hồi cache và publish canonical location kể cả khi cache không đổi; không tuyên bố replay đủ từng tracking update realtime.
 
 ### GP-TASK-07 – Phân lập poison message, retry có độ trễ và DLQ
 
@@ -236,7 +238,7 @@ npm run test:integration:gps
 
 1. Kiểm tra `settle` khi lỗi SQLSTATE nhóm `22`/`23`: nếu batch >1 phải chia đôi để cô lập; khi một event lỗi và một event khỏe, event khỏe không bị giữ trong chuỗi retry của event lỗi.
 2. Kiểm tra dependency failure không bị chia nhỏ không cần thiết; toàn batch lỗi có thể được điều phối retry, không gây bão truy vấn DB.
-3. Đối chiếu queue retry.1/2/3 và TTL `[2000,4000,8000]`; các queue dead-letter trở lại routing key GPS sau thời gian chờ; hết retry chuyển DLQ.
+3. Đối chiếu queue retry.1/2/3 với message TTL cấp queue `x-message-ttl` lần lượt `[2000,4000,8000]` ms; message hết TTL được dead-letter trở lại routing key GPS; hết retry chuyển DLQ.
 4. Xác minh trước khi ACK original, `publishGpsConfirmed` phải nhận broker Confirm và không có `basic.return`; replacement giữ nguyên nội dung/messageId, có `x-gps-retry`, `x-gps-attempts`, `x-gps-error`.
 5. Kiểm thử message không parse được vào DLQ ngay; message đúng schema nhưng FK sai cô lập khỏi message hợp lệ; message lỗi liên tục đi qua 2s/4s/8s rồi tới DLQ, kể cả qua Worker restart.
 6. Nếu cần thêm test publish replacement failure, phải dùng queue/broker cô lập; không unbind/xóa queue trên môi trường dữ liệu thật.
@@ -301,8 +303,8 @@ npm run test:integration:gps
 **Thực hiện:**
 
 1. Chạy typecheck, build và unit tests; chạy GPS integration dùng stack riêng. Đọc kết quả hiện tại, chỉ bổ sung test cho AC hoặc nhánh lỗi thực sự chưa có coverage.
-2. Kiểm tra chuỗi Ingestion → RabbitMQ → Worker → PostgreSQL/PostGIS → Redis → snapshot/SSE bằng integration/browser tests, nhưng không tự sửa API/frontend ngoài phạm vi GPS Processing.
-3. Kiểm chứng chuỗi mất mạng/replay, Worker crash, Redis failure after DB commit, duplicate IDs, late/out-of-order GPS, poison + DLQ và recovery; đối chiếu `TC-UC04-*`, `TC-INT-05/06`, `TC-FT-02`.
+2. Kiểm tra chuỗi Ingestion → RabbitMQ GPS queue → Worker → PostgreSQL/PostGIS COMMIT → Redis projection → RabbitMQ tracking publish → API subscriber/SSE bằng integration/browser tests; snapshot đọc Redis/PostgreSQL để phục hồi cập nhật bỏ lỡ. Không tự sửa API/frontend ngoài phạm vi GPS Processing.
+3. Kiểm chứng chuỗi mất mạng/replay, Worker crash, Redis failure after DB commit, tracking publish failure after cache update, duplicate IDs, late/out-of-order GPS, poison + DLQ và recovery; đối chiếu `TC-UC04-*`, `TC-INT-05/06`, `TC-FT-02`. Hai subscriber độc lập trong test không phải hai API container sau load balancer.
 4. Tạo/áp dụng bài đo tải theo NFR với công cụ được nhóm thống nhất; ghi rõ thời lượng, batch size, kích thước payload, thông lượng **sự kiện/giây** (không nhầm request/giây), p95 end-to-end freshness, tỷ lệ lỗi, backlog, retry và số event ledger/history. Không đặt ngưỡng mới tùy tiện.
 5. Mô phỏng gián đoạn Consumer trong môi trường cô lập; xác minh GPS RPO ≤ 5 giây và RTO ≤ 5 phút trong kịch bản được Test Plan định nghĩa, đối chiếu số lượng `eventId` đã được Broker confirm với dữ liệu bền vững sau phục hồi.
 6. Báo cáo rõ test PASS/FAIL/CHƯA CHẠY, lệnh thực thi, kết quả đo, commit/branch đang test và các hạn chế môi trường. Không đánh dấu nghiệm thu hiệu năng khi chỉ có test chức năng.
