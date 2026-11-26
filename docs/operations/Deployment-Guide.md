@@ -216,19 +216,29 @@ npm run typecheck
 npm run build
 docker compose -f test/compose.yaml up -d --wait
 npm run test:integration:gps
-docker compose -f test/compose.yaml down
 Pop-Location
 ```
 
-Bộ kiểm thử trình duyệt dùng Playwright/Chromium. Trước khi chạy browser E2E, cài dependencies của Frontend và Chromium:
+Bộ kiểm thử trình duyệt dùng Playwright/Chromium. Giữ PostgreSQL/Redis/RabbitMQ của stack test hoạt động sau integration tests. Playwright tự khởi động Core API và Vite trong chế độ local, nhưng không tự khởi động các dịch vụ dữ liệu. Trước khi chạy browser E2E, cài dependencies của Frontend và Chromium; lệnh `up` dưới đây cũng cho phép chạy bước E2E riêng khi các bước typecheck/build ở trên đã hoàn tất:
 
 ```powershell
 Push-Location apps/core-api
 npm ci --prefix ../frontend
 npx playwright install chromium
+docker compose -f test/compose.yaml up -d --wait
 npm run test:e2e:gps
 Pop-Location
 ```
+
+Sau khi hoàn tất integration tests và browser E2E (hoặc sau khi thu thập log nếu kiểm thử lỗi), dừng stack test riêng:
+
+```powershell
+Push-Location apps/core-api
+docker compose -f test/compose.yaml down
+Pop-Location
+```
+
+Không thêm `-v` vào lệnh cleanup; không dùng cấu hình Compose nghiệp vụ cho bước này.
 
 Không sử dụng cơ sở dữ liệu nghiệp vụ hoặc môi trường Cloud cho những phép thử có thao tác khởi tạo, thay đổi hay xóa dữ liệu.
 

@@ -145,6 +145,6 @@ Table driver_latest_locations {
 }
 
 Ref: gps_processed_events.driver_id > drivers.id
-Ref: driver_latest_locations.driver_id - drivers.id
+Ref: drivers.id - driver_latest_locations.driver_id
 Ref: driver_latest_locations.event_id > gps_processed_events.event_id
 Ref: driver_latest_locations.shipment_id > shipments.id
