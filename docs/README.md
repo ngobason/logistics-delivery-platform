@@ -8,6 +8,11 @@ Tài liệu kỹ thuật phục vụ thiết kế, phát triển, tích hợp, k
 - [Functional Requirements](<requirements/Functional Requirements.md>)
 - [Workload & NFR](<requirements/Workload & NFR.md>)
 
+### GPS Tracking — Hoàng Linh
+
+- [Tài liệu yêu cầu người dùng (URD)](gps-tracking/URD_GPS_Tracking_Hoang_Linh.md)
+- [Đặc tả yêu cầu phần mềm (SRS)](gps-tracking/SRS_GPS_Tracking_Hoang_Linh.md)
+
 ## 2. Architecture
 
 - [System Context – C4 Level 1](<architecture/System Context.md>)

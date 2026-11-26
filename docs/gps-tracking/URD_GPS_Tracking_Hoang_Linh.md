@@ -308,5 +308,5 @@ Phân hệ được nghiệm thu về chức năng khi thỏa các điều kiệ
 
 - [Yêu cầu chức năng chung của dự án](../../docs/requirements/Functional%20Requirements.md), đặc biệt UC04 và UC05.
 - [Đặc tả phần mềm GPS Tracking](SRS_GPS_Tracking_Hoang_Linh.md).
-- [Kết quả luồng kiểm thử thực tế](../gps-flow-video/result.json).
-- [Video luồng GPS Tracking](../gps-flow-video/luong-gps-thuc-te.webm).
+- [Kết quả luồng kiểm thử thực tế](../../reports/gps-flow-video/result.json).
+- [Video luồng GPS Tracking](../../reports/gps-flow-video/luong-gps-thuc-te.webm).

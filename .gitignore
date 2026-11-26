@@ -35,13 +35,11 @@ Thumbs.db
 !/docs/database/erd.md
 !/docs/requirements/Functional Requirements.md
 !/docs/requirements/Workload & NFR.md
+!/docs/gps-tracking/URD_GPS_Tracking_Hoang_Linh.md
+!/docs/gps-tracking/SRS_GPS_Tracking_Hoang_Linh.md
 
-# Keep reports local; only these two explicitly approved requirements are shared.
-/reports/*
-!/reports/gps-tracking-hoang-linh/
-/reports/gps-tracking-hoang-linh/*
-!/reports/gps-tracking-hoang-linh/URD_GPS_Tracking_Hoang_Linh.md
-!/reports/gps-tracking-hoang-linh/SRS_GPS_Tracking_Hoang_Linh.md
+# Keep generated reports and evidence local.
+/reports/
 
 # GPS browser test artifacts
 /apps/core-api/test-results/

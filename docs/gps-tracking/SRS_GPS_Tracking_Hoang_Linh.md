@@ -499,7 +499,7 @@ GPS mới/cũ phải đổi màu và cảnh báo tương ứng; popup tài xế 
 - [Kiểm thử trình duyệt qua backend thật](../../apps/core-api/test/browser/gps.spec.ts).
 - [Kiểm thử dữ liệu tuyến đường](../../apps/core-api/test/delivery-route.test.ts).
 - [Kiểm thử giao diện tuyến và đồng bộ](../../apps/core-api/test/browser/delivery-route.spec.ts).
-- [Kết quả bản quay thực tế](../gps-flow-video/result.json), [Video](../gps-flow-video/luong-gps-thuc-te.webm).
+- [Kết quả bản quay thực tế](../../reports/gps-flow-video/result.json), [Video](../../reports/gps-flow-video/luong-gps-thuc-te.webm).
 
 Bản quay thực tế đã xác nhận 15 điểm GPS duy nhất, năm trạng thái CREATED → ASSIGNED → PICKED_UP → IN_TRANSIT → DELIVERED, xử lý gửi trùng, phục hồi kết nối và giữ vị trí vận đơn sau khi giao. API, database, RabbitMQ, Redis, SSE và web chạy thật; GPS được mô phỏng và hành trình được rút ngắn. OSRM và OpenStreetMap được truy cập trực tiếp trong bản quay; các bài kiểm thử giao diện độc lập có thể thay dịch vụ bên ngoài bằng dữ liệu fixture để tránh phụ thuộc mạng.
 

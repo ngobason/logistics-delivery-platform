@@ -8,8 +8,8 @@ alwaysApply: true
 - Ignore Markdown by default with `*.[mM][dD]` in the root `.gitignore`.
 - Add explicit exceptions only for exact Markdown paths present on main. Do not allow entire directories or all README files.
 - Preserve the user's explicit approval to track these two additional requirements documents:
-  - `reports/gps-tracking-hoang-linh/URD_GPS_Tracking_Hoang_Linh.md`
-  - `reports/gps-tracking-hoang-linh/SRS_GPS_Tracking_Hoang_Linh.md`
+  - `docs/gps-tracking/URD_GPS_Tracking_Hoang_Linh.md`
+  - `docs/gps-tracking/SRS_GPS_Tracking_Hoang_Linh.md`
 - When synchronizing documentation from main, update the exact path exceptions to match main.
 - Keep study notes, miscellaneous Markdown and the root AGENTS.md local and ignored.
 - If Markdown outside main's documentation and the two approved paths is already tracked, use `git rm --cached` to untrack it while preserving local files.
