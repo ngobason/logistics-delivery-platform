@@ -11,7 +11,9 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "outbox": "node dist/outbox-publisher.js",
-    "outbox:dev": "tsx src/outbox-publisher.ts"
+    "outbox:dev": "tsx src/outbox-publisher.ts",
+    "notification": "node dist/notification-runner.js",
+    "notification:dev": "tsx src/notification-runner.ts"
   },
   "keywords": [],
   "author": "",
