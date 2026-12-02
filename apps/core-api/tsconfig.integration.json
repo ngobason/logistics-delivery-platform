@@ -11,6 +11,6 @@
     "test/dispatch.integration.ts",
     "test/geocoding.integration.ts",
     "test/status.integration.ts",
-    "test/notification-http-e2e.integration.ts"
+    "test/notification*.integration.ts"
   ]
 }

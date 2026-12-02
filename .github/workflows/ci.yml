@@ -26,6 +26,92 @@ jobs:
       - name: Test
         run: npm test
 
+  notification-integration:
+    name: Notification integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/core-api
+    services:
+      postgres:
+        image: postgis/postgis:16-3.4
+        env:
+          POSTGRES_USER: gps_test
+          POSTGRES_PASSWORD: gps_test_local
+          POSTGRES_DB: logistics_gps_test
+        ports:
+          - '127.0.0.1:55433:5432'
+        options: >-
+          --health-cmd "pg_isready -U gps_test -d logistics_gps_test"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+      rabbitmq:
+        image: rabbitmq:4-management
+        env:
+          RABBITMQ_DEFAULT_USER: notification_test
+          RABBITMQ_DEFAULT_PASS: notification_test_local
+        ports:
+          - '127.0.0.1:55673:5672'
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/core-api/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Build
+        run: npm run build
+      - name: Typecheck integration tests
+        run: npm run typecheck:integration:core
+      - name: Check services and provision isolated RabbitMQ vhosts
+        shell: bash
+        env:
+          POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
+          RABBITMQ_CONTAINER_ID: ${{ job.services.rabbitmq.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER_ID" pg_isready -h 127.0.0.1 -U gps_test -d logistics_gps_test
+          docker exec "$RABBITMQ_CONTAINER_ID" rabbitmq-diagnostics -q check_running
+          docker exec "$RABBITMQ_CONTAINER_ID" rabbitmq-diagnostics -q check_protocol_listener amqp
+
+          flags=$(docker exec "$RABBITMQ_CONTAINER_ID" rabbitmqctl -q list_feature_flags name state)
+          for flag in quorum_queue stream_queue; do
+            if ! awk -v flag="$flag" '$1 == flag && $2 == "enabled" { found = 1 } END { exit !found }' <<< "$flags"; then
+              echo "::error::Required RabbitMQ feature flag is missing or disabled: $flag"
+              exit 1
+            fi
+          done
+
+          for vhost in notification_test notification_handoff_test notification_retry_fix_test notification_http_e2e_test; do
+            docker exec "$RABBITMQ_CONTAINER_ID" rabbitmqctl add_vhost "$vhost"
+            docker exec "$RABBITMQ_CONTAINER_ID" rabbitmqctl set_permissions -p "$vhost" notification_test '.*' '.*' '.*'
+          done
+      - name: Validate merged Notification Compose configuration
+        working-directory: .
+        shell: bash
+        env:
+          COMPOSE_DISABLE_ENV_FILE: '1'
+          POSTGRES_USER: gps_test
+          POSTGRES_PASSWORD: gps_test_local
+          POSTGRES_DB: logistics_gps_test
+          RABBITMQ_USER: notification_test
+          RABBITMQ_PASSWORD: notification_test_local
+          RABBITMQ_VHOST: '/'
+          JWT_SECRET: notification-ci-fixture-only
+        run: |
+          NOTIFICATION_STORE_HMAC_KEY_B64=$(node -p 'Buffer.alloc(32, 11).toString("base64")')
+          NOTIFICATION_HANDOFF_HMAC_KEY_B64=$(node -p 'Buffer.alloc(32, 12).toString("base64")')
+          export NOTIFICATION_STORE_HMAC_KEY_B64 NOTIFICATION_HANDOFF_HMAC_KEY_B64
+          docker compose -f compose.yaml -f compose.notification.yaml config --quiet
+      - name: Run Notification integration tests
+        run: npm run test:integration:notification
+
   frontend:
     name: Frontend build and lint
     runs-on: ubuntu-latest
