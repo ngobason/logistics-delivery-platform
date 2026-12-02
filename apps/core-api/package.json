@@ -6,6 +6,7 @@
   "scripts": {
     "test": "tsx --test test/*.test.ts",
     "test:integration:core": "tsx --test --test-concurrency=1 test/shipments.integration.ts test/dispatch.integration.ts test/status.integration.ts",
+    "test:integration:notification": "tsx --test --test-concurrency=1 test/notifications.integration.ts test/notification-store.integration.ts test/notification-handoff-schema.integration.ts test/notification-consumer.integration.ts test/notification-handoff.integration.ts test/notification-retry-recovery.integration.ts test/notification-http-e2e.integration.ts",
     "typecheck:integration:core": "tsc -p tsconfig.integration.json",
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
