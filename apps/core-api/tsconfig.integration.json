@@ -1,3 +1,4 @@
+
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
@@ -9,6 +10,7 @@
     "test/helpers/core-integration.ts",
     "test/shipments.integration.ts",
     "test/dispatch.integration.ts",
-    "test/status.integration.ts"
+    "test/status.integration.ts",
+    "test/notification-http-e2e.integration.ts"
   ]
 }
