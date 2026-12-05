@@ -1,3 +1,8 @@
+import DriverDashboard from "./DriverDashboard";
+import "./DriverDashboard.css";
+import DispatcherDashboard from "./DispatcherDashboard";
+import "./DispatcherDashboard.css";
+import { CreateShipmentForm } from "./CreateShipmentForm";
 import { useEffect, useState } from "react";
 import "./App.css";
 import { TrackingMap } from "./TrackingMap";
@@ -25,6 +30,7 @@ type ShipmentPage = {
   total: number;
   limit: number;
   offset: number;
+  role: string;
 };
 
 const PAGE_SIZE = 10;
@@ -43,8 +49,10 @@ function App() {
   const [backendStatus, setBackendStatus] = useState<
     "checking" | "online" | "offline"
   >("checking");
+const [dispatchRefreshKey, setDispatchRefreshKey] = useState(0);
   const [token, setToken] = useState("");
   const [shipments, setShipments] = useState<Shipment[]>([]);
+  const [userRole, setUserRole] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [statusFilter, setStatusFilter] = useState<"ALL" | ShipmentStatus>(
@@ -68,7 +76,16 @@ function App() {
       })
       .catch(() => setBackendStatus("offline"));
   }, []);
+useEffect(() => {
+  if (!token.trim()) {
+    setShipments([]);
+    setUserRole(null);
+    setTotal(0);
+    return;
+  }
 
+  void loadShipments(0);
+}, [token, statusFilter]);
   useEffect(() => {
     if (!detail || trackingVersion <= detail.version) return;
     const controller = new AbortController();
@@ -112,11 +129,13 @@ function App() {
       });
       if (!response.ok) throw new Error(await getApiError(response));
       const page = (await response.json()) as ShipmentPage;
-      setShipments(page.data);
-      setTotal(page.total);
+setUserRole(page.role);
+setShipments(page.data);
+setTotal(page.total);
       setOffset(page.offset);
       setHasLoaded(true);
     } catch (caught) {
+      setUserRole(null);
       setShipments([]);
       setTotal(0);
       setHasLoaded(false);
@@ -204,7 +223,10 @@ function App() {
           </div>
           <p>Chỉ dùng token thử nghiệm ở môi trường phát triển; không nhập JWT_SECRET.</p>
         </section>
-
+        {token.trim() && userRole === "CUSTOMER" && (
+  <CreateShipmentForm token={token} onCreated={() => void loadShipments(0)} />
+)}
+    
         <section className="summary-grid" aria-label="Thống kê vận đơn">
           <article className="summary-card">
             <p>Tổng vận đơn (theo bộ lọc)</p>
@@ -338,6 +360,16 @@ function App() {
             <TrackingMap key={`${detail.id}:${token}`} shipmentId={detail.id} token={token} destination={detail.dropoff} onVersionChange={setTrackingVersion} />
           </section>
         )}
+        <DriverDashboard token={token} />
+
+<DispatcherDashboard
+  token={token}
+  onRefresh={() => {
+    void loadShipments(0);
+    setDispatchRefreshKey((current) => current + 1);
+  }}
+  refreshKey={dispatchRefreshKey}
+/>
       </main>
     </div>
   );
