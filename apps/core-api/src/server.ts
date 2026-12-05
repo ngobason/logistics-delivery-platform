@@ -1,3 +1,4 @@
+import { geocodingRouter } from "./geocoding";
 import express from "express";
 import "dotenv/config";
 import { pool } from "./db";
@@ -26,6 +27,7 @@ app.use(shipmentsListRouter);
 app.use(shipmentsHistoryRouter);
 app.use(gpsRouter);
 app.use(trackingRouter);
+app.use(geocodingRouter);
 
 app.get(["/health", "/api/v1/health"], (_req, res) => {
   res.status(200).json({
