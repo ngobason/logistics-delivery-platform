@@ -130,9 +130,23 @@ setShipments(page.data);
     }
   }, [token]);
 
-  useEffect(() => {
-    void fetchShipments();
-  }, [fetchShipments]);
+ useEffect(() => {
+  let cancelled = false;
+
+  const run = async () => {
+    await Promise.resolve();
+
+    if (!cancelled) {
+      await fetchShipments();
+    }
+  };
+
+  void run();
+
+  return () => {
+    cancelled = true;
+  };
+}, [fetchShipments]);
 
   async function updateStatus(
     shipment: DriverShipment,

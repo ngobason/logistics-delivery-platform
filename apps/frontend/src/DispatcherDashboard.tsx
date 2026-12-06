@@ -118,8 +118,22 @@ export default function DispatcherDashboard({
     }
   }, [token]);
 
-  useEffect(() => {
-  void fetchData();
+ useEffect(() => {
+  let cancelled = false;
+
+  const run = async () => {
+    await Promise.resolve();
+
+    if (!cancelled) {
+      await fetchData();
+    }
+  };
+
+  void run();
+
+  return () => {
+    cancelled = true;
+  };
 }, [fetchData, refreshKey]);
 
   const handleDriverChange = (

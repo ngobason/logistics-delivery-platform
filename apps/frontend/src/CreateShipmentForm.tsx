@@ -1,5 +1,5 @@
 
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import LocationPicker from "./LocationPicker";
 
 type Props = { token: string; onCreated: () => void };
@@ -58,25 +58,34 @@ export function CreateShipmentForm({ token, onCreated }: Props) {
     }));
     setMessage(null);
   };
-    const updateAddress = (
-    point: "pickup" | "dropoff",
-    address: string,
-  ) => {
+const updateAddress = useCallback(
+  (point: "pickup" | "dropoff", address: string) => {
     const addressField =
       point === "pickup" ? "pickupAddress" : "dropoffAddress";
 
-    setForm(f => ({
+    setForm((f) => ({
       ...f,
       [addressField]: address,
     }));
 
     setKey(crypto.randomUUID());
-    setErrors(prev => ({
+
+    setErrors((prev) => ({
       ...prev,
       [addressField]: undefined,
     }));
-  };
+  },
+  [],
+);
+const updatePickupAddress = useCallback(
+  (address: string) => updateAddress("pickup", address),
+  [updateAddress],
+);
 
+const updateDropoffAddress = useCallback(
+  (address: string) => updateAddress("dropoff", address),
+  [updateAddress],
+);
   function validate(): Errors {
     const result: Errors = {};
     const name = form.recipientName.trim();
@@ -264,7 +273,7 @@ export function CreateShipmentForm({ token, onCreated }: Props) {
             onChange={(lat, lng) =>
               updateCoordinates("pickup", lat, lng)
             }
-             onAddressChange={address => updateAddress("pickup", address)}
+            onAddressChange={updatePickupAddress}
             disabled={submitting}
           />
         </div>
@@ -294,8 +303,7 @@ export function CreateShipmentForm({ token, onCreated }: Props) {
             onChange={(lat, lng) =>
               updateCoordinates("dropoff", lat, lng)
             }
-            onAddressChange={address =>updateAddress("dropoff", address)
-}
+           onAddressChange={updateDropoffAddress}
             disabled={submitting}
           />
         </div>

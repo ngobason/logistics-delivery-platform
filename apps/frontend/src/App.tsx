@@ -3,7 +3,7 @@ import "./DriverDashboard.css";
 import DispatcherDashboard from "./DispatcherDashboard";
 import "./DispatcherDashboard.css";
 import { CreateShipmentForm } from "./CreateShipmentForm";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import "./App.css";
 import { TrackingMap } from "./TrackingMap";
 import type { Coordinates } from "./delivery-route";
@@ -46,92 +46,75 @@ async function getApiError(response: Response): Promise<string> {
 }
 
 function App() {
-  const [backendStatus, setBackendStatus] = useState<
-    "checking" | "online" | "offline"
-  >("checking");
+
+const [backendStatus, setBackendStatus] = useState<
+  "checking" | "online" | "offline"
+>("checking");
 const [dispatchRefreshKey, setDispatchRefreshKey] = useState(0);
-  const [token, setToken] = useState("");
-  const [shipments, setShipments] = useState<Shipment[]>([]);
-  const [userRole, setUserRole] = useState<string | null>(null);
-  const [total, setTotal] = useState(0);
-  const [offset, setOffset] = useState(0);
-  const [statusFilter, setStatusFilter] = useState<"ALL" | ShipmentStatus>(
-    "ALL",
-  );
-  const [detail, setDetail] = useState<Shipment | null>(null);
-  const [trackingVersion, setTrackingVersion] = useState(0);
-  const [loading, setLoading] = useState(false);
-  const [detailLoading, setDetailLoading] = useState(false);
-  const [hasLoaded, setHasLoaded] = useState(false);
-  const [error, setError] = useState("");
+const [token, setToken] = useState("");
+const [shipments, setShipments] = useState<Shipment[]>([]);
+const [userRole, setUserRole] = useState<string | null>(null);
+const [total, setTotal] = useState(0);
+const [offset, setOffset] = useState(0);
+const [statusFilter, setStatusFilter] = useState<"ALL" | ShipmentStatus>(
+  "ALL",
+);
+const [detail, setDetail] = useState<Shipment | null>(null);
+const [trackingVersion, setTrackingVersion] = useState(0);
+const [loading, setLoading] = useState(false);
+const [detailLoading, setDetailLoading] = useState(false);
+const [hasLoaded, setHasLoaded] = useState(false);
+const [error, setError] = useState("");
 
-  useEffect(() => {
-    fetch("/api/v1/health")
-      .then((response) => {
-        if (!response.ok) throw new Error("Backend unavailable");
-        return response.json();
-      })
-      .then((data: { status?: string }) => {
-        setBackendStatus(data.status === "ok" ? "online" : "offline");
-      })
-      .catch(() => setBackendStatus("offline"));
-  }, []);
 useEffect(() => {
-  if (!token.trim()) {
-    setShipments([]);
-    setUserRole(null);
-    setTotal(0);
-    return;
-  }
+  fetch("/api/v1/health")
+    .then((response) => {
+      if (!response.ok) throw new Error("Backend unavailable");
+      return response.json();
+    })
+    .then((data: { status?: string }) => {
+      setBackendStatus(data.status === "ok" ? "online" : "offline");
+    })
+    .catch(() => setBackendStatus("offline"));
+}, []);
 
-  void loadShipments(0);
-}, [token, statusFilter]);
-  useEffect(() => {
-    if (!detail || trackingVersion <= detail.version) return;
-    const controller = new AbortController();
-    const id = detail.id;
-    async function refreshDetails() {
-      try {
-        const response = await fetch(`/api/v1/shipments/${id}`, {
-          headers: { Authorization: `Bearer ${token.trim()}` }, signal: controller.signal,
-        });
-        if (!response.ok) return;
-        const fresh = await response.json() as Shipment;
-        if (controller.signal.aborted) return;
-        setDetail(current => current?.id === id && fresh.version > current.version ? fresh : current);
-        setShipments(current => current.map(shipment => shipment.id === id && fresh.version > shipment.version ? fresh : shipment));
-      } catch { /* Live tracking remains available if refreshing shipment details fails. */ }
-    }
-    void refreshDetails();
-    return () => controller.abort();
-  }, [detail, token, trackingVersion]);
-
-  async function loadShipments(
+const loadShipments = useCallback(
+  async (
     nextOffset = 0,
     nextStatus: "ALL" | ShipmentStatus = statusFilter,
-  ) {
+  ) => {
     if (!token.trim()) {
       setError("Hãy nhập JWT thử nghiệm trước khi tải vận đơn.");
       return;
     }
+
     setLoading(true);
     setError("");
     setDetail(null);
+
     const params = new URLSearchParams({
       limit: String(PAGE_SIZE),
       offset: String(nextOffset),
     });
-    if (nextStatus !== "ALL") params.set("status", nextStatus);
+
+    if (nextStatus !== "ALL") {
+      params.set("status", nextStatus);
+    }
 
     try {
       const response = await fetch(`/api/v1/shipments?${params}`, {
         headers: { Authorization: `Bearer ${token.trim()}` },
       });
-      if (!response.ok) throw new Error(await getApiError(response));
+
+      if (!response.ok) {
+        throw new Error(await getApiError(response));
+      }
+
       const page = (await response.json()) as ShipmentPage;
-setUserRole(page.role);
-setShipments(page.data);
-setTotal(page.total);
+
+      setUserRole(page.role);
+      setShipments(page.data);
+      setTotal(page.total);
       setOffset(page.offset);
       setHasLoaded(true);
     } catch (caught) {
@@ -139,11 +122,79 @@ setTotal(page.total);
       setShipments([]);
       setTotal(0);
       setHasLoaded(false);
-      setError(caught instanceof Error ? caught.message : "Không thể tải dữ liệu.");
+      setError(
+        caught instanceof Error
+          ? caught.message
+          : "Không thể tải dữ liệu.",
+      );
     } finally {
       setLoading(false);
     }
+  },
+  [token, statusFilter],
+);
+
+useEffect(() => {
+  if (!token.trim()) return;
+
+  let cancelled = false;
+
+  const run = async () => {
+    await Promise.resolve();
+
+    if (!cancelled) {
+      await loadShipments(0);
+    }
+  };
+
+  void run();
+
+  return () => {
+    cancelled = true;
+  };
+}, [token, loadShipments]);
+
+useEffect(() => {
+  if (!detail || trackingVersion <= detail.version) return;
+
+  const controller = new AbortController();
+  const id = detail.id;
+
+  async function refreshDetails() {
+    try {
+      const response = await fetch(`/api/v1/shipments/${id}`, {
+        headers: { Authorization: `Bearer ${token.trim()}` },
+        signal: controller.signal,
+      });
+
+      if (!response.ok) return;
+
+      const fresh = (await response.json()) as Shipment;
+
+      if (controller.signal.aborted) return;
+
+      setDetail((current) =>
+        current?.id === id && fresh.version > current.version
+          ? fresh
+          : current,
+      );
+
+      setShipments((current) =>
+        current.map((shipment) =>
+          shipment.id === id && fresh.version > shipment.version
+            ? fresh
+            : shipment,
+        ),
+      );
+    } catch {
+      // Live tracking remains available if refreshing shipment details fails.
+    }
   }
+
+  void refreshDetails();
+
+  return () => controller.abort();
+}, [detail, token, trackingVersion]);
 
   async function openDetails(id: string) {
     setDetailLoading(true);
@@ -210,6 +261,7 @@ setTotal(page.total);
               onChange={(event) => {
                 setToken(event.target.value);
                 setShipments([]);
+                setUserRole(null);
                 setDetail(null);
                 setHasLoaded(false);
                 setTotal(0);
