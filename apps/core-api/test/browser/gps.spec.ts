@@ -66,11 +66,11 @@ test.beforeEach(async ({ page }) => {
     "INSERT INTO users(id,full_name,email,role) VALUES($1,'GPS Browser E2E',$2,$3)",
     [id, `${id}@gps-browser.test.invalid`, ["CUSTOMER", "DRIVER", "DISPATCHER", "CUSTOMER"][i]]);
   await pool.query("INSERT INTO drivers(id,user_id,availability_status) VALUES($1,$2,'AVAILABLE')", [driverId, users[1]]);
-  const shipment = await api("/api/v1/shipments", fixture.customerToken, "POST", {
-    recipientName: "GPS Browser Recipient", recipientPhone: "0900000000", weightKg: 1,
-    pickup: { address: "A", coordinates: { latitude: 21.0285, longitude: 105.8542 } },
-    dropoff: { address: "B", coordinates: { latitude: 21.0338, longitude: 105.8142 } },
-  });
+ const shipment = await api("/api/v1/shipments", fixture.customerToken, "POST", {
+  recipientName: "GPS Browser Recipient", recipientPhone: "0900000000", weightKg: 1,
+  pickup: { address: "Điểm lấy hàng E2E", coordinates: { latitude: 21.0285, longitude: 105.8542 } },
+  dropoff: { address: "Điểm giao hàng E2E", coordinates: { latitude: 21.0338, longitude: 105.8142 } },
+});
   fixture.shipmentId = shipment.id; fixture.trackingCode = shipment.trackingCode;
   const path = `/api/v1/shipments/${shipment.id}`;
   await api(path + "/assignment", fixture.dispatcherToken, "PATCH", { driverId, expectedVersion: 0 });
