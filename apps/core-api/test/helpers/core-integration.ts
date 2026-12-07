@@ -57,9 +57,15 @@ export function expectError(response: ApiResponse<unknown>, status: number, code
   assert.equal((response.body as { code: string }).code, code);
 }
 
-export async function createCoreHarness(t: TestContext) {
+export async function createCoreHarness(t: TestContext, { productionApp = false } = {}) {
   const closeHooks: (() => Promise<void>)[] = [];
-  Object.assign(process.env, { PGOPTIONS: "", PGSSLMODE: "disable" });
+  const previousEnv = new Map<string, string | undefined>();
+  function setEnv(values: Record<string, string>) {
+    for (const [key, value] of Object.entries(values)) {
+      if (!previousEnv.has(key)) previousEnv.set(key, process.env[key]);
+      process.env[key] = value;
+    }
+  }
   const database = `logistics_core_test_${randomUUID().replaceAll("-", "")}`;
   const admin = new Pool({ ...testServer, database: "postgres", max: 2 });
   let created = false;
@@ -68,14 +74,14 @@ export async function createCoreHarness(t: TestContext) {
   let server: ReturnType<ReturnType<typeof express>["listen"]> | undefined;
   t.after(async () => {
     try {
-      if (server) {
-        await new Promise<void>((done, reject) => {
-          server!.close(error => error ? reject(error) : done());
-          server!.closeAllConnections();
-        });
-      }
-    } finally {
-      const cleanup = await Promise.allSettled(closeHooks.map(close => Promise.resolve().then(close)));
+      const listener = server;
+      const cleanup = await Promise.allSettled([
+        listener?.listening ? new Promise<void>((done, reject) => {
+          listener.close(error => error ? reject(error) : done());
+          listener.closeAllConnections();
+        }) : undefined,
+      ]);
+      cleanup.push(...await Promise.allSettled(closeHooks.map(close => Promise.resolve().then(close))));
       cleanup.push(...await Promise.allSettled([applicationPool?.end(), db?.end()]));
       try {
         // Only a database created by this harness in this invocation is removed.
@@ -86,9 +92,15 @@ export async function createCoreHarness(t: TestContext) {
       } finally { await admin.end(); }
       const failures = cleanup.filter(result => result.status === "rejected");
       if (failures.length) throw new AggregateError(failures.map(result => result.reason), "Core test cleanup failed");
+    } finally {
+      for (const [key, value] of previousEnv) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
     }
   });
 
+  setEnv({ PGOPTIONS: "", PGSSLMODE: "disable" });
   try {
     const identity = await admin.query("SELECT current_user AS role, current_database() AS db");
     assert.equal(identity.rows[0].role, "gps_test");
@@ -109,27 +121,73 @@ export async function createCoreHarness(t: TestContext) {
   const gis = await databasePool.query("SELECT PostGIS_Version() AS version");
   assert.match(gis.rows[0].version, /^3\./);
 
-  Object.assign(process.env, {
+  setEnv({
     NODE_ENV: "test", DB_HOST: testServer.host, DB_PORT: String(testServer.port),
     POSTGRES_USER: testServer.user, POSTGRES_PASSWORD: testServer.password,
     POSTGRES_DB: database, JWT_SECRET: testSecret, PGAPPNAME: "core_http_integration_api",
   });
+  if (productionApp) {
+    setEnv({
+      GEOCODING_PROVIDER: "disabled",
+      REDIS_URL: "redis://127.0.0.1:1",
+      RABBITMQ_URL: "amqp://127.0.0.1:1",
+    });
+    for (const modulePath of [
+      "../../src/db", "../../src/server", "../../src/geocoding-runtime",
+      "../../src/gps-broker", "../../src/tracking-cache", "../../src/tracking-updates",
+    ]) {
+      assert.equal(require.cache[require.resolve(modulePath)], undefined,
+        `Production Core fixture must own the first import of ${modulePath}`);
+    }
+  }
   // The real pool captures the explicit fixture settings on import. Suppress its
-  // dotenv loader during that import so the test process never reads root .env.
+  // dotenv loader and the production app's dotenv/config side-effect import.
   const dotenv = require("dotenv") as typeof import("dotenv");
   const loadEnv = t.mock.method(dotenv, "config", () => ({ parsed: {} }));
+  let app: ReturnType<typeof express>;
   try {
     applicationPool = (require("../../src/db") as typeof import("../../src/db")).pool;
+    if (productionApp) {
+      const { host, port, user, database: poolDatabase } = applicationPool.options;
+      assert.deepEqual({ host, port, user, database: poolDatabase }, {
+        host: testServer.host, port: testServer.port, user: testServer.user, database,
+      });
+      closeHooks.push((require("../../src/gps-broker") as typeof import("../../src/gps-broker")).closeGpsPublisher);
+      closeHooks.push((require("../../src/tracking-cache") as typeof import("../../src/tracking-cache")).closeTrackingCache);
+      closeHooks.push((require("../../src/tracking-updates") as typeof import("../../src/tracking-updates")).closeTrackingUpdates);
+
+      // Even with the provider disabled, server.ts owns a private geocoding auth pool.
+      // Capture the real runtime's close function as soon as the app constructs it.
+      const runtimePath = require.resolve("../../src/geocoding-runtime");
+      const runtime = require(runtimePath) as typeof import("../../src/geocoding-runtime");
+      const runtimeModule = require.cache[runtimePath]!;
+      const previousHookCount = closeHooks.length;
+      runtimeModule.exports = {
+        ...runtime,
+        createGeocodingRuntime(...args: Parameters<typeof runtime.createGeocodingRuntime>) {
+          const resources = runtime.createGeocodingRuntime(...args);
+          closeHooks.push(resources.close);
+          return resources;
+        },
+      };
+      try {
+        app = (require("../../src/server") as typeof import("../../src/server")).app;
+        assert.equal(closeHooks.length, previousHookCount + 1, "Production geocoding runtime was not captured");
+      } finally {
+        runtimeModule.exports = runtime;
+      }
+    } else {
+      app = express();
+      app.use(express.json());
+      app.use((require("../../src/shipments") as typeof import("../../src/shipments")).shipmentsRouter);
+      app.use((require("../../src/dispatch") as typeof import("../../src/dispatch")).dispatchRouter);
+      app.use((require("../../src/status") as typeof import("../../src/status")).statusRouter);
+      app.use((require("../../src/shipments-read") as typeof import("../../src/shipments-read")).shipmentsReadRouter);
+      app.use((require("../../src/shipments-list") as typeof import("../../src/shipments-list")).shipmentsListRouter);
+    }
   } finally {
     loadEnv.mock.restore();
   }
-  const app = express();
-  app.use(express.json());
-  app.use((require("../../src/shipments") as typeof import("../../src/shipments")).shipmentsRouter);
-  app.use((require("../../src/dispatch") as typeof import("../../src/dispatch")).dispatchRouter);
-  app.use((require("../../src/status") as typeof import("../../src/status")).statusRouter);
-  app.use((require("../../src/shipments-read") as typeof import("../../src/shipments-read")).shipmentsReadRouter);
-  app.use((require("../../src/shipments-list") as typeof import("../../src/shipments-list")).shipmentsListRouter);
   server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -139,16 +197,15 @@ export async function createCoreHarness(t: TestContext) {
   function sign(sub: string, claims: Record<string, unknown> = {}, expiresIn = 600, secret = testSecret) {
     return jwt.sign(claims, secret, { subject: sub, expiresIn, algorithm: "HS256" });
   }
-  async function actor(role: Role, active = true): Promise<Actor> {
-    const id = randomUUID();
+  async function actor(role: Role, active = true, id: string = randomUUID()): Promise<Actor> {
     await databasePool.query(
       "INSERT INTO users(id,full_name,email,role,is_active) VALUES($1,'Core Test',$2,$3,$4)",
       [id, `${id}@core.test.invalid`, role, active]
     );
     return { id, role, token: sign(id) };
   }
-  async function driver(availability = "AVAILABLE"): Promise<Driver> {
-    const user = await actor("DRIVER");
+  async function driver(availability = "AVAILABLE", id?: string): Promise<Driver> {
+    const user = await actor("DRIVER", true, id);
     const result = await databasePool.query(
       "INSERT INTO drivers(user_id,availability_status) VALUES($1,$2) RETURNING id", [user.id, availability]
     );
@@ -261,7 +318,7 @@ export async function createCoreHarness(t: TestContext) {
       await Promise.allSettled(pending);
     }
   }
-  return { app, base, db: databasePool, sign, actor, driver, request, createShipment, assign, inTransit,
+  return { app, base, db: databasePool, applicationPool, sign, actor, driver, request, createShipment, assign, inTransit,
     readSecret: () => testSecret,
     onClose(hook: () => Promise<void>) { closeHooks.push(hook); },
     counts, state, assertEvent, failOutbox, concurrent };

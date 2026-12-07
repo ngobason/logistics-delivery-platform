@@ -1039,7 +1039,7 @@ components:
         required: [driverId, estimatedDeliveryAt, promisedDeliveryAt, deliveredAt]
     ShipmentHistoryEvent:
       type: object
-      required: [eventId, eventType, fromStatus, toStatus, occurredAt]
+      required: [eventId, eventType, fromStatus, toStatus, occurredAt, reason]
       additionalProperties: false
       properties:
         eventId: {type: string, format: uuid}

@@ -12,7 +12,16 @@ function parseInteger(value: unknown, defaultValue: number, min: number, max: nu
   return Number.isSafeInteger(number) && number >= min && number <= max ? number : null;
 }
 
-shipmentsHistoryRouter.get("/api/v1/shipments/:shipmentId/history", async (req, res) => {
+// A capture-free pattern lets History handle decoding errors from its shipment segment.
+shipmentsHistoryRouter.get(/^\/api\/v1\/shipments\/[^/]+\/history\/?$/i, async (req, res) => {
+  let shipmentId: string;
+  try {
+    shipmentId = decodeURIComponent(req.path.split("/")[4]);
+  } catch {
+    res.status(400).json({ code: "INVALID_REQUEST", message: "Invalid shipmentId" });
+    return;
+  }
+
   const secret = process.env.JWT_SECRET;
   if (!secret) {
     res.status(500).json({ code: "SERVER_CONFIG_ERROR", message: "JWT_SECRET missing" });
@@ -31,14 +40,13 @@ shipmentsHistoryRouter.get("/api/v1/shipments/:shipmentId/history", async (req, 
     if (typeof claims === "string" || !claims.sub || !z.uuid().safeParse(claims.sub).success) {
       throw new Error("Invalid token subject");
     }
-    userId = claims.sub;
+    userId = claims.sub.toLowerCase();
   } catch {
     res.status(401).json({ code: "UNAUTHORIZED", message: "Invalid or expired token" });
     return;
   }
 
-  const shipmentId = req.params.shipmentId;
-  if (typeof shipmentId !== "string" || !z.uuid().safeParse(shipmentId).success) {
+  if (!z.uuid().safeParse(shipmentId).success) {
     res.status(400).json({ code: "INVALID_REQUEST", message: "Invalid shipmentId" });
     return;
   }
@@ -124,8 +132,8 @@ shipmentsHistoryRouter.get("/api/v1/shipments/:shipmentId/history", async (req, 
       limit,
       offset,
     });
-  } catch (error) {
-    console.error("Read shipment history failed:", error);
+  } catch {
+    console.error("Read shipment history failed");
     res.status(500).json({ code: "INTERNAL_ERROR", message: "Could not get shipment history" });
   } finally {
     client.release();

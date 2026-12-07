@@ -12,7 +12,7 @@
     "worker:gps:prod": "node dist/gps-worker.js",
     "simulate:gps": "tsx scripts/gps-simulator.ts",
     "demo:seed": "tsx scripts/seed-tracking-demo.ts",
-    "test:integration:core": "tsx --test --test-concurrency=1 test/shipments.integration.ts test/dispatch.integration.ts test/status.integration.ts test/geocoding.integration.ts",
+    "test:integration:core": "tsx --test --test-concurrency=1 test/shipments.integration.ts test/dispatch.integration.ts test/status.integration.ts test/geocoding.integration.ts test/delivery-history.integration.ts",
     "typecheck:integration:core": "tsc -p tsconfig.integration.json",
     "dev": "tsx watch src/server.ts",
     "build": "tsc",

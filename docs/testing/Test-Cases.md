@@ -431,7 +431,23 @@ Theo dõi gồm snapshot REST, SSE và truy vấn tài xế gần vị trí; d�
 
 ### 2.6. Lịch sử giao hàng – UC06
 
-Endpoint `/history` trả lịch sử trạng thái; dữ liệu lộ trình GPS được đối chiếu trực tiếp với bảng lịch sử GPS.
+Endpoint `/history` trả lịch sử nghiệp vụ. Suite HTTP/PostgreSQL gọi ứng dụng Express thực tế và dùng database PostGIS dùng một lần. Các liên kết dưới đây trỏ đến những assertion thực thi trong [delivery-history.integration.ts](../../apps/core-api/test/delivery-history.integration.ts). Kết quả RED/GREEN đã được ghi trong [Test Plan](Test-Plan.md#kết-quả-kiểm-thử-business-history-uc06).
+
+| Acceptance Criterion | Test Case hiện có | Assertion thực thi | Phát hiện |
+|---|---|---|---|
+| `DH-AC-01` | `TC-UC06-01` | [Bốn vai trò, phạm vi vận đơn và JWT không có exp](../../apps/core-api/test/delivery-history.integration.ts#L110), [UUID viết hoa và trộn hoa/thường](../../apps/core-api/test/delivery-history.integration.ts#L131) | `DH-F02` |
+| `DH-AC-02` | `DH-TC-AUTH-01` | [Bearer, chữ ký, thuật toán, thời hạn, subject và trạng thái tài khoản](../../apps/core-api/test/delivery-history.integration.ts#L140) | |
+| `DH-AC-03` | `TC-UC06-04` | [Phạm vi sở hữu và phân công, vai trò trong DB có hiệu lực](../../apps/core-api/test/delivery-history.integration.ts#L159) | |
+| `DH-AC-04` | `DH-TC-ID-01` | [UUID hợp lệ và không hợp lệ, thứ tự xác thực, các route lân cận](../../apps/core-api/test/delivery-history.integration.ts#L173), [JSON 400 khi mã hóa percent sai](../../apps/core-api/test/delivery-history.integration.ts#L196) | `DH-F03` |
+| `DH-AC-05` | `TC-UC06-02` | [Ba trang 2/2/1, thứ tự và tổng số cố định](../../apps/core-api/test/delivery-history.integration.ts#L205) | |
+| `DH-AC-06` | `DH-TC-PAGE-01` | [Mặc định, giới hạn, truy vấn lặp và cú pháp số nguyên](../../apps/core-api/test/delivery-history.integration.ts#L216) | |
+| `DH-AC-07` | `TC-UC06-01`, `DH-TC-ORDER-01` | [Sự kiện từ luồng nghiệp vụ đã commit và phạm vi S1/S2](../../apps/core-api/test/delivery-history.integration.ts#L245), [hai khóa sắp xếp khi trùng thời điểm](../../apps/core-api/test/delivery-history.integration.ts#L268) | |
+| `DH-AC-08` | `DH-TC-EMPTY-01` | [Lịch sử rỗng, offset bằng hoặc vượt total, không phát sinh bản ghi](../../apps/core-api/test/delivery-history.integration.ts#L290) | |
+| `DH-AC-09` | `TC-UC06-03` | [Đủ trường công khai](../../apps/core-api/test/delivery-history.integration.ts#L245), [reason chuỗi hoặc null theo loại sự kiện và dữ liệu nguồn](../../apps/core-api/test/delivery-history.integration.ts#L268), [reason đã trim và lưu](../../apps/core-api/test/delivery-history.integration.ts#L304) | `DH-F05` đối chiếu riêng bằng OpenAPI |
+| `DH-AC-10` | `DH-TC-READONLY-01` | [Đối chiếu toàn bộ shipment, driver, lịch sử và Outbox trước/sau GET](../../apps/core-api/test/delivery-history.integration.ts#L314) | |
+| `DH-AC-13` | `DH-TC-DB-01` | [JSON 503 khi lỗi checkout](../../apps/core-api/test/delivery-history.integration.ts#L325), [JSON 500, giải phóng client và log an toàn khi lỗi query](../../apps/core-api/test/delivery-history.integration.ts#L338) | `DH-F04` |
+
+`DH-F01` được xử lý bằng suite trực tiếp bao phủ toàn bộ ma trận trên. Với `DH-F05`, assertion HTTP xác nhận sự hiện diện của `reason`. Phép kiểm tra tĩnh [ShipmentHistoryEvent](../api/openapi.yaml#L1040) xác nhận sự kiện có `reason` kiểu chuỗi hoặc `null` hợp lệ, còn thiếu thuộc tính này thì không hợp lệ. `DH-F05` nằm ngoài các kết quả RED/GREEN của suite HTTP.
 
 #### TC-UC06-01 — Đọc lịch sử trạng thái
 
@@ -472,6 +488,8 @@ Endpoint `/history` trả lịch sử trạng thái; dữ liệu lộ trình GPS
 - **Dữ liệu và bước thực hiện:** Đối chiếu các bản ghi driver_location_history theo shipmentId/driverId, sắp theo recordedAt; so sánh sau khi tải snapshot.
 - **Kết quả mong đợi:** Lịch sử giữ đúng tọa độ và thời điểm gốc, không bị thao tác xem snapshot thay đổi; điểm đến muộn hợp lệ vẫn tồn tại.
 - **Bằng chứng:** Truy vấn SQL và kết quả snapshot.
+
+`TC-UC06-05` liên quan đến GPS Journey theo `DH-AC-11` và `DH-AC-12`. Bằng chứng lịch sử từ [GPS integration](../../apps/core-api/test/gps.integration.ts#L153) và [GPS browser E2E](../../apps/core-api/test/browser/gps.spec.ts#L153) bao phủ một phần việc lưu điểm gửi bù, xử lý sai thứ tự và chống trùng. Suite Business History không thực thi hai tiêu chí GPS này. Giao diện truy xuất toàn bộ hành trình và kiểm chứng phân quyền còn chờ quyết định với SV02. Frontend History Timeline còn chờ SV04.
 
 ### 2.7. Ngoại lệ giao hàng – UC07
 
