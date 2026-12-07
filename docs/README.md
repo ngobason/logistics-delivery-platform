@@ -39,6 +39,7 @@ Bộ tài liệu đặc tả, thiết kế, giao tiếp, dữ liệu, kiểm th�
 ## 6. Triển khai và vận hành
 
 - [Deployment Guide](operations/Deployment-Guide.md)
+- [Bàn giao GPS/Tracking và tương thích Notification — 07/12/2026](handoffs/GPS-Tracking-Handoff.md)
 
 ## 7. Đặc tả theo feature (SDD)
 
