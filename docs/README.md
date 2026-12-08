@@ -39,7 +39,6 @@ Bộ tài liệu đặc tả, thiết kế, giao tiếp, dữ liệu, kiểm th�
 ## 6. Triển khai và vận hành
 
 - [Deployment Guide](operations/Deployment-Guide.md)
-- [Review GPS/Tracking và PR #15 — 07/12/2026](reviews/GPS-Review.md)
 
 ## 7. Đặc tả theo feature (SDD)
 

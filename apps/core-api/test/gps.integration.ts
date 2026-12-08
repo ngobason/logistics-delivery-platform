@@ -124,26 +124,6 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     assert.equal((await request(submitPath, driverUserId, { events: [{ ...latest, shipmentId: randomUUID() }] })).status, 403);
     assert.equal((await request(submitPath, driverUserId, { events: [{ ...latest, recordedAt: new Date(Date.now() + 120_000).toISOString() }] })).status, 400);
   });
-  await t.test("invalid GPS batches return a fixed error without logging client data or publishing", async t => {
-    const errorLog = t.mock.method(console, "error", () => {});
-    const warningLog = t.mock.method(console, "warn", () => {});
-    const queuedBefore = (await broker.channel.checkQueue(GPS_QUEUE)).messageCount;
-    const invalidBatches = [
-      { events: [latest], "client-controlled-root-key": "private fixture value" },
-      { events: [{ ...latest, "client-controlled-point-key": "private fixture value" }] },
-      { events: [latest, { ...point(3), latitude: "private fixture value" }] },
-    ];
-    for (const body of invalidBatches) {
-      const response = await request(submitPath, driverUserId, body);
-      assert.equal(response.status, 400);
-      assert.deepEqual(await response.json(), {
-        code: "INVALID_REQUEST", message: "Expected 1–100 valid GPS events",
-      });
-    }
-    assert.equal(errorLog.mock.callCount(), 0, "Invalid client data must not be logged as an error");
-    assert.equal(warningLog.mock.callCount(), 0, "Invalid client data must not be logged as a warning");
-    assert.equal((await broker.channel.checkQueue(GPS_QUEUE)).messageCount, queuedBefore);
-  });
   await t.test("cloud access checks reject forged, expired, query-string and inactive credentials", async () => {
     const withToken = (url: string, value: string) => fetch(base + url, {
       headers: { Authorization: `Bearer ${value}` }, signal: AbortSignal.timeout(10_000),

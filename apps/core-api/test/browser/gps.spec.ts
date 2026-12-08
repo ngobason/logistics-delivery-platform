@@ -68,8 +68,8 @@ test.beforeEach(async ({ page }) => {
   await pool.query("INSERT INTO drivers(id,user_id,availability_status) VALUES($1,$2,'AVAILABLE')", [driverId, users[1]]);
   const shipment = await api("/api/v1/shipments", fixture.customerToken, "POST", {
     recipientName: "GPS Browser Recipient", recipientPhone: "0900000000", weightKg: 1,
-    pickup: { address: "Điểm lấy hàng E2E", coordinates: { latitude: 21.0285, longitude: 105.8542 } },
-    dropoff: { address: "Điểm giao hàng E2E", coordinates: { latitude: 21.0338, longitude: 105.8142 } },
+    pickup: { address: "A", coordinates: { latitude: 21.0285, longitude: 105.8542 } },
+    dropoff: { address: "B", coordinates: { latitude: 21.0338, longitude: 105.8142 } },
   });
   fixture.shipmentId = shipment.id; fixture.trackingCode = shipment.trackingCode;
   const path = `/api/v1/shipments/${shipment.id}`;
