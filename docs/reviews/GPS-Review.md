@@ -38,7 +38,7 @@ Kết luận áp dụng cho các test đã thực thi; chưa thay thế phép đ
 - Commit code GPS và hiệu chỉnh mô tả transport trên nền main: **`21457b5a2e419fc66b20a4adbd38d086d7e7f69c`**.
 - Commit sửa log trước đó, trên nhánh dựa vào PR #15: **`dfae37321f86c303672d1f0e38829d918b3e9ae3`**.
 - Commit cập nhật báo cáo hiện tại xem bằng `git log -1 --oneline`.
-- Chưa push hoặc merge main.
+- Cập nhật trạng thái Git ngày **08/12/2026**: nhánh `feature/gps-update` được push riêng; main đã hoàn tác ba commit bằng `3001c6e`. Các sửa đổi GPS nằm trên nhánh riêng, chưa merge lại vào main.
 
 Kết quả mới nhất trên code GPS của nhánh hiện tại, ngày 07/12/2026:
 
