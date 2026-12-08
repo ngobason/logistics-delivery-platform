@@ -8,7 +8,7 @@ import { pool } from "./db";
 export const shipmentsRouter = Router();
 
 const location = z.strictObject({
-  address: z.string().trim().min(5, "Địa chỉ phải có ít nhất 5 ký tự").max(255),
+ address: z.string().trim().min(1),
   coordinates: z.strictObject({
     latitude: z.number().min(-90).max(90),
     longitude: z.number().min(-180).max(180),
@@ -17,14 +17,11 @@ const location = z.strictObject({
 
 const createShipmentSchema = z.strictObject({
   customerId: z.uuid().optional(),
-  recipientName: z.string().trim().min(2).max(150),
-  recipientPhone: z.string().trim().regex(
-    /^(?:0|\+84)(?:3|5|7|8|9)\d{8}$/,
-    "Số điện thoại không hợp lệ"
-  ),
+ recipientName: z.string().trim().min(1).max(150),
+  recipientPhone: z.string().trim().min(1).max(20),
   pickup: location,
   dropoff: location,
-  weightKg: z.number().min(0.01).max(100).multipleOf(0.001),
+  weightKg: z.number().positive(),
   promisedDeliveryAt: z.iso.datetime({ offset: true }).nullable().optional(),
 });
 

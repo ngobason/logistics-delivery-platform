@@ -272,3 +272,43 @@
     width: 100%;
   }
 }
+.dispatcher-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  margin-top: 20px;
+  padding: 12px 0;
+  color: #64748b;
+  font-size: 14px;
+}
+
+.dispatcher-pagination button {
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  background: #fff;
+  padding: 8px 14px;
+  color: #334155;
+  cursor: pointer;
+  transition: background 0.2s ease;
+}
+
+.dispatcher-pagination button:hover:not(:disabled) {
+  background: #f1f5f9;
+}
+
+.dispatcher-pagination button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+@media (max-width: 480px) {
+  .dispatcher-pagination {
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .dispatcher-pagination button {
+    padding: 7px 10px;
+  }
+}

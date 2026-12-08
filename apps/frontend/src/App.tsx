@@ -3,7 +3,7 @@ import "./DriverDashboard.css";
 import DispatcherDashboard from "./DispatcherDashboard";
 import "./DispatcherDashboard.css";
 import { CreateShipmentForm } from "./CreateShipmentForm";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
 import { TrackingMap } from "./TrackingMap";
 import type { Coordinates } from "./delivery-route";
@@ -52,6 +52,7 @@ const [backendStatus, setBackendStatus] = useState<
 >("checking");
 const [dispatchRefreshKey, setDispatchRefreshKey] = useState(0);
 const [token, setToken] = useState("");
+const sessionRef = useRef(0);
 const [shipments, setShipments] = useState<Shipment[]>([]);
 const [userRole, setUserRole] = useState<string | null>(null);
 const [total, setTotal] = useState(0);
@@ -78,15 +79,20 @@ useEffect(() => {
     .catch(() => setBackendStatus("offline"));
 }, []);
 
+
 const loadShipments = useCallback(
   async (
     nextOffset = 0,
     nextStatus: "ALL" | ShipmentStatus = statusFilter,
   ) => {
-    if (!token.trim()) {
+    const requestToken = token.trim();
+
+    if (!requestToken) {
       setError("Hãy nhập JWT thử nghiệm trước khi tải vận đơn.");
       return;
     }
+
+    const requestSession = sessionRef.current;
 
     setLoading(true);
     setError("");
@@ -103,8 +109,10 @@ const loadShipments = useCallback(
 
     try {
       const response = await fetch(`/api/v1/shipments?${params}`, {
-        headers: { Authorization: `Bearer ${token.trim()}` },
+        headers: { Authorization: `Bearer ${requestToken}` },
       });
+
+      if (requestSession !== sessionRef.current) return;
 
       if (!response.ok) {
         throw new Error(await getApiError(response));
@@ -112,12 +120,16 @@ const loadShipments = useCallback(
 
       const page = (await response.json()) as ShipmentPage;
 
+      if (requestSession !== sessionRef.current) return;
+
       setUserRole(page.role);
       setShipments(page.data);
       setTotal(page.total);
       setOffset(page.offset);
       setHasLoaded(true);
     } catch (caught) {
+      if (requestSession !== sessionRef.current) return;
+
       setUserRole(null);
       setShipments([]);
       setTotal(0);
@@ -128,11 +140,16 @@ const loadShipments = useCallback(
           : "Không thể tải dữ liệu.",
       );
     } finally {
-      setLoading(false);
+      if (requestSession === sessionRef.current) {
+        setLoading(false);
+      }
     }
   },
   [token, statusFilter],
 );
+
+
+
 
 useEffect(() => {
   if (!token.trim()) return;
@@ -154,24 +171,41 @@ useEffect(() => {
   };
 }, [token, loadShipments]);
 
+
+
+
 useEffect(() => {
   if (!detail || trackingVersion <= detail.version) return;
 
   const controller = new AbortController();
   const id = detail.id;
+  const requestToken = token.trim();
+  const requestSession = sessionRef.current;
 
   async function refreshDetails() {
     try {
       const response = await fetch(`/api/v1/shipments/${id}`, {
-        headers: { Authorization: `Bearer ${token.trim()}` },
+        headers: { Authorization: `Bearer ${requestToken}` },
         signal: controller.signal,
       });
+
+      if (
+        controller.signal.aborted ||
+        requestSession !== sessionRef.current
+      ) {
+        return;
+      }
 
       if (!response.ok) return;
 
       const fresh = (await response.json()) as Shipment;
 
-      if (controller.signal.aborted) return;
+      if (
+        controller.signal.aborted ||
+        requestSession !== sessionRef.current
+      ) {
+        return;
+      }
 
       setDetail((current) =>
         current?.id === id && fresh.version > current.version
@@ -196,23 +230,50 @@ useEffect(() => {
   return () => controller.abort();
 }, [detail, token, trackingVersion]);
 
-  async function openDetails(id: string) {
-    setDetailLoading(true);
-    setDetail(null);
-    setTrackingVersion(0);
-    setError("");
-    try {
-      const response = await fetch(`/api/v1/shipments/${id}`, {
-        headers: { Authorization: `Bearer ${token.trim()}` },
-      });
-      if (!response.ok) throw new Error(await getApiError(response));
-      setDetail((await response.json()) as Shipment);
-    } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "Không thể xem chi tiết.");
-    } finally {
+
+
+async function openDetails(id: string) {
+  const requestToken = token.trim();
+  const requestSession = sessionRef.current;
+
+  if (!requestToken) return;
+
+  setDetailLoading(true);
+  setDetail(null);
+  setTrackingVersion(0);
+  setError("");
+
+  try {
+    const response = await fetch(`/api/v1/shipments/${id}`, {
+      headers: { Authorization: `Bearer ${requestToken}` },
+    });
+
+    if (requestSession !== sessionRef.current) return;
+
+    if (!response.ok) {
+      throw new Error(await getApiError(response));
+    }
+
+    const shipment = (await response.json()) as Shipment;
+
+    if (requestSession !== sessionRef.current) return;
+
+    setDetail(shipment);
+  } catch (caught) {
+    if (requestSession !== sessionRef.current) return;
+
+    setError(
+      caught instanceof Error
+        ? caught.message
+        : "Không thể xem chi tiết.",
+    );
+  } finally {
+    if (requestSession === sessionRef.current) {
       setDetailLoading(false);
     }
   }
+}
+
 
   const delivered = shipments.filter((s) => s.currentStatus === "DELIVERED").length;
   const inTransit = shipments.filter((s) =>
@@ -258,16 +319,23 @@ useEffect(() => {
               autoComplete="off"
               placeholder="Dán JWT của Customer hoặc Dispatcher"
               value={token}
-              onChange={(event) => {
-                setToken(event.target.value);
-                setShipments([]);
-                setUserRole(null);
-                setDetail(null);
-                setHasLoaded(false);
-                setTotal(0);
-                setOffset(0);
-                setError("");
-              }}
+             
+onChange={(event) => {
+  sessionRef.current += 1;
+
+  setToken(event.target.value);
+  setShipments([]);
+  setUserRole(null);
+  setDetail(null);
+  setTrackingVersion(0);
+  setHasLoaded(false);
+  setTotal(0);
+  setOffset(0);
+  setLoading(false);
+  setDetailLoading(false);
+  setError("");
+}}
+
             />
             <button type="button" onClick={() => void loadShipments(0)} disabled={loading}>
               {loading ? "Đang tải..." : "Tải vận đơn"}
@@ -275,9 +343,21 @@ useEffect(() => {
           </div>
           <p>Chỉ dùng token thử nghiệm ở môi trường phát triển; không nhập JWT_SECRET.</p>
         </section>
-        {token.trim() && userRole === "CUSTOMER" && (
-  <CreateShipmentForm token={token} onCreated={() => void loadShipments(0)} />
-)}
+       {token.trim() &&
+  (userRole === "CUSTOMER" || userRole === "DISPATCHER") && (
+<CreateShipmentForm
+  token={token}
+  role={userRole}
+
+  onCreated={() => {
+    void loadShipments(0);
+
+    if (userRole === "DISPATCHER") {
+      setDispatchRefreshKey((current) => current + 1);
+    }
+  }}
+/>
+  )}
     
         <section className="summary-grid" aria-label="Thống kê vận đơn">
           <article className="summary-card">
@@ -416,6 +496,7 @@ useEffect(() => {
 
 <DispatcherDashboard
   token={token}
+  role={userRole}
   onRefresh={() => {
     void loadShipments(0);
     setDispatchRefreshKey((current) => current + 1);

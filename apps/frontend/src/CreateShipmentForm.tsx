@@ -1,8 +1,10 @@
-
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import LocationPicker from "./LocationPicker";
-
-type Props = { token: string; onCreated: () => void };
+type Props = {
+  token: string;
+  role: "CUSTOMER" | "DISPATCHER";
+  onCreated: () => void;
+};
 
 const initial = {
   recipientName: "",
@@ -19,45 +21,76 @@ const initial = {
 type FieldName = keyof typeof initial;
 type Errors = Partial<Record<FieldName, string>>;
 
-export function CreateShipmentForm({ token, onCreated }: Props) {
+export function CreateShipmentForm({ token, role, onCreated }: Props) {
   const [form, setForm] = useState(initial);
+  const [customerId, setCustomerId] = useState("");
   const [key, setKey] = useState(() => crypto.randomUUID());
+  const pendingRequestRef = useRef<{
+  key: string;
+  body: string;
+} | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [retryPending, setRetryPending] = useState(false);
+  const [manualAddress, setManualAddress] = useState({
+  pickup: false,
+  dropoff: false,
+});
   const [errors, setErrors] = useState<Errors>({});
   const [message, setMessage] = useState<{
     ok: boolean;
     text: string;
   } | null>(null);
 
-  const set = (name: FieldName) =>
-    (e: React.ChangeEvent<HTMLInputElement>) => {
-      setForm(f => ({ ...f, [name]: e.target.value }));
-      setKey(crypto.randomUUID());
-      setErrors(prev => ({ ...prev, [name]: undefined }));
-      setMessage(null);
-    };
-        const updateCoordinates = (
-    point: "pickup" | "dropoff",
-    latitude: number,
-    longitude: number,
-  ) => {
-    const latField = point === "pickup" ? "pickupLat" : "dropoffLat";
-    const lngField = point === "pickup" ? "pickupLng" : "dropoffLng";
+const set = (name: FieldName) =>
+  (e: React.ChangeEvent<HTMLInputElement>) => {
+    setForm((f) => ({ ...f, [name]: e.target.value }));
 
-    setForm(f => ({
-      ...f,
-      [latField]: latitude.toFixed(6),
-      [lngField]: longitude.toFixed(6),
-    }));
+    if (name === "pickupAddress" || name === "dropoffAddress") {
+      const point = name === "pickupAddress" ? "pickup" : "dropoff";
+
+      setManualAddress((prev) => ({
+        ...prev,
+        [point]: true,
+      }));
+    }
 
     setKey(crypto.randomUUID());
-    setErrors(prev => ({
-      ...prev,
-      [latField]: undefined,
-      [lngField]: undefined,
-    }));
+    setErrors((prev) => ({ ...prev, [name]: undefined }));
     setMessage(null);
   };
+const updateCoordinates = (
+  point: "pickup" | "dropoff",
+  latitude: number,
+  longitude: number,
+) => {
+  const latField = point === "pickup" ? "pickupLat" : "dropoffLat";
+  const lngField = point === "pickup" ? "pickupLng" : "dropoffLng";
+  const addressField =
+    point === "pickup" ? "pickupAddress" : "dropoffAddress";
+
+  setForm((f) => ({
+    ...f,
+    [latField]: latitude.toFixed(6),
+    [lngField]: longitude.toFixed(6),
+    [addressField]: "",
+  }));
+
+  setKey(crypto.randomUUID());
+
+  setManualAddress((prev) => ({
+    ...prev,
+    [point]: false,
+  }));
+
+  setErrors((prev) => ({
+    ...prev,
+    [latField]: undefined,
+    [lngField]: undefined,
+    [addressField]: undefined,
+  }));
+
+  setMessage(null);
+};
 const updateAddress = useCallback(
   (point: "pickup" | "dropoff", address: string) => {
     const addressField =
@@ -95,25 +128,22 @@ const updateDropoffAddress = useCallback(
       "dropoffAddress",
     ];
 
-    if (name.length < 2)
-      result.recipientName = "Tên người nhận phải có ít nhất 2 ký tự.";
-    else if (name.length > 150)
-      result.recipientName = "Tên người nhận không được quá 150 ký tự.";
+    if (name.length < 1)
+  result.recipientName = "Tên người nhận không được để trống.";
+else if (name.length > 150)
+  result.recipientName = "Tên người nhận không được quá 150 ký tự.";
 
-    if (!/^(?:0|\+84)(?:3|5|7|8|9)\d{8}$/.test(phone))
-      result.recipientPhone =
-        "Nhập số điện thoại di động Việt Nam hợp lệ (VD: 0912345678).";
+if (phone.length < 1 || phone.length > 20)
+  result.recipientPhone = "Số điện thoại phải có từ 1 đến 20 ký tự.";
 
-    const weight = Number(form.weightKg);
-    if (!Number.isFinite(weight) || weight < 0.01 || weight > 100)
-      result.weightKg = "Khối lượng phải từ 0,01 đến 100 kg.";
-    else if (Math.abs(weight * 1000 - Math.round(weight * 1000)) > 1e-8)
-      result.weightKg = "Khối lượng chỉ được tối đa 3 chữ số thập phân.";
+const weight = Number(form.weightKg);
+if (!Number.isFinite(weight) || weight <= 0)
+  result.weightKg = "Khối lượng phải là số lớn hơn 0.";
 
     for (const name of addressFields) {
       const value = form[name].trim();
-      if (value.length < 5)
-        result[name] = "Địa chỉ phải có ít nhất 5 ký tự.";
+      if (value.length < 1)
+  result[name] = "Địa chỉ không được để trống.";
       else if (value.length > 255)
         result[name] = "Địa chỉ không được quá 255 ký tự.";
     }
@@ -135,22 +165,60 @@ const updateDropoffAddress = useCallback(
     return result;
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+async function submit(e: React.FormEvent) {
+  e.preventDefault();
 
-    const validation = validate();
-    setErrors(validation);
+  const validation = validate();
 
-    if (Object.keys(validation).length > 0) {
-      setMessage({
-        ok: false,
-        text: "Vui lòng kiểm tra lại các trường được đánh dấu.",
-      });
-      return;
-    }
+  if (role === "DISPATCHER" && !customerId.trim()) {
+    setMessage({
+      ok: false,
+      text: "Vui lòng nhập Customer ID của khách hàng.",
+    });
+    return;
+  }
+
+  setErrors(validation);
+
+  if (Object.keys(validation).length > 0) {
+    setMessage({
+      ok: false,
+      text: "Vui lòng kiểm tra lại các trường được đánh dấu.",
+    });
+    return;
+  }
 
     setSubmitting(true);
     setMessage(null);
+    const requestPayload = {
+  ...(role === "DISPATCHER"
+    ? { customerId: customerId.trim() }
+    : {}),
+  recipientName: form.recipientName.trim(),
+  recipientPhone: form.recipientPhone.replace(/[\s.-]/g, ""),
+  weightKg: Number(form.weightKg),
+  pickup: {
+    address: form.pickupAddress.trim(),
+    coordinates: {
+      latitude: Number(form.pickupLat),
+      longitude: Number(form.pickupLng),
+    },
+  },
+  dropoff: {
+    address: form.dropoffAddress.trim(),
+    coordinates: {
+      latitude: Number(form.dropoffLat),
+      longitude: Number(form.dropoffLng),
+    },
+  },
+};
+
+if (!pendingRequestRef.current) {
+  pendingRequestRef.current = {
+    key,
+    body: JSON.stringify(requestPayload),
+  };
+}
 
     try {
       const response = await fetch("/api/v1/shipments", {
@@ -158,27 +226,9 @@ const updateDropoffAddress = useCallback(
         headers: {
           Authorization: `Bearer ${token.trim()}`,
           "Content-Type": "application/json",
-          "Idempotency-Key": key,
+          "Idempotency-Key": pendingRequestRef.current.key,
         },
-        body: JSON.stringify({
-          recipientName: form.recipientName.trim(),
-          recipientPhone: form.recipientPhone.replace(/[\s.-]/g, ""),
-          weightKg: Number(form.weightKg),
-          pickup: {
-            address: form.pickupAddress.trim(),
-            coordinates: {
-              latitude: Number(form.pickupLat),
-              longitude: Number(form.pickupLng),
-            },
-          },
-          dropoff: {
-            address: form.dropoffAddress.trim(),
-            coordinates: {
-              latitude: Number(form.dropoffLat),
-              longitude: Number(form.dropoffLng),
-            },
-          },
-        }),
+        body: pendingRequestRef.current.body,
       });
 
       const data = (await response.json().catch(() => ({}))) as {
@@ -187,12 +237,16 @@ const updateDropoffAddress = useCallback(
       };
 
       if (!response.ok) {
-        setMessage({
-          ok: false,
-          text: data.message ?? `Tạo đơn thất bại (HTTP ${response.status})`,
-        });
-        return;
-      }
+  pendingRequestRef.current = null;
+  setKey(crypto.randomUUID());
+  setRetryPending(false);
+
+  setMessage({
+    ok: false,
+    text: data.message ?? `Tạo đơn thất bại (HTTP ${response.status})`,
+  });
+  return;
+}
 
       setMessage({
         ok: true,
@@ -201,8 +255,11 @@ const updateDropoffAddress = useCallback(
       setForm(initial);
       setErrors({});
       setKey(crypto.randomUUID());
+      pendingRequestRef.current = null;
+      setRetryPending(false);
       onCreated();
     } catch {
+      setRetryPending(true);
       setMessage({
         ok: false,
         text: "Không kết nối được máy chủ. Có thể bấm gửi lại.",
@@ -231,7 +288,7 @@ const updateDropoffAddress = useCallback(
         type={type}
         value={form[name]}
         onChange={set(name)}
-        disabled={submitting}
+       disabled={submitting || retryPending}
         required
         {...attrs}
       />
@@ -251,15 +308,27 @@ const updateDropoffAddress = useCallback(
         {field("Tên người nhận", "recipientName", "text", {
           maxLength: 150,
         })}
+        {role === "DISPATCHER" && (
+  <label className="form-field">
+    <span>Customer ID</span>
+    <input
+      type="text"
+      value={customerId}
+      onChange={(e) => setCustomerId(e.target.value)}
+      placeholder="Nhập ID tài khoản khách hàng"
+      required
+      disabled={submitting || retryPending}
+    />
+  </label>
+)}
         {field("Số điện thoại", "recipientPhone", "tel", {
           maxLength: 20,
           inputMode: "tel",
         })}
         {field("Khối lượng (kg)", "weightKg", "number", {
-          min: 0.01,
-          max: 100,
-          step: 0.001,
-        })}
+  min: 0,
+  step: "any",
+})}
 
                {field("Địa chỉ lấy hàng", "pickupAddress", "text", {
           maxLength: 255,
@@ -267,15 +336,17 @@ const updateDropoffAddress = useCallback(
 
         <div className="location-picker-field">
           <strong>Chọn vị trí lấy hàng</strong>
-          <LocationPicker
-            latitude={Number(form.pickupLat)}
-            longitude={Number(form.pickupLng)}
-            onChange={(lat, lng) =>
-              updateCoordinates("pickup", lat, lng)
-            }
-            onAddressChange={updatePickupAddress}
-            disabled={submitting}
-          />
+         <LocationPicker
+  latitude={Number(form.pickupLat)}
+  longitude={Number(form.pickupLng)}
+  onChange={(lat, lng) =>
+    updateCoordinates("pickup", lat, lng)
+  }
+  onAddressChange={updatePickupAddress}
+  token={token}
+  manualAddress={manualAddress.pickup}
+  disabled={submitting || retryPending}
+/>
         </div>
 
         {field("Vĩ độ điểm lấy", "pickupLat", "number", {
@@ -297,15 +368,17 @@ const updateDropoffAddress = useCallback(
 
         <div className="location-picker-field">
           <strong>Chọn vị trí giao hàng</strong>
-          <LocationPicker
-            latitude={Number(form.dropoffLat)}
-            longitude={Number(form.dropoffLng)}
-            onChange={(lat, lng) =>
-              updateCoordinates("dropoff", lat, lng)
-            }
-           onAddressChange={updateDropoffAddress}
-            disabled={submitting}
-          />
+         <LocationPicker
+  latitude={Number(form.dropoffLat)}
+  longitude={Number(form.dropoffLng)}
+  onChange={(lat, lng) =>
+    updateCoordinates("dropoff", lat, lng)
+  }
+  onAddressChange={updateDropoffAddress}
+  token={token}
+  manualAddress={manualAddress.dropoff}
+disabled={submitting || retryPending}
+/>
         </div>
 
         {field("Vĩ độ điểm giao", "dropoffLat", "number", {
@@ -322,8 +395,12 @@ const updateDropoffAddress = useCallback(
         })}
 
         <button type="submit" disabled={submitting}>
-          {submitting ? "Đang tạo..." : "Tạo vận đơn"}
-        </button>
+  {submitting
+    ? "Đang tạo..."
+    : retryPending
+      ? "Gửi lại vận đơn"
+      : "Tạo vận đơn"}
+</button>
       </form>
 
       {message && (

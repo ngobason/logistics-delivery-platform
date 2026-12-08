@@ -1,5 +1,4 @@
-
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 type ShipmentStatus =
   | "CREATED"
@@ -37,11 +36,14 @@ type Driver = {
 
 type ApiResponse<T> = {
   data: T;
-  total?: number;
+  total: number;
+  limit: number;
+  offset: number;
 };
 
 type Props = {
   token: string;
+   role: string | null;
   onRefresh: () => void;
   refreshKey: number;
 };
@@ -50,11 +52,18 @@ const API_BASE = "/api/v1";
 
 export default function DispatcherDashboard({
   token,
+    role,
   onRefresh,
   refreshKey,
 }: Props) {
-  const [shipments, setShipments] = useState<DispatchShipment[]>([]);
-  const [drivers, setDrivers] = useState<Driver[]>([]);
+const [shipments, setShipments] = useState<DispatchShipment[]>([]);
+const [drivers, setDrivers] = useState<Driver[]>([]);
+const [shipmentTotal, setShipmentTotal] = useState(0);
+const [shipmentOffset, setShipmentOffset] = useState(0);
+
+const SHIPMENT_LIMIT = 20;
+const totalPages = Math.ceil(shipmentTotal / SHIPMENT_LIMIT);
+const currentPage = Math.floor(shipmentOffset / SHIPMENT_LIMIT) + 1;
   const [selectedDrivers, setSelectedDrivers] = useState<
     Record<string, string>
   >({});
@@ -62,6 +71,9 @@ export default function DispatcherDashboard({
   const [assigningId, setAssigningId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const assignmentRequestsRef = useRef(
+  new Map<string, { key: string; body: string }>()
+);
 
   const fetchData = useCallback(async () => {
     if (!token.trim()) {
@@ -79,9 +91,10 @@ export default function DispatcherDashboard({
       };
 
       const [shipmentResponse, driverResponse] = await Promise.all([
-        fetch(`${API_BASE}/shipments?limit=100&status=CREATED`, {
-          headers,
-        }),
+       fetch(
+  `${API_BASE}/shipments?limit=${SHIPMENT_LIMIT}&offset=${shipmentOffset}&status=CREATED`,
+  { headers }
+),
         fetch(`${API_BASE}/drivers/available`, {
           headers,
         }),
@@ -107,8 +120,24 @@ export default function DispatcherDashboard({
       >;
       const driverData = driverResult as ApiResponse<Driver[]>;
 
-      setShipments(Array.isArray(shipmentData.data) ? shipmentData.data : []);
-      setDrivers(Array.isArray(driverData.data) ? driverData.data : []);
+ const shipmentRows = Array.isArray(shipmentData.data)
+  ? shipmentData.data
+  : [];
+const total = shipmentData.total ?? 0;
+
+setShipmentTotal(total);
+
+if (shipmentRows.length === 0 && shipmentOffset > 0) {
+  setShipmentOffset(
+    Math.max(
+      0,
+      Math.floor((total - 1) / SHIPMENT_LIMIT) * SHIPMENT_LIMIT
+    )
+  );
+} else {
+  setShipments(shipmentRows);
+}
+setDrivers(Array.isArray(driverData.data) ? driverData.data : []);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Đã xảy ra lỗi khi tải dữ liệu."
@@ -116,7 +145,7 @@ export default function DispatcherDashboard({
     } finally {
       setLoading(false);
     }
-  }, [token]);
+ }, [token, shipmentOffset]);
 
  useEffect(() => {
   let cancelled = false;
@@ -146,63 +175,102 @@ export default function DispatcherDashboard({
     }));
   };
 
-  const handleAssign = async (shipment: DispatchShipment) => {
-    const driverId = selectedDrivers[shipment.id];
 
-    if (!driverId) {
-      setError("Vui lòng chọn tài xế trước khi phân công.");
-      return;
-    }
+const handleAssign = async (shipment: DispatchShipment) => {
+  const driverId = selectedDrivers[shipment.id];
 
-    setAssigningId(shipment.id);
-    setError("");
-    setSuccess("");
+  if (!driverId) {
+    setError("Vui lòng chọn tài xế trước khi phân công.");
+    return;
+  }
 
-    try {
-      const response = await fetch(
-        `${API_BASE}/shipments/${shipment.id}/assignment`,
-        {
-          method: "PATCH",
-          headers: {
-            Authorization: `Bearer ${token.trim()}`,
-            "Content-Type": "application/json",
-            "Idempotency-Key": crypto.randomUUID(),
-          },
-          body: JSON.stringify({
-            driverId,
-            expectedVersion: shipment.version,
-          }),
-        }
-      );
+  const requestId = JSON.stringify([
+    shipment.id,
+    driverId,
+    shipment.version,
+  ]);
 
-      const result = await response.json();
+  let pendingRequest = assignmentRequestsRef.current.get(requestId);
 
-      if (!response.ok) {
-        throw new Error(
-          result.message || "Không thể phân công tài xế cho vận đơn."
-        );
+  if (!pendingRequest) {
+    pendingRequest = {
+      key: crypto.randomUUID(),
+      body: JSON.stringify({
+        driverId,
+        expectedVersion: shipment.version,
+      }),
+    };
+
+    assignmentRequestsRef.current.set(requestId, pendingRequest);
+  }
+
+  setAssigningId(shipment.id);
+  setError("");
+  setSuccess("");
+
+  try {
+    const response = await fetch(
+      `${API_BASE}/shipments/${shipment.id}/assignment`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${token.trim()}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": pendingRequest.key,
+        },
+        body: pendingRequest.body,
+      }
+    );
+
+    const result = await response.json().catch(() => ({})) as {
+      message?: string;
+    };
+
+if (response.status === 409) {
+  assignmentRequestsRef.current.delete(requestId);
+
+  await fetchData();
+  onRefresh();
+
+  setError(
+    "Vận đơn đã được cập nhật bởi thao tác khác. Danh sách đã được làm mới, vui lòng kiểm tra lại trước khi phân công."
+  );
+  return;
+}
+
+    if (!response.ok) {
+      if (response.status < 500) {
+        assignmentRequestsRef.current.delete(requestId);
       }
 
-      setSuccess(
-        `Đã phân công tài xế cho vận đơn ${shipment.trackingCode}.`
+      throw new Error(
+        result.message || "Không thể phân công tài xế cho vận đơn."
       );
-
-      setSelectedDrivers((current) => {
-        const next = { ...current };
-        delete next[shipment.id];
-        return next;
-      });
-
-      await fetchData();
-      onRefresh();
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Phân công thất bại."
-      );
-    } finally {
-      setAssigningId(null);
     }
-  };
+
+    assignmentRequestsRef.current.delete(requestId);
+
+    setSuccess(
+      `Đã phân công tài xế cho vận đơn ${shipment.trackingCode}.`
+    );
+
+    setSelectedDrivers((current) => {
+      const next = { ...current };
+      delete next[shipment.id];
+      return next;
+    });
+
+    await fetchData();
+    onRefresh();
+  } catch (err) {
+    setError(
+      err instanceof Error ? err.message : "Phân công thất bại."
+    );
+  } finally {
+    setAssigningId(null);
+  }
+};
+
 
 if (error.toLowerCase().includes("insufficient permissions")) {
   return null;
@@ -228,7 +296,7 @@ return (
       <div className="dispatcher-summary">
         <article className="dispatcher-summary-card">
           <span>Vận đơn chờ phân công</span>
-          <strong>{shipments.length}</strong>
+      <strong>{shipmentTotal}</strong>
         </article>
 
         <article className="dispatcher-summary-card">
@@ -252,7 +320,7 @@ return (
       <div className="dispatcher-section">
         <div className="dispatcher-section-heading">
           <h3>Vận đơn chờ điều phối</h3>
-          <span>{shipments.length} vận đơn</span>
+       <span>{shipmentTotal} vận đơn</span>
         </div>
 
         {loading ? (
@@ -327,19 +395,21 @@ return (
                     ))}
                   </select>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleAssign(shipment)}
-                    disabled={
-                      !selectedDrivers[shipment.id] ||
-                      drivers.length === 0 ||
-                      assigningId !== null
-                    }
-                  >
-                    {assigningId === shipment.id
-                      ? "Đang phân công..."
-                      : "Phân công"}
-                  </button>
+                                    {role === "DISPATCHER" && (
+                    <button
+                      type="button"
+                      onClick={() => void handleAssign(shipment)}
+                      disabled={
+                        !selectedDrivers[shipment.id] ||
+                        drivers.length === 0 ||
+                        assigningId !== null
+                      }
+                    >
+                      {assigningId === shipment.id
+                        ? "Đang phân công..."
+                        : "Phân công"}
+                    </button>
+                  )}
                 </div>
 
                 {drivers.length === 0 && (
@@ -350,6 +420,37 @@ return (
                 )}
               </article>
             ))}
+          </div>
+        )}
+                {totalPages > 1 && (
+          <div className="dispatcher-pagination">
+            <button
+              type="button"
+              disabled={shipmentOffset === 0 || loading}
+              onClick={() =>
+                setShipmentOffset((current) =>
+                  Math.max(0, current - SHIPMENT_LIMIT)
+                )
+              }
+            >
+              Trang trước
+            </button>
+
+            <span>
+              Trang {currentPage} / {totalPages}
+            </span>
+
+            <button
+              type="button"
+              disabled={
+                shipmentOffset + SHIPMENT_LIMIT >= shipmentTotal || loading
+              }
+              onClick={() =>
+                setShipmentOffset((current) => current + SHIPMENT_LIMIT)
+              }
+            >
+              Trang sau
+            </button>
           </div>
         )}
       </div>

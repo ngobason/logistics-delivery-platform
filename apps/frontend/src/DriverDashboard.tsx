@@ -1,5 +1,5 @@
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { TrackingMap } from "./TrackingMap";
 import type { Coordinates } from "./delivery-route";
 import { statusLabels, type ShipmentStatus } from "./shipment-status";
@@ -72,7 +72,18 @@ async function getApiError(response: Response): Promise<string> {
 }
 
 export default function DriverDashboard({ token }: Props) {
-  const [shipments, setShipments] = useState<DriverShipment[]>([]);
+const [shipments, setShipments] = useState<DriverShipment[]>([]);
+const [shipmentTotal, setShipmentTotal] = useState(0);
+const [shipmentOffset, setShipmentOffset] = useState(0);
+
+const SHIPMENT_LIMIT = 20;
+const totalPages = Math.ceil(shipmentTotal / SHIPMENT_LIMIT);
+const currentPage = Math.floor(shipmentOffset / SHIPMENT_LIMIT) + 1;
+  const sessionRef = useRef(0);
+  const idempotencyKeysRef = useRef(new Map<string, string>());
+  const [failedDeliveryShipmentId, setFailedDeliveryShipmentId] =
+  useState<string | null>(null);
+const [failedDeliveryReason, setFailedDeliveryReason] = useState("");
 const [isDriver, setIsDriver] = useState(false);
   const [loading, setLoading] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
@@ -83,54 +94,81 @@ const [isDriver, setIsDriver] = useState(false);
     Record<string, number>
   >({});
 
-  const fetchShipments = useCallback(async () => {
-    if (!token.trim()) {
+
+const fetchShipments = useCallback(async () => {
+  const requestToken = token.trim();
+  const requestSession = sessionRef.current;
+
+  if (!requestToken) {
+    setShipments([]);
+    setIsDriver(false);
+    return;
+  }
+
+  setLoading(true);
+  setError("");
+
+  try {
+    const params = new URLSearchParams({
+  limit: String(SHIPMENT_LIMIT),
+  offset: String(shipmentOffset),
+});
+
+    const response = await fetch(`/api/v1/shipments?${params}`, {
+      headers: {
+        Authorization: `Bearer ${requestToken}`,
+      },
+    });
+
+    if (requestSession !== sessionRef.current) return;
+
+    if (!response.ok) {
+      throw new Error(await getApiError(response));
+    }
+
+    const page = (await response.json()) as ShipmentPage;
+
+    if (requestSession !== sessionRef.current) return;
+
+    if (page.role !== "DRIVER") {
       setShipments([]);
+      setIsDriver(false);
       return;
     }
 
-    setLoading(true);
-    setError("");
+  setIsDriver(true);
+setShipmentTotal(page.total ?? 0);
 
-    try {
-      const params = new URLSearchParams({
-        limit: "100",
-        offset: "0",
-      });
-
-      const response = await fetch(`/api/v1/shipments?${params}`, {
-        headers: {
-          Authorization: `Bearer ${token.trim()}`,
-        },
-      });
-
-      if (!response.ok) {
-        throw new Error(await getApiError(response));
-      }
-
-      const page = (await response.json()) as ShipmentPage;
-
-if (page.role !== "DRIVER") {
-  setShipments([]);
-  setIsDriver(false);
-  return;
+if (page.data.length === 0 && shipmentOffset > 0) {
+  setShipmentOffset(
+    Math.max(
+      0,
+      Math.floor((page.total - 1) / SHIPMENT_LIMIT) * SHIPMENT_LIMIT
+    )
+  );
+} else {
+  setShipments(page.data);
 }
+  } catch (caught) {
+    if (requestSession !== sessionRef.current) return;
 
-setIsDriver(true);
-setShipments(page.data);
-    } catch (caught) {
-      setShipments([]);
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Không thể tải danh sách vận đơn.",
-      );
-    } finally {
+    setShipments([]);
+    setError(
+      caught instanceof Error
+        ? caught.message
+        : "Không thể tải danh sách vận đơn.",
+    );
+  } finally {
+    if (requestSession === sessionRef.current) {
       setLoading(false);
     }
-  }, [token]);
+  }
+}, [token, shipmentOffset]);
 
- useEffect(() => {
+
+
+useEffect(() => {
+  sessionRef.current += 1;
   let cancelled = false;
 
   const run = async () => {
@@ -148,62 +186,122 @@ setShipments(page.data);
   };
 }, [fetchShipments]);
 
-  async function updateStatus(
-    shipment: DriverShipment,
-    newStatus: "PICKED_UP" | "IN_TRANSIT" | "DELIVERED" | "FAILED_DELIVERY",
-  ) {
-    const confirmMessage: Record<string, string> = {
-      PICKED_UP: "Xác nhận bạn đã lấy hàng?",
-      IN_TRANSIT: "Xác nhận bắt đầu vận chuyển?",
-      DELIVERED: "Xác nhận đơn hàng đã được giao thành công?",
-      FAILED_DELIVERY: "Xác nhận giao hàng thất bại?",
-    };
 
-    if (!window.confirm(confirmMessage[newStatus])) return;
+  
 
-    setUpdatingId(shipment.id);
-    setError("");
-    setMessage("");
 
-    try {
-      const response = await fetch(
-        `/api/v1/shipments/${shipment.id}/status`,
-        {
-          method: "PATCH",
-          headers: {
-            Authorization: `Bearer ${token.trim()}`,
-            "Content-Type": "application/json",
-            "Idempotency-Key": crypto.randomUUID(),
-          },
-          body: JSON.stringify({
-            newStatus,
-            expectedVersion: shipment.version,
-            ...(newStatus === "FAILED_DELIVERY"
-              ? { reason: "Không thể giao hàng cho người nhận" }
-              : {}),
-          }),
+async function updateStatus(
+  shipment: DriverShipment,
+  newStatus: "PICKED_UP" | "IN_TRANSIT" | "DELIVERED" | "FAILED_DELIVERY",
+  reason?: string,
+) {
+  const requestToken = token.trim();
+  const requestSession = sessionRef.current;
+
+  if (!requestToken) return;
+
+  const confirmMessage: Record<string, string> = {
+    PICKED_UP: "Xác nhận bạn đã lấy hàng?",
+    IN_TRANSIT: "Xác nhận bắt đầu vận chuyển?",
+    DELIVERED: "Xác nhận đơn hàng đã được giao thành công?",
+    FAILED_DELIVERY: "Xác nhận giao hàng thất bại?",
+  };
+
+  if (newStatus === "FAILED_DELIVERY" && !reason?.trim()) {
+    setError("Vui lòng nhập lý do giao hàng thất bại.");
+    return;
+  }
+
+  if (!window.confirm(confirmMessage[newStatus])) return;
+
+  const requestPayload = {
+    newStatus,
+    expectedVersion: shipment.version,
+    ...(newStatus === "FAILED_DELIVERY"
+      ? { reason: reason!.trim() }
+      : {}),
+  };
+
+  const idempotencyKeyId = JSON.stringify([
+    requestSession,
+    shipment.id,
+    requestPayload.newStatus,
+    requestPayload.expectedVersion,
+    "reason" in requestPayload ? requestPayload.reason : "",
+  ]);
+
+  let idempotencyKey = idempotencyKeysRef.current.get(idempotencyKeyId);
+
+  if (!idempotencyKey) {
+    idempotencyKey = crypto.randomUUID();
+    idempotencyKeysRef.current.set(idempotencyKeyId, idempotencyKey);
+  }
+
+  setUpdatingId(shipment.id);
+  setError("");
+  setMessage("");
+
+  try {
+    const response = await fetch(
+      `/api/v1/shipments/${shipment.id}/status`,
+      {
+        method: "PATCH",
+        headers: {
+          Authorization: `Bearer ${requestToken}`,
+          "Content-Type": "application/json",
+          "Idempotency-Key": idempotencyKey,
         },
-      );
+        body: JSON.stringify(requestPayload),
+      },
+    );
 
-      if (!response.ok) {
-        throw new Error(await getApiError(response));
-      }
+    if (requestSession !== sessionRef.current) return;
 
-      setMessage(
-        `Đã cập nhật trạng thái: ${statusLabels[newStatus]}`,
-      );
+    if (response.status === 409) {
+  idempotencyKeysRef.current.delete(idempotencyKeyId);
 
-      await fetchShipments();
-    } catch (caught) {
-      setError(
-        caught instanceof Error
-          ? caught.message
-          : "Không thể cập nhật trạng thái.",
-      );
-    } finally {
+  await fetchShipments();
+
+  setError(
+    "Trạng thái vận đơn đã được cập nhật bởi thao tác khác. Danh sách đã được làm mới, vui lòng kiểm tra lại."
+  );
+
+  return;
+}
+
+if (!response.ok) {
+  throw new Error(await getApiError(response));
+}
+
+    idempotencyKeysRef.current.delete(idempotencyKeyId);
+
+    setMessage(
+      `Đã cập nhật trạng thái: ${statusLabels[newStatus]}`,
+    );
+
+    if (newStatus === "FAILED_DELIVERY") {
+      setFailedDeliveryShipmentId(null);
+      setFailedDeliveryReason("");
+    }
+
+    await fetchShipments();
+  } catch (caught) {
+    if (requestSession !== sessionRef.current) return;
+
+    setError(
+      caught instanceof Error
+        ? caught.message
+        : "Không thể cập nhật trạng thái.",
+    );
+  } finally {
+    if (requestSession === sessionRef.current) {
       setUpdatingId(null);
     }
   }
+}
+
+
+
 
   function handleTrackingVersion(shipmentId: string, version: number) {
     setTrackingVersions((current) => {
@@ -379,14 +477,66 @@ setShipments(page.data);
                         type="button"
                         key={next.value}
                         disabled={isUpdating || updatingId !== null}
-                        onClick={() =>
-                          void updateStatus(shipment, next.value)
-                        }
+                        onClick={() => {
+  if (next.value === "FAILED_DELIVERY") {
+    setFailedDeliveryShipmentId(shipment.id);
+    setFailedDeliveryReason("");
+    setError("");
+    return;
+  }
+
+  void updateStatus(shipment, next.value);
+}}
                       >
                         {isUpdating ? "Đang cập nhật..." : next.label}
                       </button>
                     ))}
                   </div>
+
+{failedDeliveryShipmentId === shipment.id && (
+  <div className="driver-failed-delivery-form">
+    <label htmlFor={`failed-reason-${shipment.id}`}>
+      Lý do giao hàng thất bại
+    </label>
+
+    <textarea
+      id={`failed-reason-${shipment.id}`}
+      value={failedDeliveryReason}
+      onChange={(event) => setFailedDeliveryReason(event.target.value)}
+      placeholder="Nhập lý do giao hàng thất bại..."
+      rows={3}
+    />
+
+    <div className="driver-actions">
+      <button
+        type="button"
+        disabled={!failedDeliveryReason.trim() || isUpdating}
+        onClick={() => {
+          void updateStatus(
+            shipment,
+            "FAILED_DELIVERY",
+            failedDeliveryReason,
+          );
+        }}
+      >
+        Xác nhận giao thất bại
+      </button>
+
+      <button
+        type="button"
+        className="secondary-button"
+        onClick={() => {
+          setFailedDeliveryShipmentId(null);
+          setFailedDeliveryReason("");
+          setError("");
+        }}
+      >
+        Hủy
+      </button>
+    </div>
+  </div>
+)}
+
 
                   {isExpanded && (
                     <div className="driver-tracking">
@@ -412,6 +562,42 @@ setShipments(page.data);
                 </article>
               );
             })}
+                 </div>
+        )}
+
+        {totalPages > 1 && (
+          <div className="driver-pagination">
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={shipmentOffset === 0 || loading || updatingId !== null}
+              onClick={() =>
+                setShipmentOffset((current) =>
+                  Math.max(0, current - SHIPMENT_LIMIT)
+                )
+              }
+            >
+              Trang trước
+            </button>
+
+            <span>
+              Trang {currentPage} / {totalPages}
+            </span>
+
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={
+                shipmentOffset + SHIPMENT_LIMIT >= shipmentTotal ||
+                loading ||
+                updatingId !== null
+              }
+              onClick={() =>
+                setShipmentOffset((current) => current + SHIPMENT_LIMIT)
+              }
+            >
+              Trang sau
+            </button>
           </div>
         )}
       </section>

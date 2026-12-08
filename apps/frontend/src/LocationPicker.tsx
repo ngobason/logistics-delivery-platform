@@ -13,9 +13,10 @@ type Props = {
   longitude: number;
   onChange: (latitude: number, longitude: number) => void;
   onAddressChange: (address: string) => void;
+  token: string;
   disabled?: boolean;
+  manualAddress: boolean;
 };
-
 const markerIcon = divIcon({
   className: "location-picker-marker",
   html: '<div class="location-picker-pin"></div>',
@@ -42,62 +43,78 @@ export default function LocationPicker({
   longitude,
   onChange,
   onAddressChange,
+  token,
+    manualAddress,
   disabled = false,
 }: Props) {
   const markerRef = useRef<LeafletMarker>(null);
   const [lookingUp, setLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState("");
 
-  useEffect(() => {
-    const controller = new AbortController();
+useEffect(() => {
+  if (manualAddress) return;
 
-    const timer = window.setTimeout(async () => {
-      setLookingUp(true);
-      setLookupError("");
+  const controller = new AbortController();
 
-      try {
-        const params = new URLSearchParams({
-          lat: String(latitude),
-          lon: String(longitude),
-        });
+  const timer = window.setTimeout(async () => {
+    if (!token.trim()) return;
 
-        const response = await fetch(
-          `/api/v1/geocode/reverse?${params}`,
-          { signal: controller.signal },
-        );
+    setLookingUp(true);
+    setLookupError("");
 
-        const data = (await response.json()) as {
-          address?: string;
-          message?: string;
-        };
+    try {
+      const params = new URLSearchParams({
+        lat: String(latitude),
+        lon: String(longitude),
+      });
 
-        if (!response.ok || !data.address) {
-          throw new Error(data.message ?? "Không tìm thấy địa chỉ.");
-        }
+      const response = await fetch(
+        `/api/v1/geocode/reverse?${params}`,
+        {
+          headers: {
+            Authorization: `Bearer ${token.trim()}`,
+          },
+          signal: controller.signal,
+        },
+      );
 
-        onAddressChange(data.address);
-      } catch (error) {
-        if (error instanceof Error && error.name === "AbortError") {
-          return;
-        }
+      const data = (await response.json()) as {
+        address?: string;
+        message?: string;
+      };
 
-        setLookupError(
-          error instanceof Error
-            ? error.message
-            : "Không thể tra địa chỉ.",
-        );
-      } finally {
-        if (!controller.signal.aborted) {
-          setLookingUp(false);
-        }
+      if (controller.signal.aborted) return;
+
+      if (!response.ok || !data.address) {
+        throw new Error(data.message ?? "Không tìm thấy địa chỉ.");
       }
-    }, 1000);
 
-    return () => {
-      window.clearTimeout(timer);
-      controller.abort();
-    };
-  }, [latitude, longitude, onAddressChange]);
+      onAddressChange(data.address);
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        (error instanceof Error && error.name === "AbortError")
+      ) {
+        return;
+      }
+
+      setLookupError(
+        error instanceof Error
+          ? error.message
+          : "Không thể tra địa chỉ.",
+      );
+    } finally {
+      if (!controller.signal.aborted) {
+        setLookingUp(false);
+      }
+    }
+  }, 1000);
+
+  return () => {
+    window.clearTimeout(timer);
+    controller.abort();
+  };
+}, [latitude, longitude, onAddressChange, token, manualAddress]);
 
   const position: [number, number] = [latitude, longitude];
 
