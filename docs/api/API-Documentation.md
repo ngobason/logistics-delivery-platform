@@ -506,7 +506,7 @@ Các trường còn lại của `snapshot` giữ cùng cấu trúc với phản 
 - `retry: 3000` gợi ý thời gian kết nối lại 3 giây.
 - `id` có dạng `{version}:{eventId}`; khi không có GPS event, phần sau là `none`.
 - Server có heartbeat SSE dạng comment sau mỗi 15 giây.
-- Ngoài sự kiện realtime từ Redis Pub/Sub, server định kỳ lấy snapshot lại để cập nhật trạng thái/khôi phục cập nhật bị lỡ.
+- Ngoài cập nhật realtime từ RabbitMQ qua routing key `tracking.location.updated`, server định kỳ lấy snapshot lại để cập nhật trạng thái/khôi phục cập nhật bị lỡ.
 - Khi vận đơn đạt trạng thái kết thúc, server gửi `event: complete` và đóng luồng.
 - Khi JWT hết hạn hoặc quyền truy cập không còn phù hợp, kết nối được đóng và client cần xác thực lại trước khi kết nối mới.
 
@@ -597,7 +597,7 @@ API GPS đưa từng điểm hợp lệ thành sự kiện `DRIVER_LOCATION_RECO
 }
 ```
 
-GPS Worker ghi nhận và lọc sự kiện trùng qua dữ liệu bền vững, lưu lịch sử PostgreSQL/PostGIS, cập nhật vị trí Redis và phát bản tin qua Redis Pub/Sub để Core API chuyển thành SSE. Các sự kiện GPS không sử dụng trường `shipmentVersion` của sự kiện nghiệp vụ vận đơn.
+GPS Worker ghi nhận và lọc sự kiện trùng qua dữ liệu bền vững, lưu lịch sử PostgreSQL/PostGIS, cập nhật vị trí Redis rồi publish `TRACKING_LOCATION_UPDATED` version `1` qua RabbitMQ với routing key `tracking.location.updated` để Core API chuyển thành SSE. Mỗi API process dùng queue tạm riêng; queue này không phải nguồn replay bền vững cho Notification. Các sự kiện GPS không sử dụng trường `shipmentVersion` của sự kiện nghiệp vụ vận đơn.
 
 ## 7. Quy tắc giao tiếp và xử lý lỗi
 
@@ -605,7 +605,7 @@ GPS Worker ghi nhận và lọc sự kiện trùng qua dữ liệu bền vững,
 
 - API tạo vận đơn, phân công và cập nhật trạng thái chỉ trả thành công khi transaction nghiệp vụ đã commit.
 - API GPS trả `202` khi sự kiện đã được RabbitMQ xác nhận nhận; quá trình xử lý/lưu trữ diễn ra bất đồng bộ.
-- SSE truyền snapshot và cập nhật gần thời gian thực; việc Redis Pub/Sub không lưu trữ lịch sử được bù bằng cơ chế đọc snapshot từ nguồn dữ liệu hiện có.
+- SSE truyền snapshot và cập nhật gần thời gian thực; cập nhật RabbitMQ bị lỡ được phục hồi bằng snapshot Redis/PostgreSQL. Queue tracking tạm không lưu đủ lịch sử để replay từng điểm.
 
 ### 7.2. Retry và idempotency
 

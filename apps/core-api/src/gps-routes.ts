@@ -18,18 +18,10 @@ export const gpsRouter = Router();
 gpsRouter.post("/api/v1/drivers/me/locations", async (req, res) => {
   try {
     const actor = await authenticate(req);
-
     if (actor.role !== "DRIVER") throw new ApiError(403, "FORBIDDEN", "Only drivers may submit their location");
-   const parsed = locationBatchSchema.safeParse(req.body);
-
-if (!parsed.success) {
-  console.error("GPS validation errors:", parsed.error.issues);
-  throw new ApiError(
-    400,
-    "INVALID_REQUEST",
-    "Expected 1–100 valid GPS events"
-  );
-}
+    const parsed = locationBatchSchema.safeParse(req.body);
+    // Validation issues can contain client-controlled keys and values; keep them out of logs.
+    if (!parsed.success) throw new ApiError(400, "INVALID_REQUEST", "Expected 1–100 valid GPS events");
     if (parsed.data.events.some(e => Date.parse(e.recordedAt) > Date.now() + 60_000)) {
       throw new ApiError(400, "INVALID_REQUEST", "GPS recordedAt cannot be more than 60 seconds in the future");
     }
