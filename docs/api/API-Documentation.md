@@ -69,10 +69,12 @@ Mỗi endpoint áp dụng tập mã lỗi phù hợp; không phải endpoint nà
 | Method | Endpoint | Mục đích | Quyền |
 |---|---|---|---|
 | `POST` | `/api/v1/shipments` | Tạo vận đơn (UC01) | CUSTOMER, DISPATCHER |
-| `GET` | `/api/v1/shipments` | Danh sách vận đơn | CUSTOMER, DISPATCHER, ADMIN |
+| `GET` | `/api/v1/shipments` | Danh sách vận đơn theo phạm vi | CUSTOMER, DRIVER có hồ sơ, DISPATCHER, ADMIN |
 | `GET` | `/api/v1/shipments/{shipmentId}` | Chi tiết vận đơn | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
 | `GET` | `/api/v1/shipments/{shipmentId}/history` | Lịch sử sự kiện trạng thái (UC06) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
 | `PATCH` | `/api/v1/shipments/{shipmentId}/assignment` | Phân công tài xế (UC02) | DISPATCHER |
+| `GET` | `/api/v1/drivers/available` | Danh sách tài xế khả dụng để phân công | DISPATCHER, ADMIN |
+| `GET` | `/api/v1/geocode/reverse` | Gợi ý địa chỉ từ tọa độ khi nhập vận đơn | CUSTOMER, DISPATCHER |
 | `PATCH` | `/api/v1/shipments/{shipmentId}/status` | Cập nhật trạng thái/giao thất bại (UC03, UC07) | Tài xế được gán, ADMIN |
 | `POST` | `/api/v1/drivers/me/locations` | Gửi một lô điểm GPS (UC04) | DRIVER |
 | `GET` | `/api/v1/shipments/{shipmentId}/tracking` | Snapshot theo dõi vận đơn (UC05) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
@@ -142,11 +144,13 @@ Các giá trị hợp lệ:
 | Trường request | Bắt buộc | Ràng buộc |
 |---|---|---|
 | `customerId` | Có đối với DISPATCHER | UUID của tài khoản CUSTOMER đang hoạt động; CUSTOMER không được gửi trường này |
-| `recipientName` | Có | Chuỗi 1–150 ký tự |
-| `recipientPhone` | Có | Chuỗi 1–20 ký tự |
-| `pickup`, `dropoff` | Có | Địa chỉ và tọa độ hợp lệ |
+| `recipientName` | Có | Chuỗi 1–150 ký tự sau khi trim |
+| `recipientPhone` | Có | Chuỗi 1–20 ký tự sau khi trim |
+| `pickup`, `dropoff` | Có | Địa chỉ còn ít nhất một ký tự sau khi trim. Latitude từ -90 đến 90, longitude từ -180 đến 180 |
 | `weightKg` | Có | Số dương |
-| `promisedDeliveryAt` | Không | ISO datetime hoặc `null` |
+| `promisedDeliveryAt` | Không | ISO datetime có offset hoặc `null` |
+
+Request body và các object địa điểm/tọa độ từ chối thuộc tính ngoài schema. PostgreSQL lưu trọng lượng dưới dạng `NUMERIC(10,2)`. Giá trị dương bị làm tròn về 0 có thể vi phạm constraint hiện hữu và trả `500 INTERNAL_ERROR`. Giao dịch được rollback.
 
 Ví dụ request của CUSTOMER:
 
@@ -204,19 +208,21 @@ Ví dụ phản hồi `201`:
 }
 ```
 
-Các lỗi điển hình: `400 INVALID_REQUEST`, `400 INVALID_CUSTOMER`, `401 UNAUTHORIZED`, `403 FORBIDDEN`, `409 IDEMPOTENCY_CONFLICT`, `409 CONFLICT`, `503 DATABASE_UNAVAILABLE`.
+Các lỗi điển hình: `400 INVALID_REQUEST`, `400 INVALID_CUSTOMER`, `401 UNAUTHORIZED`, `403 FORBIDDEN`, `409 IDEMPOTENCY_CONFLICT`, `409 CONFLICT`, `500 SERVER_CONFIG_ERROR` hoặc `INTERNAL_ERROR`, `503 DATABASE_UNAVAILABLE`.
 
 Một lệnh tạo vận đơn thành công ghi vận đơn, một bản ghi lịch sử `SHIPMENT_CREATED` và một bản ghi Outbox trong cùng transaction.
 
 ### 4.2. Danh sách vận đơn – `GET /api/v1/shipments`
 
-**Quyền:** `CUSTOMER` (chỉ vận đơn sở hữu), `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`.
+**Quyền:** CUSTOMER chỉ thấy vận đơn của mình. DRIVER chỉ thấy vận đơn gán cho driver profile của mình. DISPATCHER và ADMIN thấy vận đơn toàn hệ thống. DRIVER thiếu profile nhận `403 FORBIDDEN`. DRIVER có profile nhưng chưa được gán đơn nhận `200 OK` với trang rỗng.
 
 | Query parameter | Kiểu | Giá trị mặc định | Ràng buộc |
 |---|---|---|---|
 | `status` | Enum | Không lọc | Một trong sáu giá trị `currentStatus` |
 | `limit` | Integer | `20` | 1–100 |
 | `offset` | Integer | `0` | 0–2147483647 |
+
+`limit` và `offset` dùng dạng `0` hoặc chuỗi chữ số bắt đầu bằng `1–9`, trong phạm vi của từng tham số. API từ chối các cách viết như `01`, `+1`, `1.0` và `1e0`.
 
 Ví dụ:
 
@@ -230,11 +236,12 @@ Authorization: Bearer <access_token>
   "data": [],
   "total": 0,
   "limit": 20,
-  "offset": 0
+  "offset": 0,
+  "role": "DRIVER"
 }
 ```
 
-`data` chứa mảng đối tượng `Shipment`; kết quả sắp xếp theo `createdAt` giảm dần, tiếp theo `id` giảm dần. `total` là tổng bản ghi thỏa điều kiện lọc, không chỉ số lượng trong trang hiện tại. Tham số sai trả `400 INVALID_REQUEST`.
+`data` chứa mảng đối tượng `Shipment`. Kết quả sắp xếp theo `createdAt` giảm dần, tiếp theo `id` giảm dần. `total` đếm sau khi áp dụng quyền và `status`, trước phân trang. `role` lấy từ tài khoản active trong DB, kể cả khi trang rỗng. Giá trị sai, rỗng hoặc lặp của tham số đã khai báo trả `400 INVALID_REQUEST`.
 
 ### 4.3. Chi tiết vận đơn – `GET /api/v1/shipments/{shipmentId}`
 
@@ -326,6 +333,62 @@ Khi giao thất bại:
 - API ghi `SHIPMENT_STATUS_CHANGED` vào lịch sử và Outbox trong cùng transaction.
 
 Các lỗi điển hình: `400 INVALID_REQUEST`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 VERSION_CONFLICT`, `409 INVALID_TRANSITION`, `409 IDEMPOTENCY_CONFLICT`.
+
+### 4.7. Danh sách tài xế khả dụng
+
+`GET /api/v1/drivers/available` yêu cầu JWT Bearer HS256 có `sub` là UUID. Chỉ tài khoản DISPATCHER hoặc ADMIN đang hoạt động trong DB được gọi. Danh sách gồm các tài khoản DRIVER active có driver profile `AVAILABLE`, sắp xếp theo họ tên tăng dần rồi theo ID hồ sơ tăng dần. Danh sách và tổng số dùng chung snapshot PostgreSQL. Truy vấn nearby ở Mục 5.4 dùng dữ liệu GPS. PATCH assignment ở Mục 4.5 chỉ dành cho DISPATCHER.
+
+| Query | Mặc định | Ràng buộc |
+|---|---|---|
+| `limit` | 20 | Số nguyên 1–100 |
+| `offset` | 0 | Số nguyên 0–2147483647 |
+
+`limit` và `offset` dùng dạng `0` hoặc chuỗi chữ số bắt đầu bằng `1–9`, trong phạm vi của từng tham số. API từ chối các cách viết như `01`, `+1`, `1.0` và `1e0`.
+
+Tham số lạ, rỗng, lặp hoặc ngoài ràng buộc trả `400 INVALID_REQUEST`. Khi thành công, `total` đếm trước phân trang, kể cả khi `data` rỗng. Mỗi tài xế có đúng các trường trong ví dụ, không có trường điện thoại. `vehicleType` và `licensePlate` có thể là `null`.
+
+```json
+{
+  "data": [
+    {
+      "driverId": "1fa85f64-5717-4562-b3fc-2c963f66afa6",
+      "fullName": "Nguyen Van An",
+      "vehicleType": "MOTORBIKE",
+      "licensePlate": null,
+      "availabilityStatus": "AVAILABLE"
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "offset": 0
+}
+```
+
+Các lỗi còn lại gồm `401 UNAUTHORIZED`, `403 FORBIDDEN`, `500 SERVER_CONFIG_ERROR` hoặc `INTERNAL_ERROR`, và `503 DATABASE_UNAVAILABLE`.
+
+### 4.8. Reverse Geocoding
+
+`GET /api/v1/geocode/reverse?lat=21.0285&lon=105.8542` yêu cầu JWT Bearer HS256 có `sub` là UUID và tài khoản CUSTOMER hoặc DISPATCHER đang hoạt động. Backend dùng role từ DB.
+
+`lat` và `lon` phải xuất hiện đúng một lần. Mỗi giá trị là số thập phân có phần nguyên, có thể có dấu trừ và tối đa tám chữ số thập phân. Biên hợp lệ là [-90, 90] cho `lat` và [-180, 180] cho `lon`. Backend từ chối query key lạ, encoding sai, khoảng trắng và ký hiệu số mũ. Chuẩn hóa các số 0 dư mà không làm tròn.
+
+HTTP `200 OK` trả `{"address":"Hoan Kiem, Ha Noi"}`. Các response gửi được có `Cache-Control: private, no-store`. Lỗi có dạng `{code,message}`.
+
+| HTTP | Code | Điều kiện |
+|---|---|---|
+| 400 | `INVALID_REQUEST` | Query không hợp lệ |
+| 401 | `UNAUTHORIZED` | Token hoặc tài khoản không hợp lệ |
+| 403 | `FORBIDDEN` | Vai trò không có quyền |
+| 404 | `GEOCODE_NOT_FOUND` | Provider không tìm thấy địa chỉ |
+| 429 | `RATE_LIMITED` | Hết quota của actor |
+| 500 | `SERVER_CONFIG_ERROR`, `INTERNAL_ERROR` | Cấu hình server không hợp lệ hoặc lỗi nội bộ |
+| 502 | `GEOCODE_PROVIDER_ERROR` | Provider lỗi hoặc trả phản hồi không hợp lệ |
+| 503 | `DATABASE_UNAVAILABLE`, `GEOCODE_UNAVAILABLE` | DB không sẵn sàng. Provider bị tắt, đang cooldown/throttle, runtime đang dừng hoặc hết tài nguyên phục vụ |
+| 504 | `GEOCODE_TIMEOUT` | Hết deadline HTTP hoặc timeout upstream |
+
+`Retry-After` là số giây nguyên khi actor bị rate limit hoặc khi provider throttle/cooldown có thời gian chờ còn hiệu lực. Khi client ngắt kết nối, response có thể không được gửi.
+
+Provider mặc định bị tắt. Sau khi request đã qua xác thực và validation, provider bị tắt trả `503 GEOCODE_UNAVAILABLE`, cấu hình sai trả `500 SERVER_CONFIG_ERROR`. Client vẫn có thể nhập trực tiếp địa chỉ và tọa độ để gọi POST tạo vận đơn khi provider không sẵn sàng.
 
 ## 5. API GPS và theo dõi vận đơn
 

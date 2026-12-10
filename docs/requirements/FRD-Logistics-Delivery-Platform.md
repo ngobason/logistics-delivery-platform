@@ -24,7 +24,7 @@ Các yêu cầu hỗ trợ về xác thực, phân quyền, tính nhất quán, 
 | Chức năng | Customer | Driver | Dispatcher | Administrator |
 |---|:---:|:---:|:---:|:---:|
 | Tạo vận đơn | Có | — | Có | — |
-| Xem danh sách vận đơn | Đơn của mình | — | Có | Có |
+| Xem danh sách vận đơn | Đơn của mình | Đơn được phân công, cần hồ sơ tài xế | Có | Có |
 | Xem chi tiết vận đơn | Đơn của mình | Đơn được phân công | Có | Có |
 | Phân công tài xế | — | — | Có | — |
 | Cập nhật trạng thái giao hàng | — | Đơn được phân công | — | Có |
@@ -33,6 +33,8 @@ Các yêu cầu hỗ trợ về xác thực, phân quyền, tính nhất quán, 
 | Tra cứu lịch sử | Đơn của mình | Đơn được phân công | Có | Có |
 | Báo cáo giao thất bại | — | Đơn được phân công | — | Theo quyền cập nhật trạng thái |
 | Xem danh sách tài xế gần vị trí | — | — | Có | Có |
+| Xem danh sách tài xế khả dụng | — | — | Có | Có |
+| Gợi ý địa chỉ từ tọa độ khi nhập vận đơn | Có | — | Có | — |
 
 Quyền truy cập ngoài vai trò còn phụ thuộc vào quan hệ giữa người dùng và vận đơn. Các yêu cầu riêng về giám sát, quản trị và gửi thông báo của hệ thống không đồng nghĩa với quyền tùy ý thay đổi trạng thái vận đơn.
 
@@ -112,6 +114,9 @@ Customer tạo vận đơn cho chính mình. Dispatcher có thể tạo vận đ
 | FR-UC01-04 | Hệ thống phải tạo `trackingCode` duy nhất và khởi tạo trạng thái `CREATED`. |
 | FR-UC01-05 | Hệ thống phải lưu vận đơn và ghi sự kiện `SHIPMENT_CREATED` một cách nhất quán với giao dịch tạo vận đơn. |
 | FR-UC01-06 | Yêu cầu gửi lại cùng `Idempotency-Key` và cùng nội dung phải trả về kết quả của thao tác đã được xử lý; sử dụng cùng khóa cho nội dung khác phải bị từ chối. |
+| FR-UC01-07 | Customer và Dispatcher có thể tra cứu gợi ý địa chỉ từ tọa độ. Khi tra cứu không khả dụng, người dùng vẫn có thể nhập địa chỉ và tọa độ để tạo vận đơn. |
+
+Xem [Shipment Management](../features/shipment-management/requirements.md) để biết tiêu chí kiểm chứng và [OpenAPI](../api/openapi.yaml) để biết hợp đồng HTTP.
 
 ### 5.4. Luồng chính
 
@@ -164,6 +169,9 @@ Dispatcher lựa chọn tài xế đang rảnh để thực hiện một vận �
 | FR-UC02-04 | Hệ thống phải kiểm tra `expectedVersion` và ngăn các phân công cạnh tranh gây mâu thuẫn. |
 | FR-UC02-05 | Phân công hợp lệ phải chuyển vận đơn sang `ASSIGNED`, ghi nhận tài xế, cập nhật tình trạng sẵn sàng của tài xế và ghi sự kiện `DRIVER_ASSIGNED` nhất quán. |
 | FR-UC02-06 | Các yêu cầu lặp lại phải tuân thủ idempotency và không tạo phân công trùng. |
+| FR-UC02-07 | Dispatcher và Administrator có thể xem danh sách tài xế khả dụng có phân trang khi chưa có dữ liệu GPS. Điều kiện và quyền thực hiện lệnh phân công vẫn áp dụng riêng. |
+
+Xem [Dispatch](../features/dispatch/requirements.md) và [OpenAPI](../api/openapi.yaml) để đối chiếu hai hình thức tra cứu tài xế.
 
 ### 6.4. Luồng chính
 

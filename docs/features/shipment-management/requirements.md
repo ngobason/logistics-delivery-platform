@@ -16,7 +16,7 @@ Phân công tài xế, cập nhật trạng thái giao hàng, lịch sử sự k
 |---|---|---|---|
 | `CUSTOMER` | Cho chính tài khoản đang xác thực | Chỉ vận đơn thuộc tài khoản | Chỉ vận đơn thuộc tài khoản |
 | `DISPATCHER` | Thay mặt Customer được chỉ định | Tất cả vận đơn | Tất cả vận đơn |
-| `DRIVER` | Không | Không | Vận đơn được phân công |
+| `DRIVER` | Không | Vận đơn được phân công, cần hồ sơ tài xế | Vận đơn được phân công |
 | `ADMIN` | Không | Tất cả vận đơn | Tất cả vận đơn |
 
 Mọi yêu cầu phải có JWT Bearer hợp lệ; người dùng tương ứng phải tồn tại và đang hoạt động. Quyền truy cập được kiểm tra tại Backend dựa trên bản ghi `users`, không chỉ dựa vào vai trò do client truyền lên.
@@ -52,7 +52,7 @@ Thao tác thành công trả HTTP `201 Created` và một đối tượng `Shipm
 | `limit` | Integer | `20` | Từ 1 đến 100 |
 | `offset` | Integer | `0` | Từ 0 đến 2147483647 |
 
-Kết quả HTTP `200 OK` có dạng `{ data: Shipment[], total: number, limit: number, offset: number }`. `total` là tổng số vận đơn phù hợp điều kiện truy vấn và quyền truy cập, không phải số vận đơn trên trang hiện tại. Danh sách được sắp xếp theo `createdAt` giảm dần rồi `id` giảm dần.
+Kết quả HTTP `200 OK` có dạng `{ data: Shipment[], total, limit, offset, role }`. `role` lấy từ tài khoản active trong DB. `total` đếm theo quyền và status filter trước phân trang. Danh sách sắp xếp theo `createdAt` giảm dần rồi `id` giảm dần. DRIVER thiếu hồ sơ nhận `403`. DRIVER có hồ sơ nhưng không có phân công nhận `200` với trang rỗng.
 
 ### 3.3. Chi tiết vận đơn
 
@@ -68,10 +68,11 @@ Kết quả HTTP `200 OK` có dạng `{ data: Shipment[], total: number, limit: 
 | `SM-REQ-04` | Vận đơn mới có `trackingCode` duy nhất, trạng thái `CREATED`, `driverId = null`, `version = 0` và `lateRisk = false`. | `FR-UC01-04`; `BR01`, `BR02` |
 | `SM-REQ-05` | Giao dịch tạo vận đơn phải đồng thời ghi `shipments`, `shipment_events` và `outbox_messages`; không để lại kết quả một phần nếu giao dịch thất bại. | `FR-UC01-05`; `BR08`, `BR16` |
 | `SM-REQ-06` | Gửi lại cùng `Idempotency-Key` với cùng người thực hiện và nội dung lệnh phải trả kết quả của vận đơn trước đó, không tạo bản ghi mới; tái sử dụng khóa với lệnh khác phải bị từ chối. | `FR-UC01-06`; `FR-COM-08`; `BR11` |
-| `SM-REQ-07` | Customer chỉ được liệt kê vận đơn thuộc mình; Dispatcher và Admin được liệt kê tất cả vận đơn. | Quyền truy cập trong FRD |
+| `SM-REQ-07` | Customer liệt kê vận đơn của mình, Driver có hồ sơ liệt kê vận đơn được gán, Dispatcher và Admin liệt kê toàn hệ thống. | Quyền truy cập trong FRD |
 | `SM-REQ-08` | Danh sách hỗ trợ bộ lọc trạng thái, phân trang và thứ tự sắp xếp xác định. | Danh sách vận đơn trong FRD và API Contract |
 | `SM-REQ-09` | Quyền đọc chi tiết được kiểm tra theo vai trò và quan hệ với vận đơn: chủ vận đơn, tài xế được gán, Dispatcher hoặc Admin. | Quyền truy cập trong FRD; `BR15` |
 | `SM-REQ-10` | Dữ liệu trả về thống nhất với cấu trúc `Shipment` của REST API, bao gồm tọa độ điểm lấy/giao và các mốc thời gian. | API Contract |
+| `SM-REQ-11` | Customer và Dispatcher đang hoạt động có thể tra cứu gợi ý địa chỉ từ tọa độ. Tạo vận đơn từ địa chỉ và tọa độ nhập trực tiếp vẫn hoạt động khi lookup không khả dụng. | `FR-UC01-07`. [OpenAPI](../../api/openapi.yaml) |
 
 ## 5. Quy tắc nghiệp vụ và bảo toàn dữ liệu
 
@@ -132,7 +133,8 @@ Kết quả HTTP `200 OK` có dạng `{ data: Shipment[], total: number, limit: 
 | `SM-AC-04` | Dữ liệu tạo vận đơn hợp lệ | Thực hiện lệnh tạo mới | Mã tracking duy nhất, `driverId=null`, `version=0`, `lateRisk=false` | SM-REQ-04 | SM-TC-05 |
 | `SM-AC-05` | Có PostgreSQL transaction cho thao tác tạo | Tạo vận đơn hoặc gây lỗi trước COMMIT | Cùng ghi shipment/history/outbox khi thành công; rollback toàn bộ khi lỗi | SM-REQ-05 | SM-TC-06, SM-TC-07 |
 | `SM-AC-06` | Khóa idempotency đã được sử dụng hoặc hai request cùng khóa đồng thời | Gửi lại cùng nội dung hoặc nội dung khác | Cùng nội dung dùng lại vận đơn, không tạo trùng; nội dung khác HTTP 409 | SM-REQ-06 | SM-TC-06, SM-TC-09, SM-TC-10 |
-| `SM-AC-07` | Có vận đơn của nhiều Customer | Customer/Dispatcher/Admin lấy danh sách | Customer chỉ thấy vận đơn của mình; Dispatcher/Admin thấy theo quyền; Driver bị từ chối | SM-REQ-07 | SM-TC-08 |
+| `SM-AC-07` | Có nhiều Customer và Driver. Có Driver thiếu hồ sơ và Driver có hồ sơ nhưng chưa có đơn | Gọi GET danh sách bằng từng vai trò | Customer chỉ thấy đơn của mình. Driver chỉ thấy đơn được gán, kể cả trang rỗng. Thiếu hồ sơ nhận `403`. Dispatcher/Admin thấy theo quyền | SM-REQ-07 | SM-TC-08 |
 | `SM-AC-08` | Có nhiều vận đơn ở các trạng thái và thời điểm khác nhau | GET danh sách với `status`, `limit`, `offset` | Lọc, đếm tổng, thứ tự và phân trang chính xác; tham số sai HTTP 400 | SM-REQ-08 | SM-TC-13 |
 | `SM-AC-09` | Có vận đơn thuộc Customer và tài xế được phân công cụ thể | Từng vai trò gọi GET chi tiết theo `shipmentId` | Được quyền HTTP 200; không có quyền 403; ID sai 400; không tồn tại 404 | SM-REQ-09 | SM-TC-11 |
 | `SM-AC-10` | Có dữ liệu vận đơn với tọa độ và các mốc thời gian | Đọc kết quả create/list/detail | Cấu trúc `Shipment` thống nhất, thời điểm ISO 8601, tọa độ không đảo | SM-REQ-10 | SM-TC-12 |
+| `SM-AC-11` | Có tọa độ hợp lệ và mock provider. Kiểm tra thêm khi provider tắt hoặc lỗi | Tra cứu gợi ý rồi gửi POST tạo vận đơn với địa chỉ/tọa độ trực tiếp | Lookup trả kết quả hoặc lỗi theo hợp đồng. POST hợp lệ vẫn ghi vận đơn, lịch sử và Outbox | SM-REQ-11 | SM-TC-14, TC-UC01-11 |

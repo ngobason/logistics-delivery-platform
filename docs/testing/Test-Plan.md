@@ -81,6 +81,14 @@ Các dịch vụ nền có thể được khởi chạy bằng Docker Compose. K
 
 Môi trường Cloud phải có cấu hình được ghi nhận rõ về CPU, RAM, loại lưu trữ, vùng triển khai, số lượng instance, phiên bản image, biến cấu hình không nhạy cảm và thông số mạng. Các chỉ tiêu hiệu năng, sẵn sàng và chi phí được đánh giá trên cùng một cấu hình đã công bố; không lấy số đo local làm kết quả Cloud.
 
+### 4.4. Core HTTP/DB và lifecycle của PR15
+
+- `npm run test:integration:core` dùng PostgreSQL/PostGIS test tại `127.0.0.1:55433`. Harness xác minh danh tính fixture, tạo và dọn database disposable. Dispatch tự tạo tài xế `AVAILABLE`. Seed available-driver thêm từ PR đã được loại bỏ. Các case Core HTTP/DB này không cần Redis/RabbitMQ.
+- `geocoding.integration.ts` dùng DB thật trong fixture và mock provider. Kiểm chứng lỗi upstream, cooldown, timeout/cancellation và DB statement timeout. Không gọi provider thật.
+- `geocoding-entrypoint.lifecycle.ts` chạy entry point đã build dưới child process. Kiểm tra import độc lập với DB, shutdown/cancellation, mốc quan sát 10 giây, signal lặp và fault injection. Signal được mô phỏng qua IPC trên Windows. POSIX và Docker forwarding còn chờ kiểm chứng.
+
+Xem [Deployment Guide](../operations/Deployment-Guide.md) để dùng fixture cô lập và [Test Cases](Test-Cases.md) để truy vết assertions.
+
 ## 5. Dữ liệu và điều kiện kiểm thử
 
 ### 5.1. Tài khoản và phân quyền
@@ -117,7 +125,7 @@ Chuẩn bị các thông điệp hợp lệ, trùng `eventId`, schema không h�
 | Nhóm | Nội dung kiểm thử chính | Tiêu chí chấp nhận |
 |---|---|---|
 | UC01 | Tạo vận đơn bởi Customer/Dispatcher, dữ liệu đầu vào, mã theo dõi, idempotency | Vận đơn hợp lệ được tạo đúng chủ sở hữu, có trạng thái khởi tạo và lịch sử; request lỗi không tạo dữ liệu |
-| UC02 | Kiểm tra vai trò Dispatcher, tài xế `AVAILABLE`, trạng thái `CREATED`, `expectedVersion`, gợi ý tài xế gần điểm lấy | Chỉ phân công đúng đối tượng/điều kiện, không tạo hai phân công cạnh tranh không nhất quán |
+| UC02 | Available Drivers API và nearby là hai phép thử riêng. Kiểm tra role, tài xế `AVAILABLE`, trạng thái `CREATED` và `expectedVersion` | Danh sách đúng điều kiện và phân trang. Chỉ phân công đúng đối tượng, không tạo phân công cạnh tranh không nhất quán |
 | UC03 | Mọi chuyển trạng thái được cho phép và bị cấm, version conflict, quyền Driver/Admin | State Machine được thực thi; thay đổi thành công ghi đúng lịch sử và sự kiện |
 | UC04 | GPS batch, quyền Driver, validation, duplicate, out-of-order, offline sync | Nhận dữ liệu hợp lệ theo hợp đồng; lịch sử không trùng; điểm cũ không ghi đè vị trí mới |
 | UC05 | Tracking snapshot, SSE, heartbeat, reconnect, quyền đọc, kết thúc phiên | Client nhận trạng thái/vị trí được phép xem; kết nối lại lấy snapshot hiện tại; không tiết lộ dữ liệu trái quyền |
@@ -298,6 +306,17 @@ Mỗi Test Case phải có: mã ID, mã yêu cầu, mục đích, tiền điều
 - Kết quả kiểm thử có thể tái lập bằng cấu hình, dữ liệu đầu vào, lệnh thực hiện và phiên bản phần mềm được lưu cùng báo cáo.
 
 ## 12. Ghi nhận kết quả và quản lý lỗi
+
+Bằng chứng Backend đã nghiệm thu trước cập nhật tài liệu PR15:
+
+| Checkpoint | Kết quả | Phạm vi |
+|---|---|---|
+| PR15.6b.5g | Unit **216/216**, Core Integration **55/55**, Lifecycle **8/8**, tổng **279/279**. Shutdown Remediation **15/15** tiêu chí. | Mock provider, PostgreSQL/PostGIS disposable và signal mô phỏng qua IPC trên Windows. |
+| PR15.6b.6 | Build, Typecheck, Integration Typecheck đạt. Dispatch Integration **16/16**. Seed Script DoD **10/10**. | Retest sau khi xóa seed. Không cộng lại 16 case vào 279. Không còn thấy database disposable hoặc session liên quan trong lượt audit. |
+
+`P0001` do cố ý tiêm lỗi ghi Outbox để kiểm chứng rollback. `23514` xuất hiện ở ca weight dương bị làm tròn về 0 và vi phạm constraint. Khi assertion đạt, lỗi DB chủ đích là bằng chứng nhánh lỗi đã được thực thi. Kết quả regression cuối b.7 sẽ ghi riêng sau khi chạy. Bằng chứng trên không xác nhận frontend, GPS/Notification integration, real provider, Cloud hay toàn bộ NFR.
+
+Một số module Core hiện vẫn log lỗi PostgreSQL thô và một số unit test có thể nạp cấu hình `.env` qua module hiện hữu. Đây là các hạn chế cần xử lý riêng. Fixture HTTP/DB và lifecycle có ranh giới cô lập của chúng.
 
 Một lượt thực thi Test Case được ghi nhận với các trường: `Test Case ID`, phiên bản ứng dụng, môi trường, thời gian chạy, dữ liệu đầu vào, kết quả thực tế, trạng thái `PASS`/`FAIL`/`BLOCKED`, bằng chứng và mã lỗi liên quan (nếu có).
 

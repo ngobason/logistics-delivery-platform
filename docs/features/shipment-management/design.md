@@ -21,10 +21,13 @@ Chức năng ghi và tra cứu vận đơn không thực hiện trực tiếp pu
 | Operation | Endpoint | Quyền | Thành công |
 |---|---|---|---|
 | Create Shipment | `POST /api/v1/shipments` | `CUSTOMER`, `DISPATCHER` | `201 Shipment` |
-| List Shipments | `GET /api/v1/shipments` | `CUSTOMER`, `DISPATCHER`, `ADMIN` | `200 {data,total,limit,offset}` |
+| List Shipments | `GET /api/v1/shipments` | `CUSTOMER`, `DRIVER` có hồ sơ, `DISPATCHER`, `ADMIN` | `200 {data,total,limit,offset,role}` |
+| Reverse Geocoding | `GET /api/v1/geocode/reverse` | `CUSTOMER`, `DISPATCHER` | `200 {address}` hoặc lỗi theo [OpenAPI](../../api/openapi.yaml) |
 | Get Shipment | `GET /api/v1/shipments/{shipmentId}` | Chủ vận đơn, tài xế được gán, `DISPATCHER`, `ADMIN` | `200 Shipment` |
 
-Tất cả các operation yêu cầu `Authorization: Bearer <JWT>`. Tạo vận đơn yêu cầu thêm `Idempotency-Key`. Các request/response tuân theo schema `CreateShipmentRequest` và `Shipment` của OpenAPI.
+Tất cả các operation yêu cầu `Authorization: Bearer <JWT>`. Tạo vận đơn yêu cầu thêm `Idempotency-Key` và body `CreateShipmentRequest`. Response tạo và phần tử của danh sách dùng `ShipmentCreateOrListResult`, dựa trên schema `Shipment`. Response chi tiết dùng `Shipment`.
+
+[Reverse Geocoding trong OpenAPI](../../api/openapi.yaml#L598) nhận query `lat` và `lon`, trả `{address}` khi thành công hoặc `{code,message}` khi có lỗi.
 
 ### 2.1. Cấu trúc đối tượng Shipment
 
@@ -49,7 +52,7 @@ Các trường thời gian được xuất thành chuỗi ISO 8601 khi có giá 
 3. Đối chiếu `sub` với bảng `users`, yêu cầu `is_active = true`.
 4. Áp dụng quyền theo endpoint:
    - Create: `CUSTOMER` tạo cho mình; `DISPATCHER` chỉ định `customerId`.
-   - List: `CUSTOMER` được lọc bởi `shipments.customer_id = sub`; `DISPATCHER` và `ADMIN` xem toàn bộ.
+   - List: `CUSTOMER` lọc theo `shipments.customer_id = sub`. `DRIVER` lọc theo driver profile của `sub`. `DISPATCHER` và `ADMIN` có phạm vi toàn hệ thống.
    - Read: `ADMIN`/`DISPATCHER` được xem; `CUSTOMER` có `customer_id = sub`; `DRIVER` có `drivers.user_id = sub` và `drivers.id = shipments.driver_id`.
 
 JWT được **xác minh**, không được cấp phát bởi Shipment Management. Tài khoản không hoạt động bị từ chối tại backend.
@@ -59,6 +62,8 @@ JWT được **xác minh**, không được cấp phát bởi Shipment Managemen
 Sử dụng Zod `strictObject` cho request tạo vận đơn và các đối tượng địa điểm/tọa độ. Các chuỗi người nhận và địa chỉ được trim; kiểm tra chiều dài, latitude [-90, 90], longitude [-180, 180], `weightKg > 0`. `promisedDeliveryAt` tùy chọn, cho phép `null` hoặc chuỗi ISO datetime có offset. Các thuộc tính không khai báo bị loại bỏ bằng lỗi validation, không được âm thầm ghi vào database.
 
 `shipmentId` của GET chi tiết phải là UUID. Tham số `status` của danh sách thuộc một trong sáu trạng thái. `limit` và `offset` chỉ nhận chuỗi chữ số nguyên không âm dạng chuẩn; `limit` từ 1 đến 100 (mặc định 20), `offset` từ 0 đến 2147483647 (mặc định 0).
+
+Trọng lượng được lưu bằng `NUMERIC(10,2)`. Giá trị dương làm tròn về 0 vi phạm constraint hiện hữu, trả `500 INTERNAL_ERROR` và rollback thay đổi của request. Validation HTTP vẫn yêu cầu số dương.
 
 ## 5. Thiết kế dữ liệu
 
@@ -158,9 +163,10 @@ Nếu bất cứ câu lệnh ghi nào thất bại trước COMMIT, transaction 
 
 - Truy vấn `COUNT(*)` với cùng bộ lọc dùng để truy xuất trang dữ liệu.
 - Với `CUSTOMER`, luôn thêm `s.customer_id = <actorId>` vào WHERE.
+- Với `DRIVER`, lấy `drivers.id` qua `drivers.user_id = sub`. Thiếu profile trả `403`. Có profile thì dùng `s.driver_id` trong cả hai truy vấn.
 - Nếu có `status`, thêm `s.current_status = <status>`.
 - Trả dữ liệu theo `ORDER BY s.created_at DESC, s.id DESC`, `LIMIT` và `OFFSET`.
-- Chuyển từng hàng thành đối tượng `Shipment`, bổ sung tọa độ đọc qua `ST_X/ST_Y`.
+- Chuyển từng hàng thành đối tượng `Shipment`, bổ sung tọa độ đọc qua `ST_X/ST_Y`. Trả `role` từ DB kể cả khi `data` rỗng.
 
 `COUNT` và truy vấn trang là hai câu SELECT riêng, sử dụng kết nối từ pool. Nếu có cập nhật đồng thời giữa hai truy vấn, tổng số và dữ liệu trang có thể phản ánh hai thời điểm khác nhau trong mức cô lập mặc định của PostgreSQL.
 
@@ -170,6 +176,10 @@ Nếu bất cứ câu lệnh ghi nào thất bại trước COMMIT, transaction 
 - Tra cứu `shipments.customer_id`, `shipments.driver_id` và `drivers.user_id` để quyết định quyền truy cập đối tượng.
 - Không có bản ghi → `404 NOT_FOUND`; có bản ghi nhưng không có quyền → `403 FORBIDDEN`.
 - Nếu có quyền, dùng `readShipment(client, shipmentId)` trả đối tượng `Shipment`.
+
+### 7.3. Tra cứu gợi ý địa chỉ
+
+`geocoding.ts` xác thực và kiểm tra query trước khi giao tọa độ đã chuẩn hóa cho runtime, nếu provider có cấu hình hợp lệ và được bật. Trả gợi ý địa chỉ và không ghi dữ liệu vận đơn. [System Architecture](../../architecture/System-Architecture.md) mô tả ownership, timeout và cancellation. POST tạo vận đơn sử dụng địa chỉ và tọa độ do client gửi, độc lập với kết quả tra cứu.
 
 ## 8. Xử lý lỗi
 
@@ -195,8 +205,9 @@ Response lỗi theo cấu trúc `{ "code": "...", "message": "..." }`. Thông ti
 | Mã tracking và giá trị khởi tạo | Đọc response và `shipments` | `SM-REQ-04` |
 | Atomicity và Outbox | Kiểm tra ba bảng và rollback khi có lỗi ghi | `SM-REQ-05` |
 | Retry/Idempotency | Gửi lặp đồng thời, thử đổi payload cùng khóa | `SM-REQ-06` |
-| Quyền danh sách | Tạo hai Customer và đối chiếu tập bản ghi trả về | `SM-REQ-07` |
+| Quyền danh sách | Tạo hai Customer, Driver gán cho các đơn khác nhau, Driver chưa có đơn và Driver thiếu profile. Đối chiếu với Dispatcher/Admin | `SM-REQ-07` |
 | Filter/pagination | Thử status, limit, offset, thứ tự và tổng số | `SM-REQ-08` |
+| Tra cứu địa chỉ | Mock provider và DB test. Kiểm chứng POST vẫn commit khi geocoding tắt, lỗi hoặc timeout | `SM-REQ-11`, `SM-AC-11` |
 | Quyền chi tiết | Thử chủ vận đơn, tài xế được gán, Dispatcher/Admin và người ngoài | `SM-REQ-09` |
 | Mapping response | Đối chiếu hình dạng JSON, thời gian, PostGIS latitude/longitude | `SM-REQ-10` |
 | Hiệu năng tạo vận đơn | Kiểm thử tải API tạo vận đơn trong kịch bản 20–50 request/giây theo Test Plan; đo p95, throughput, tỷ lệ lỗi và kiểm tra dữ liệu sau ghi | `NFR04`, `TC-NFR-04`; p95 ≤ 250 ms |

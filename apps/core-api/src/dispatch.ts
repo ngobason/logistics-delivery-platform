@@ -6,6 +6,14 @@ import { pool } from "./db";
 import { readShipment } from "./shipments";
 
 export const dispatchRouter = Router();
+
+function parseAvailableDriversPageInteger(value: unknown, defaultValue: number, min: number, max: number): number | null {
+  if (value === undefined) return defaultValue;
+  if (typeof value !== "string" || !/^(0|[1-9]\d*)$/.test(value)) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= min && number <= max ? number : null;
+}
+
 dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
   const secret = process.env.JWT_SECRET;
 
@@ -53,8 +61,14 @@ dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
     return;
   }
 
+  const client = await pool.connect().catch(() => null);
+  if (!client) {
+    res.status(503).json({ code: "DATABASE_UNAVAILABLE", message: "Database unavailable" });
+    return;
+  }
+
   try {
-    const actor = await pool.query(
+    const actor = await client.query(
       "SELECT role FROM users WHERE id = $1 AND is_active = TRUE",
       [actorId]
     );
@@ -75,25 +89,44 @@ dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
       return;
     }
 
-    const result = await pool.query(`
+    const limit = parseAvailableDriversPageInteger(req.query.limit, 20, 1, 100);
+    const offset = parseAvailableDriversPageInteger(req.query.offset, 0, 0, 2147483647);
+    if (limit === null || offset === null || Object.keys(req.query).some(key => key !== "limit" && key !== "offset")) {
+      res.status(400).json({ code: "INVALID_REQUEST", message: "Invalid limit, offset or query parameter" });
+      return;
+    }
+
+    // Count and page share one statement snapshot. Scalar aggregates still return a row for an empty page.
+    const result = await client.query(`
+      WITH eligible AS (
+        SELECT
+          d.id AS "driverId",
+          u.full_name AS "fullName",
+          d.vehicle_type AS "vehicleType",
+          d.license_plate AS "licensePlate",
+          d.availability_status AS "availabilityStatus"
+        FROM drivers d
+        JOIN users u ON u.id = d.user_id
+        WHERE d.availability_status = 'AVAILABLE'
+          AND u.role = 'DRIVER'
+          AND u.is_active = TRUE
+      ), page AS (
+        SELECT * FROM eligible
+        ORDER BY "fullName" ASC, "driverId" ASC
+        LIMIT $1 OFFSET $2
+      )
       SELECT
-        d.id AS "driverId",
-        u.full_name AS "fullName",
-        u.phone,
-        d.vehicle_type AS "vehicleType",
-        d.license_plate AS "licensePlate",
-        d.availability_status AS "availabilityStatus"
-      FROM drivers d
-      JOIN users u ON u.id = d.user_id
-      WHERE d.availability_status = 'AVAILABLE'
-        AND u.role = 'DRIVER'
-        AND u.is_active = TRUE
-      ORDER BY u.full_name ASC
-    `);
+        (SELECT COUNT(*) FROM eligible) AS total,
+        COALESCE(jsonb_agg(page ORDER BY page."fullName" ASC, page."driverId" ASC), '[]'::jsonb) AS data
+      FROM page
+    `, [limit, offset]);
+    const { data, total } = result.rows[0];
 
     res.status(200).json({
-      data: result.rows,
-      total: result.rowCount,
+      data,
+      total: Number(total),
+      limit,
+      offset,
     });
   } catch (error) {
     console.error("List available drivers failed:", error);
@@ -102,6 +135,8 @@ dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
       code: "INTERNAL_ERROR",
       message: "Could not list available drivers",
     });
+  } finally {
+    client.release();
   }
 });
 

@@ -12,7 +12,8 @@ Việc tạo vận đơn, cập nhật trạng thái sau khi nhận đơn, xử 
 
 | Nghiệp vụ | `DISPATCHER` | `ADMIN` | `CUSTOMER` / `DRIVER` |
 |---|---|---|---|
-| Xem danh sách vận đơn chờ phân công | Có | Có | Customer chỉ được xem vận đơn của mình; Driver không được gọi API danh sách chung |
+| Xem danh sách vận đơn chờ phân công | Có | Có | Qua API danh sách chung, Customer chỉ thấy đơn của mình và Driver chỉ thấy đơn được gán |
+| Xem danh sách tài xế khả dụng không cần GPS | Có | Có | Không |
 | Tìm tài xế khả dụng gần một tọa độ | Có | Có | Không |
 | Phân công tài xế cho vận đơn | Có | Không | Không |
 
@@ -24,8 +25,8 @@ Người gọi phải cung cấp JWT Bearer hợp lệ. Backend xác minh token 
 
 - **Đầu vào:** `GET /api/v1/shipments?status=CREATED`, tùy chọn `limit` và `offset`.
 - **Điều kiện:** Người dùng có quyền xem danh sách vận đơn.
-- **Đầu ra:** `data` chứa danh sách vận đơn, kèm `total`, `limit`, `offset`.
-- **Giới hạn:** `limit` từ 1 đến 100, mặc định 20; `offset` là số nguyên không âm, mặc định 0.
+- **Đầu ra:** `data` chứa danh sách vận đơn, kèm `total`, `limit`, `offset` và `role` từ DB.
+- **Giới hạn:** `limit` từ 1 đến 100, mặc định 20. `offset` từ 0 đến 2147483647, mặc định 0.
 
 ### 3.2. Tra cứu tài xế gần vị trí
 
@@ -54,6 +55,10 @@ Người gọi phải cung cấp JWT Bearer hợp lệ. Backend xác minh token 
 - **Đầu ra thành công:** `200 OK` với đối tượng `Shipment`, trong đó `driverId` được gán, `currentStatus = ASSIGNED`, `version` tăng 1 và `updatedAt` được cập nhật.
 - **Tác động nghiệp vụ:** Tài xế chuyển sang `BUSY`; lịch sử phân công và sự kiện để phát ra RabbitMQ được ghi nhận.
 
+### 3.4. Danh sách tài xế khả dụng
+
+`GET /api/v1/drivers/available` trả hồ sơ của tài xế `AVAILABLE` có tài khoản active với role DRIVER. Danh sách có phân trang, thứ tự ổn định và tổng số trước phân trang. Trang không có ứng viên trả `200` với `data` rỗng. Xem request và response công khai trong [OpenAPI](../../api/openapi.yaml).
+
 ## 4. Yêu cầu chức năng
 
 | Mã yêu cầu | Nội dung | Liên kết FRD |
@@ -68,6 +73,7 @@ Người gọi phải cung cấp JWT Bearer hợp lệ. Backend xác minh token 
 | `DP-REQ-08` | Phân công hợp lệ ghi một sự kiện `DRIVER_ASSIGNED` vào lịch sử và tạo Outbox Message trong cùng PostgreSQL transaction. | `FR-UC02-05` |
 | `DP-REQ-09` | Gửi lại cùng một lệnh với cùng `Idempotency-Key` không được tạo phân công hoặc sự kiện trùng; dùng lại khóa với nội dung lệnh khác bị từ chối. | `FR-UC02-06`, `FR-COM-08` |
 | `DP-REQ-10` | Yêu cầu đầu vào không hợp lệ, thiếu quyền hoặc xung đột nghiệp vụ phải trả lỗi phù hợp mà không làm thay đổi dữ liệu phân công. | `FR-UC02-03` đến `FR-UC02-06` |
+| `DP-REQ-11` | Dispatcher và Admin đang hoạt động có thể xem danh sách tài xế khả dụng có phân trang khi thiếu dữ liệu GPS. Danh sách chỉ trả các trường công khai của hồ sơ tài xế. | `FR-UC02-07` |
 
 ## 5. Quy tắc nghiệp vụ
 
@@ -118,3 +124,4 @@ Người gọi phải cung cấp JWT Bearer hợp lệ. Backend xác minh token 
 | `DP-AC-08` | Lệnh phân công hợp lệ, DB sẵn sàng | Commit transaction hoặc giả lập lỗi ghi | Thành công ghi shipment, driver, event, outbox đồng bộ; lỗi rollback | DP-REQ-07, DP-REQ-08 | TC-UC02-01, DP-TC-TX-01 |
 | `DP-AC-09` | Khóa idempotency đã dùng cho một lệnh | Gửi lại cùng lệnh hoặc lệnh khác | Cùng lệnh không ghi event mới; khác lệnh HTTP 409 | DP-REQ-09 | TC-UC02-06 |
 | `DP-AC-10` | Payload, JWT hoặc dữ liệu DB không thỏa điều kiện | Gửi lệnh phân công | Lỗi theo hợp đồng; transaction không tạo dữ liệu một phần | DP-REQ-10 | TC-UC02-02, TC-UC02-05 |
+| `DP-AC-11` | Có tài xế khả dụng, bận, offline và tài khoản inactive | Gọi available với nhiều vai trò, trang và query sai | Đúng quyền, chỉ trả ứng viên hợp lệ. Page và total nhất quán. Query sai `400`. ID hồ sơ dùng được cho assignment | DP-REQ-11 | TC-UC02-09 |

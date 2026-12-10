@@ -97,6 +97,27 @@ Các thao tác tạo vận đơn sử dụng `POST /api/v1/shipments` và header
 - **Kết quả mong đợi:** Transaction rollback; không còn bản ghi vận đơn, lịch sử và Outbox của thao tác thất bại.
 - **Bằng chứng:** Transaction log và truy vấn ba bảng.
 
+#### TC-UC01-09 — Validation legacy và độ chính xác lưu khối lượng
+
+- **Yêu cầu:** FR-UC01-03, AC-UC01-05. SM-AC-03, SM-AC-05, SM-AC-06.
+- **Tiền điều kiện và bước thực hiện:** Trong fixture Core DB, gửi dữ liệu legacy hợp lệ gồm địa chỉ/tên tối thiểu và điện thoại 20 ký tự hoặc số giả lập. Replay cùng khóa. Thử giá trị weight có ba chữ số thập phân, rồi thử số dương bị làm tròn về 0.
+- **Kết quả mong đợi:** Validation legacy và replay được giữ. Lưu weight theo hai chữ số thập phân. Constraint `23514` ở ca làm tròn về 0 trả `500` và rollback.
+- **Bằng chứng:** [Shipment integration](../../apps/core-api/test/shipments.integration.ts).
+
+#### TC-UC01-10 — Danh sách theo quyền và phân trang
+
+- **Yêu cầu:** FR-COM-02–04. SM-AC-07, SM-AC-08, IA-AC-07.
+- **Tiền điều kiện và bước thực hiện:** Tạo các Customer, Driver được gán, Driver chưa có đơn và Driver thiếu hồ sơ. Gọi list bằng bốn vai trò với status filter, limit/offset, giá trị sai và dữ liệu đồng thời điểm tạo.
+- **Kết quả mong đợi:** Phạm vi quyền áp dụng trước count/page. Role từ DB có cả ở trang rỗng. Driver thiếu hồ sơ nhận `403`. Query khai báo sai nhận `400`. Thứ tự ổn định.
+- **Bằng chứng:** [Shipment integration](../../apps/core-api/test/shipments.integration.ts).
+
+#### TC-UC01-11 — Reverse Geocoding và tính độc lập của POST shipment
+
+- **Yêu cầu:** FR-UC01-07, SM-AC-11, IA-AC-20 và [OpenAPI](../api/openapi.yaml).
+- **Tiền điều kiện và bước thực hiện:** Dùng DB fixture và mock fetch. Thử bốn role, token sai, inactive, tọa độ sai, provider disabled/invalid, thành công và lỗi. Khi lookup bị tắt, lỗi hoặc timeout, gửi POST hợp lệ với địa chỉ và tọa độ trực tiếp.
+- **Kết quả mong đợi:** Dùng role từ DB và error/header đúng contract. Request bị auth từ chối không gọi upstream hay tính quota. POST vẫn commit shipment/history/Outbox.
+- **Bằng chứng:** [Geocoding integration](../../apps/core-api/test/geocoding.integration.ts).
+
 ### 2.2. Phân công tài xế – UC02
 
 Phân công sử dụng `PATCH /api/v1/shipments/{shipmentId}/assignment`; truy vấn tài xế gần vị trí sử dụng `GET /api/v1/drivers/nearby`.
@@ -164,6 +185,13 @@ Phân công sử dụng `PATCH /api/v1/shipments/{shipmentId}/assignment`; truy 
 - **Dữ liệu và bước thực hiện:** P1 gọi GET nearby với latitude, longitude và radiusKm = 5.
 - **Kết quả mong đợi:** HTTP 200; D1 được trả nếu nằm trong bán kính; D2 và D3 bị loại. Không thay đổi phân công vận đơn.
 - **Bằng chứng:** Response, Redis Geo/Hash, trạng thái drivers trong DB.
+
+#### TC-UC02-09 — Danh sách tài xế khả dụng
+
+- **Yêu cầu:** FR-UC02-07, DP-AC-11, IA-AC-20.
+- **Tiền điều kiện và bước thực hiện:** Dùng fixture `driver()` trong DB cô lập. Tạo hồ sơ available, busy, offline và user inactive/sai role. Thử danh sách bằng nhiều vai trò, query sai, các trang khác nhau và lúc có cập nhật chưa commit. Dùng ID trả về cho assignment.
+- **Kết quả mong đợi:** Đúng quyền role DB, điều kiện, trường công khai và nullability. Page và total nhất quán. Kết quả dùng được với PATCH assignment của Dispatcher.
+- **Bằng chứng:** [Dispatch integration](../../apps/core-api/test/dispatch.integration.ts). Retest sau khi bỏ seed đạt 16/16 theo [Test Plan](Test-Plan.md).
 
 ### 2.3. Cập nhật trạng thái – UC03
 
@@ -696,6 +724,27 @@ Các kịch bản tạo lỗi được thực hiện trên môi trường cô l�
 - **Dữ liệu và bước thực hiện:** Ngắt đường truyền SSE rồi mở kết nối lại sau khi GPS tiếp tục cập nhật.
 - **Kết quả mong đợi:** Client nhận snapshot mới nhất, hiển thị stale đúng và không ghi đè bởi GPS cũ.
 - **Bằng chứng:** Stream capture và UI.
+
+#### TC-FT-07 — Geocoding deadline, quota, cache và cooldown
+
+- **Yêu cầu:** SM-REQ-11, SM-AC-11. Giới hạn trong [System Architecture](../architecture/System-Architecture.md).
+- **Tiền điều kiện và bước thực hiện:** Dùng mock provider và đồng hồ kiểm soát được để thử burst/refill, queue đầy, TTL/LRU, throttle, deadline và late settlement. Dùng fixture DB riêng để thử PostgreSQL statement timeout thật và client disconnect khi auth hoặc upstream đang chờ.
+- **Kết quả mong đợi:** Cache hit tính quota. Cooldown dừng upstream mới theo quy tắc. Job hủy không ghi cache, slot upstream giữ đến khi adapter settle. Auth pool thu hồi client.
+- **Bằng chứng:** [Service tests](../../apps/core-api/test/geocoding-service.test.ts), [Cache tests](../../apps/core-api/test/geocoding-cache.test.ts), [Geocoding integration](../../apps/core-api/test/geocoding.integration.ts).
+
+#### TC-FT-08 — Ownership và shutdown Core/Geocoding
+
+- **Yêu cầu:** Quy tắc vòng đời trong [System Architecture](../architecture/System-Architecture.md).
+- **Tiền điều kiện và bước thực hiện:** Compiled entry point, fixture DB cô lập và mock provider. Kiểm tra import, disabled entry point, active shutdown, quá mốc quan sát, rồi gửi SIGINT/SIGTERM mô phỏng lặp qua IPC.
+- **Kết quả mong đợi:** Khi import không mở listener hay kết nối DB. Entrypoint sở hữu đúng một Geocoding Runtime và một dedicated auth pool. Mỗi nhánh cleanup chạy một lần. Active request bị hủy. Sau 10 giây báo incomplete nếu vẫn pending. Slot giữ đến khi adapter settle và late result không vào cache. Child thành công tự thoát code 0.
+- **Bằng chứng:** [Runtime unit tests](../../apps/core-api/test/geocoding-runtime.test.ts), [Lifecycle suite](../../apps/core-api/test/geocoding-entrypoint.lifecycle.ts).
+
+#### TC-FT-09 — Fault injection khi shutdown
+
+- **Yêu cầu:** Báo lỗi riêng và tiếp tục cleanup độc lập theo [System Architecture](../architecture/System-Architecture.md).
+- **Tiền điều kiện và bước thực hiện:** Mock có kiểm soát: throw sau HTTP force-close, reject sau Core pool close và giữ nhánh Geocoding cleanup rồi reject sau mốc quan sát.
+- **Kết quả mong đợi:** Mỗi lỗi có diagnostic đã lọc, không có fatal marker. Các nhánh độc lập vẫn hoàn tất một lần. Incomplete tự nó không đặt exit code. Lỗi muộn vẫn được báo. Child lỗi tự thoát code 1.
+- **Bằng chứng:** [Lifecycle suite](../../apps/core-api/test/geocoding-entrypoint.lifecycle.ts), [fault injection preload](../../apps/core-api/test/helpers/geocoding-entrypoint-preload.cjs). Đây là signal mô phỏng trên Windows.
 
 ### 2.12. Hiệu năng và yêu cầu phi chức năng
 

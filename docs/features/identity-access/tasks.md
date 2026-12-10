@@ -79,11 +79,11 @@ npm run test:integration:gps
 **File liên quan:** `apps/core-api/src/shipments-list.ts`, `shipments-read.ts`, `shipments-history.ts`, `tracking-auth.ts` (GPS branch); `test/identity-access.integration.ts` (dự kiến).
 
 **Thực hiện:**
-1. Kiểm tra Customer list được lọc `customer_id=sub`, kể cả lọc status/limit/offset; Driver không được dùng API danh sách hiện có.
+1. Kiểm tra count và page đều áp dụng phạm vi Customer hoặc driver profile, kể cả khi lọc status/limit/offset. Driver thiếu hồ sơ nhận `403`. Có hồ sơ nhưng không có đơn nhận trang rỗng kèm role.
 2. Đối chiếu chi tiết/history và helper `authorizedShipment` với `customer_id`, `driver_user_id`.
 3. Viết test nhiều Customer và Driver để chặn IDOR, xác nhận 403 không trả recipient/GPS.
 
-**Kiểm thử:** `TC-SEC-02`, `TC-SEC-03`, `TC-UC06-04`.
+**Kiểm thử:** `TC-UC01-10` cho danh sách (`IA-AC-07`), `TC-SEC-02` và `TC-UC06-04` cho phạm vi đọc theo đối tượng của Customer (`IA-AC-08`), `TC-SEC-03` cho Driver (`IA-AC-09`).
 
 **Lệnh kiểm tra:** `npm run build`; integration test riêng với seed 2 Customer/2 Driver khi đã tạo.
 
@@ -238,19 +238,24 @@ npx tsx --test test/identity-access.integration.ts
 
 **Hoàn thành khi:** Toàn bộ ma trận quyền và bất biến không phát sinh ghi trái quyền được kiểm chứng bằng test/response/DB trong môi trường cô lập.
 
+### IA-TASK-10 – Kiểm chứng quyền tra cứu tài xế và địa chỉ
+
+Đối chiếu `IA-REQ-15`, `IA-AC-20` với [OpenAPI](../../api/openapi.yaml). Dùng `dispatch.integration.ts` và `geocoding.integration.ts` để thử bốn vai trò với JWT hợp lệ, token chứa role khác DB và tài khoản inactive. Kiểm tra request Geocoding bị từ chối bởi auth không gọi upstream hoặc tính quota.
+
 ## 4. Ma trận truy vết
 
 | Task | Requirement | Acceptance Criteria | Kịch bản test |
 |---|---|---|---|
 | `IA-TASK-01` | `IA-REQ-01`–`IA-REQ-03` | `IA-AC-01`–`IA-AC-04` | `TC-SEC-01`, `TC-SEC-02` |
 | `IA-TASK-02` | `IA-REQ-04` | `IA-AC-05`, `IA-AC-06` | `TC-UC01-01`, `TC-UC01-02`, `TC-UC01-04`, `TC-UC01-07` |
-| `IA-TASK-03` | `IA-REQ-05`, `IA-REQ-06` | `IA-AC-07`–`IA-AC-09` | `TC-SEC-02`, `TC-SEC-03`, `TC-UC06-04` |
+| `IA-TASK-03` | `IA-REQ-05`, `IA-REQ-06` | `IA-AC-07`–`IA-AC-09` | `TC-UC01-10` (list), `TC-SEC-02` và `TC-UC06-04` (Customer), `TC-SEC-03` (Driver) |
 | `IA-TASK-04` | `IA-REQ-07`, `IA-REQ-08` | `IA-AC-10`, `IA-AC-11` | `TC-UC02-05`, `TC-UC03-03` |
 | `IA-TASK-05` | `IA-REQ-09` | `IA-AC-12`, `IA-AC-13` | `TC-UC04-05`, `TC-SEC-03` |
 | `IA-TASK-06` | `IA-REQ-10` | `IA-AC-14` | Nearby role matrix |
 | `IA-TASK-07` | `IA-REQ-06`, `IA-REQ-11` | `IA-AC-08`, `IA-AC-09`, `IA-AC-15` | `TC-SEC-04` |
 | `IA-TASK-08` | `IA-REQ-12`–`IA-REQ-14` | `IA-AC-16`–`IA-AC-18` | `TC-SEC-01`–`TC-SEC-05` |
-| `IA-TASK-09` | `IA-REQ-01`–`IA-REQ-14` | `IA-AC-01`–`IA-AC-19` | Security regression |
+| `IA-TASK-09` | `IA-REQ-01`–`IA-REQ-15` | `IA-AC-01`–`IA-AC-20` | Security regression |
+| `IA-TASK-10` | `IA-REQ-15` | `IA-AC-20` | `TC-UC02-09`, `TC-UC01-11` |
 
 ## 5. Điều kiện nghiệm thu feature
 

@@ -8,7 +8,7 @@ import { pool } from "./db";
 export const shipmentsRouter = Router();
 
 const location = z.strictObject({
- address: z.string().trim().min(1),
+  address: z.string().trim().min(1),
   coordinates: z.strictObject({
     latitude: z.number().min(-90).max(90),
     longitude: z.number().min(-180).max(180),
@@ -17,7 +17,7 @@ const location = z.strictObject({
 
 const createShipmentSchema = z.strictObject({
   customerId: z.uuid().optional(),
- recipientName: z.string().trim().min(1).max(150),
+  recipientName: z.string().trim().min(1).max(150),
   recipientPhone: z.string().trim().min(1).max(20),
   pickup: location,
   dropoff: location,
