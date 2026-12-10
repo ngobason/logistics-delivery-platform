@@ -900,6 +900,19 @@ ETA được tính theo công thức/quy tắc dựa trên khoảng cách, tốc
 - **Kết quả mong đợi:** Không tiếp tục phát cảnh báo nguy cơ trễ mới cho vận đơn kết thúc; dữ liệu lịch sử giao hàng không bị thay đổi.
 - **Bằng chứng:** Trạng thái, ETA và dữ liệu lịch sử.
 
+##### Đối chiếu kiểm thử Backend ETA và đánh giá trễ
+
+| Kiểm thử hiện có | Acceptance Criteria và Test Case | Phạm vi bằng chứng |
+|---|---|---|
+| [Công thức và làm tròn thời gian](../../apps/core-api/test/eta-estimation.test.ts#L7) | `ETA-AC-09`, `TC-ETA-01` | Đồng hồ cố định, khoảng cách và tốc độ đầu vào xác định. |
+| [Khoảng cách bằng 0 và biên tốc độ](../../apps/core-api/test/eta-estimation.test.ts#L13) | `ETA-AC-07`, `ETA-AC-09`, `TC-ETA-01` | Chấp nhận 5 và 120 km/h. Khoảng cách bằng 0 cho thời gian bằng 0. Phần chọn mẫu GPS thuộc GPS Processing. |
+| [Tốc độ không dùng được](../../apps/core-api/test/eta-estimation.test.ts#L19) | `ETA-AC-08`, `TC-ETA-02` | Tốc độ thiếu hoặc không hợp lệ cho ETA `null`. |
+| [Khoảng cách/thời điểm không dùng được](../../apps/core-api/test/eta-estimation.test.ts#L25) | `ETA-AC-06`, `ETA-AC-09`, `ETA-TC-DISTANCE-01` | Kiểm tra dữ liệu số và thời điểm của hàm thuần. |
+| [Live ETA and warnings on authorized reads](../../apps/core-api/test/shipments.integration.ts#L324) | `ETA-AC-01/02/04/08/10`, `DE-AC-11/12/14/15/17`. Bằng chứng khoảng cách đến điểm giao cho `ETA-AC-05` và quyền đọc Shipment cho `ETA-AC-16`. | HTTP/PostGIS với GPS fixture đã commit. Bao phủ ETA và cờ trên GET danh sách/chi tiết, loại GPS không phù hợp, quyền truy cập, thứ tự/phân trang và giữ nguyên dữ liệu nghiệp vụ. |
+| [Late-delivery unit tests](../../apps/core-api/test/late-delivery.test.ts#L1) | `ETA-AC-11/12/13`, `TC-ETA-03`, `TC-ETA-04` | Tái sử dụng sáu kiểm thử quy tắc deadline và trạng thái. |
+
+Bằng chứng thực thi cục bộ nằm trong [Test Plan](Test-Plan.md#kết-quả-kiểm-thử-eta-và-đánh-giá-trễ). GPS ingestion thật, Tracking REST/SSE, hiển thị Frontend và Late Risk Notification thuộc các lượt tích hợp còn mở.
+
 ### 2.14. Luồng end-to-end
 
 Thực hiện trên bộ dữ liệu nhất quán, với Core API, PostgreSQL, RabbitMQ, Redis, các Workers và giao diện được khởi chạy cùng nhau.

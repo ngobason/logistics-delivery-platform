@@ -241,11 +241,21 @@ Authorization: Bearer <access_token>
 }
 ```
 
-`data` chứa mảng đối tượng `Shipment`. Kết quả sắp xếp theo `createdAt` giảm dần, tiếp theo `id` giảm dần. `total` đếm sau khi áp dụng quyền và `status`, trước phân trang. `role` lấy từ tài khoản active trong DB, kể cả khi trang rỗng. Giá trị sai, rỗng hoặc lặp của tham số đã khai báo trả `400 INVALID_REQUEST`.
+`data` chứa mảng kết quả đọc vận đơn theo schema `ShipmentRead` và giữ các trường bắt buộc của danh sách. Kết quả sắp xếp theo `createdAt` giảm dần, tiếp theo `id` giảm dần. `total` đếm sau khi áp dụng quyền và `status`, trước phân trang. `role` lấy từ tài khoản active trong DB, kể cả khi trang rỗng. Giá trị sai, rỗng hoặc lặp của tham số đã khai báo trả `400 INVALID_REQUEST`.
+
+**ETA và đánh giá trễ cho cả danh sách và chi tiết**
+
+| Trường bắt buộc | Ý nghĩa |
+|---|---|
+| `estimatedDeliveryAt` | Thời điểm giao dự kiến, dạng date-time hoặc `null`. Chỉ tính khi vận đơn `IN_TRANSIT` có GPS còn mới, đúng tài xế và vận đơn, cùng các đầu vào hợp lệ. GPS thiếu, cũ hoặc không dùng được trả `null`. Hai API đọc không dùng ETA đã lưu làm dự phòng. Đây là ước lượng theo khoảng cách đường thẳng địa lý. Quãng đường thực tế có thể dài hơn. |
+| `lateRisk` | Boolean. Với vận đơn chưa kết thúc có hạn cam kết, cờ bật khi ETA trả trong cùng phản hồi sau hạn. |
+| `isOverdue` | Boolean. Với vận đơn chưa kết thúc có hạn cam kết, cờ bật khi thời điểm đánh giá của server sau hạn, kể cả khi ETA là `null`. Hai cờ có thể cùng bằng `true`. |
+
+Phản hồi lệnh tạo, phân công và cập nhật trạng thái giữ ngữ nghĩa các trường đã lưu. Tracking REST/SSE tiếp tục trả ETA đã lưu trong khi chờ tích hợp riêng.
 
 ### 4.3. Chi tiết vận đơn – `GET /api/v1/shipments/{shipmentId}`
 
-**Quyền:** Khách hàng sở hữu, tài xế được phân công, `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`, một đối tượng `Shipment`.
+**Quyền:** Khách hàng sở hữu, tài xế được phân công, `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`, một đối tượng `ShipmentRead` với ETA và hai cờ đánh giá khi đọc như mục 4.2.
 
 `shipmentId` bắt buộc là UUID. Nếu không tồn tại, API trả `404 NOT_FOUND`; nếu người gọi không có quyền xem, trả `403 FORBIDDEN`.
 

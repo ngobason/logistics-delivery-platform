@@ -1,11 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import test from "node:test";
-import { createCoreHarness, expectError, shipmentBody, type ShipmentPage } from "./helpers/core-integration";
+import { createCoreHarness, expectError, shipmentBody, type ApiResponse, type Shipment, type ShipmentPage } from "./helpers/core-integration";
+
+type ShipmentRead = Shipment & { isOverdue: boolean };
+type ShipmentReadPage = Omit<ShipmentPage, "data"> & { data: ShipmentRead[] };
 
 // SM-T07 / SM-AC-01..10. All assertions use real HTTP and PostgreSQL/PostGIS.
 test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
   const h = await createCoreHarness(t);
+  await h.db.query(await readFile(resolve(__dirname, "../../../database/migrations/002_gps_tracking.sql"), "utf8"));
   const customer = await h.actor("CUSTOMER");
   const dispatcher = await h.actor("DISPATCHER");
   const admin = await h.actor("ADMIN");
@@ -242,11 +248,11 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
 
       const second = await h.request<ShipmentPage>("GET", path, secondDriver);
       assert.equal(second.status, 200);
-      assert.deepEqual(second.body, { data: [secondAssigned], total: 1, limit: 20, offset: 0, role: "DRIVER" });
+      assert.deepEqual(second.body, { data: [{ ...secondAssigned, isOverdue: false }], total: 1, limit: 20, offset: 0, role: "DRIVER" });
 
       const assigned = await h.request<ShipmentPage>("GET", `${path}?status=ASSIGNED`, firstDriver);
       assert.equal(assigned.status, 200);
-      assert.deepEqual(assigned.body, { data: [firstAssigned], total: 1, limit: 20, offset: 0, role: "DRIVER" });
+      assert.deepEqual(assigned.body, { data: [{ ...firstAssigned, isOverdue: false }], total: 1, limit: 20, offset: 0, role: "DRIVER" });
 
       const pastEnd = await h.request<ShipmentPage>("GET", `${path}?status=ASSIGNED&limit=1&offset=1`, firstDriver);
       assert.equal(pastEnd.status, 200);
@@ -254,7 +260,7 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
 
       const terminal = await h.request<ShipmentPage>("GET", `${path}?status=DELIVERED`, firstDriver);
       assert.equal(terminal.status, 200);
-      assert.deepEqual(terminal.body, { data: [delivered.body], total: 1, limit: 20, offset: 0, role: "DRIVER" });
+      assert.deepEqual(terminal.body, { data: [{ ...delivered.body, isOverdue: false }], total: 1, limit: 20, offset: 0, role: "DRIVER" });
 
       const empty = await h.request<ShipmentPage>("GET", path, idleDriver);
       assert.equal(empty.status, 200);
@@ -304,7 +310,7 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
     for (const user of [customer, candidate, dispatcher, admin]) {
       const detail = await h.request("GET", path, user);
       assert.equal(detail.status, 200);
-      assert.deepEqual(detail.body, shipment);
+      assert.deepEqual(detail.body, { ...shipment, isOverdue: false });
     }
     for (const user of [await h.actor("CUSTOMER"), await h.driver()]) {
       expectError(await h.request("GET", path, user), 403, "FORBIDDEN");
@@ -313,5 +319,160 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
     expectError(await h.request("GET", "/api/v1/shipments/invalid", customer), 400, "INVALID_REQUEST");
     expectError(await h.request("GET", `/api/v1/shipments/${randomUUID()}`, customer), 404, "NOT_FOUND");
     assert.deepEqual(await h.state(shipment.id), before);
+  });
+
+  await t.test("ETA-AC-01/02/04/08/10 and DE-AC-11/12/14/15/17: live ETA and warnings on authorized reads", async st => {
+    const path = "/api/v1/shipments";
+    const owner = await h.actor("CUSTOMER");
+    const past = "2000-01-01T00:00:00Z";
+    const storedEta = "1999-01-01T00:00:00.000Z";
+    const scenarios = [
+      { name: "late", promise: "future", gps: "fresh", eta: true, lateRisk: true, isOverdue: false },
+      { name: "overdue", promise: "past", gps: "missing", eta: false, lateRisk: false, isOverdue: true },
+      { name: "both", promise: "past", gps: "fresh", eta: true, lateRisk: true, isOverdue: true },
+      { name: "no promise", promise: null, gps: "fresh", eta: true, lateRisk: false, isOverdue: false },
+      { name: "stale", promise: "past", gps: "stale", eta: false, lateRisk: false, isOverdue: true },
+      { name: "future", promise: "past", gps: "future", eta: false, lateRisk: false, isOverdue: true },
+      { name: "other shipment", promise: "past", gps: "other-shipment", eta: false, lateRisk: false, isOverdue: true },
+      { name: "driver only", promise: "past", gps: "driver-only", eta: false, lateRisk: false, isOverdue: true },
+      { name: "previous driver", promise: "past", gps: "wrong-driver", eta: false, lateRisk: false, isOverdue: true },
+      { name: "unusable speed", promise: "future", gps: "zero-speed", eta: false, lateRisk: false, isOverdue: false },
+      { name: "invalid coordinates", promise: "future", gps: "bad-coordinates", eta: false, lateRisk: false, isOverdue: false },
+      { name: "before pickup", promise: "future", gps: "fresh", status: "ASSIGNED", eta: false, lateRisk: false, isOverdue: false },
+      { name: "delivered", promise: "past", gps: "fresh", status: "DELIVERED", eta: false, lateRisk: false, isOverdue: false },
+      { name: "failed", promise: "past", gps: "fresh", status: "FAILED_DELIVERY", eta: false, lateRisk: false, isOverdue: false },
+    ] as const;
+    const cases: (typeof scenarios[number] & { shipment: Shipment })[] = [];
+
+    for (const scenario of scenarios) {
+      const driver = await h.driver();
+      const status = "status" in scenario ? scenario.status : "IN_TRANSIT";
+      let shipment = status === "ASSIGNED"
+        ? await h.assign(await h.createShipment(owner), driver, dispatcher)
+        : await h.inTransit(owner, driver, dispatcher);
+      await h.db.query("UPDATE shipments SET estimated_delivery_at = $1, late_risk = $2 WHERE id = $3",
+        [storedEta, !scenario.lateRisk, shipment.id]);
+      if (status === "DELIVERED" || status === "FAILED_DELIVERY") {
+        const terminal = await h.request("PATCH", `${path}/${shipment.id}/status`, driver, {
+          newStatus: status, expectedVersion: shipment.version,
+          ...(status === "FAILED_DELIVERY" ? { reason: "Test reason" } : {}),
+        });
+        assert.equal(terminal.status, 200);
+        assert.equal(terminal.body.currentStatus, status);
+        assert.equal(terminal.body.lateRisk, true);
+        assert.equal(terminal.body.estimatedDeliveryAt, storedEta);
+        assert.equal(Object.hasOwn(terminal.body, "isOverdue"), false);
+        shipment = terminal.body;
+      }
+      cases.push({ ...scenario, shipment });
+    }
+
+    const otherDriver = await h.driver();
+    const now = Date.now() + 1000;
+    const futurePromise = new Date(now + 90_000);
+    const lateId = cases[0].shipment.id;
+    for (const { gps, promise, shipment } of cases) {
+      await h.db.query("UPDATE shipments SET promised_delivery_at = $1 WHERE id = $2",
+        [promise === "future" ? futurePromise : promise === "past" ? past : null, shipment.id]);
+      if (gps === "missing") continue;
+      if (gps === "stale") {
+        await h.db.query("UPDATE shipments SET created_at = $1 WHERE id = $2", [new Date(now - 120_000), shipment.id]);
+      }
+
+      // Supply the committed GPS ledger and projection that the production worker writes.
+      const eventId = randomUUID();
+      const driverId = gps === "wrong-driver" ? otherDriver.driverId : shipment.driverId;
+      const shipmentId = gps === "other-shipment" ? lateId : gps === "driver-only" ? null : shipment.id;
+      const terminalAt = shipment.currentStatus === "FAILED_DELIVERY" ? shipment.updatedAt : shipment.deliveredAt;
+      const measuredAt = gps === "stale" ? now - 60_000 : gps === "future" ? now + 10_000 : now - 500;
+      const recordedAt = terminalAt ?? new Date(measuredAt).toISOString();
+      const receivedAt = new Date(now).toISOString();
+      const data = {
+        latitude: 21.05, longitude: gps === "bad-coordinates" ? "invalid-longitude" : 105.8142,
+        speedKmh: gps === "zero-speed" ? 0 : 36, recordedAt, sequenceNumber: 1,
+      };
+      await h.db.query(
+        `WITH committed AS (
+           INSERT INTO gps_processed_events (event_id, driver_id, payload)
+           VALUES ($1, $2, $5::jsonb) RETURNING event_id, driver_id
+         )
+         INSERT INTO driver_latest_locations (driver_id, event_id, shipment_id, recorded_at, sequence_number, payload)
+         SELECT driver_id, event_id, $3, $4, 1, $6::jsonb FROM committed`,
+        [eventId, driverId, shipmentId, recordedAt,
+          JSON.stringify({ eventId, eventType: "DRIVER_LOCATION_RECORDED", schemaVersion: 1, driverId, shipmentId, receivedAt, data }),
+          JSON.stringify({ ...data, eventId, driverId, shipmentId, receivedAt })],
+      );
+    }
+
+    // Freeze only Date so network timeouts and database I/O keep their real timing.
+    st.mock.timers.enable({ apis: ["Date"], now });
+    const snapshot = () => Promise.all(cases.map(({ shipment }) => h.state(shipment.id)));
+    const gpsSnapshot = async () => ({
+      latest: (await h.db.query("SELECT * FROM driver_latest_locations ORDER BY driver_id")).rows,
+      ledger: (await h.db.query("SELECT * FROM gps_processed_events ORDER BY event_id")).rows,
+      history: (await h.db.query("SELECT * FROM driver_location_history ORDER BY recorded_at, id")).rows,
+    });
+    const before = await snapshot();
+    const counts = await h.counts();
+    const beforeGps = await gpsSnapshot();
+
+    const client = await h.applicationPool.connect();
+    const connect = st.mock.method(h.applicationPool, "connect", async () => client);
+    const query = st.mock.method(client, "query");
+    const release = st.mock.method(client, "release");
+    let list: ApiResponse<ShipmentReadPage>;
+    try {
+      list = await h.request<ShipmentReadPage>("GET", `${path}?limit=100`, dispatcher);
+    } finally {
+      connect.mock.restore();
+      query.mock.restore();
+      release.mock.restore();
+      if (release.mock.callCount() === 0) client.release();
+    }
+    assert.equal(list.status, 200);
+    assert.equal(list.body.role, "DISPATCHER");
+    assert.equal(list.body.total, counts.shipments);
+    const etaQueries = query.mock.calls.filter(({ arguments: [sql] }) =>
+      typeof sql === "string" && sql.includes("driver_latest_locations"));
+    assert.equal(etaQueries.length, 1);
+    for (const { name, shipment: { id }, eta, lateRisk, isOverdue } of cases) {
+      const row = list.body.data.find(s => s.id === id);
+      assert.ok(row, name);
+      const detail = await h.request<ShipmentRead>("GET", `${path}/${id}`, dispatcher);
+      assert.equal(detail.status, 200);
+      const { estimatedDeliveryAt: detailEta, ...detailFields } = detail.body;
+      const { estimatedDeliveryAt: listEta, ...listFields } = row;
+      assert.deepEqual(detailFields, listFields, name);
+      assert.deepEqual({ lateRisk: row.lateRisk, isOverdue: row.isOverdue }, { lateRisk, isOverdue }, name);
+      for (const timestamp of [listEta, detailEta]) {
+        if (eta) {
+          assert.ok(timestamp && timestamp.endsWith("Z"), name);
+          const duration = Date.parse(timestamp) - now;
+          // About 1.8 km at 36 km/h, with room for geographic distance differences.
+          assert.ok(duration >= 170_000 && duration <= 190_000, `${name}: ${timestamp}`);
+        } else {
+          assert.equal(timestamp, null, name);
+        }
+      }
+    }
+
+    const page = await h.request<ShipmentReadPage>("GET", `${path}?limit=2&offset=1`, dispatcher);
+    assert.equal(page.status, 200);
+    assert.equal(page.body.total, counts.shipments);
+    assert.deepEqual(page.body.data.map(s => s.id), list.body.data.slice(1, 3).map(s => s.id));
+
+    const forgedRole = h.sign(customer.id, { role: "DISPATCHER" });
+    const outsideList = await h.request<ShipmentReadPage>("GET", `${path}?limit=100`, forgedRole);
+    assert.equal(outsideList.status, 200);
+    assert.equal(outsideList.body.role, "CUSTOMER");
+    const assessmentIds = new Set(cases.map(({ shipment }) => shipment.id));
+    assert.ok(outsideList.body.data.every(s => !assessmentIds.has(s.id)));
+    const outsideDetail = await h.request<unknown>("GET", `${path}/${lateId}`, forgedRole);
+    assert.equal(outsideDetail.status, 403);
+    assert.deepEqual(outsideDetail.body, { code: "FORBIDDEN", message: "Insufficient permissions" });
+
+    assert.deepEqual(await snapshot(), before);
+    assert.deepEqual(await h.counts(), counts);
+    assert.deepEqual(await gpsSnapshot(), beforeGps);
   });
 });

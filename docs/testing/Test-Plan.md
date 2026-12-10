@@ -375,6 +375,30 @@ Status và Core Integration gọi HTTP với PostgreSQL/PostGIS cô lập. Unit 
 
 Trước khi nghiệm thu phát hành, cây tích hợp cuối phải chứa `DE-F01` và được xác minh lại. Late Risk và Overdue thuộc C1.2.4. Nghiệm thu GPS, Frontend, Notification và triển khai Cloud vẫn theo các luồng tích hợp riêng.
 
+### Kết quả kiểm thử ETA và đánh giá trễ
+
+Ngày 10/12/2026, người dùng kiểm thử độc lập working tree chưa commit trên nhánh `feature/core-delivery-exceptions`, HEAD `ae882d7b568d5a6c97072b49250180fdd572d503`. Kết quả này áp dụng cho Backend cục bộ, kèm ba sửa đổi Failed Delivery đã được chấp nhận. [Đối chiếu Acceptance Criteria](Test-Cases.md#đối-chiếu-kiểm-thử-backend-eta-và-đánh-giá-trễ)
+
+| Phạm vi | Kiểm tra tại `apps/core-api` | Kết quả | Thời lượng |
+|---|---|---|---|
+| Có mục tiêu | Typecheck integration | PASS | |
+| Có mục tiêu | ETA calculator unit | **4/4 PASS** | |
+| Có mục tiêu | Late delivery unit | **6/6 PASS** | |
+| Có mục tiêu | Shipment HTTP/PostGIS | **18/18 PASS** | |
+| Tổng có mục tiêu | Node test runner | **28/28 PASS** | **3803.2799 ms** |
+| Hồi quy đầy đủ | Build và production typecheck | PASS | |
+| Hồi quy đầy đủ | Unit | **220/220 PASS** | **3303.5911 ms** |
+| Hồi quy đầy đủ | Core integration | **77/77 PASS** | **20599.6193 ms** |
+| Hồi quy đầy đủ | Geocoding entry-point lifecycle | **8/8 PASS** | **32458.5789 ms** |
+| Tổng hồi quy đầy đủ | Node test runner | **305/305 PASS** | **56361.7893 ms** |
+| Kiểm tra tĩnh | `git diff --check` | PASS | |
+
+Số đếm của Node gồm parent test. Lượt có mục tiêu được ghi riêng. Hồi quy đầy đủ tăng từ 300 lên 305 so với bằng chứng Failed Delivery, gồm bốn unit ETA và một subtest Shipment đọc ETA/đánh giá trễ. Số fail, cancelled, skipped và todo đều bằng 0.
+
+Unit ETA dùng thời điểm xác định. HTTP/PostGIS dùng bản ghi GPS fixture đã commit. Geocoding dùng mock provider. [Ca nhận signal nhiều lần](../../apps/core-api/test/geocoding-entrypoint.lifecycle.ts#L490) xác nhận runtime, service, pool Geocoding và pool Core mỗi thành phần được dọn đúng một lần, không có fatal rejection và tiến trình thoát mã 0.
+
+Chờ kiểm chứng GPS ingestion thật đến ETA trên cây tích hợp PR15 Backend/GPS/Frontend và xác nhận ETA trên Tracking REST/SSE với SV02. SV04 còn phần hiển thị hạn cam kết, ETA, cờ trễ, Business History và ngoại lệ. Late Risk Notification thuộc UC08. Notification v2, C3 nghiệm thu cục bộ toàn hệ thống, C4 AI ETA và Stage D triển khai Cloud vẫn mở. Các lượt kiểm thử trên ghi nhận hành vi chức năng, chưa đo độ chính xác ETA hoặc hiệu năng.
+
 Một lượt thực thi Test Case được ghi nhận với các trường: `Test Case ID`, phiên bản ứng dụng, môi trường, thời gian chạy, dữ liệu đầu vào, kết quả thực tế, trạng thái `PASS`/`FAIL`/`BLOCKED`, bằng chứng và mã lỗi liên quan (nếu có).
 
 Các mức độ lỗi được phân loại như sau:

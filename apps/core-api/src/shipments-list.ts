@@ -2,6 +2,8 @@ import { Router } from "express";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { pool } from "./db";
+import { evaluateLateDelivery } from "./late-delivery";
+import { readLiveShipmentEtas } from "./shipments-read";
 
 export const shipmentsListRouter = Router();
 
@@ -133,6 +135,10 @@ if (role === "DRIVER") {
       pageValues
     );
 
+    const now = new Date();
+    const etas = await readLiveShipmentEtas(client, rowsResult.rows.map(s => ({
+      id: s.id, driverId: s.driver_id, currentStatus: s.current_status,
+    })), now);
     const data = rowsResult.rows.map((s) => ({
       id: s.id,
       trackingCode: s.tracking_code,
@@ -150,9 +156,13 @@ if (role === "DRIVER") {
       },
       weightKg: Number(s.weight_kg),
       currentStatus: s.current_status,
-      estimatedDeliveryAt: s.estimated_delivery_at?.toISOString() ?? null,
+      estimatedDeliveryAt: etas.get(s.id)?.toISOString() ?? null,
       promisedDeliveryAt: s.promised_delivery_at?.toISOString() ?? null,
-      lateRisk: s.late_risk,
+      ...evaluateLateDelivery({
+        currentStatus: s.current_status,
+        estimatedDeliveryAt: etas.get(s.id) ?? null,
+        promisedDeliveryAt: s.promised_delivery_at,
+      }, now),
       version: s.version,
       createdAt: s.created_at.toISOString(),
       updatedAt: s.updated_at.toISOString(),

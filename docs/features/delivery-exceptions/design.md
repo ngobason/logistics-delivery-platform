@@ -7,7 +7,7 @@ Delivery Exceptions phối hợp **cập nhật trạng thái nghiệp vụ** th
 | Thành phần | Trách nhiệm | Nguồn mã/hợp đồng |
 |---|---|---|
 | Status Router | JWT/RBAC, xác thực payload, idempotency, version/state, transaction giao thất bại | `apps/core-api/src/status.ts` |
-| Shipment Reader | Ánh xạ trạng thái, ETA, hạn cam kết, cờ `lateRisk` của Shipment | `apps/core-api/src/shipments.ts` (`readShipment`) |
+| Shipment Reader | Trả ETA tính khi đọc và hai cờ trễ trong GET danh sách/chi tiết. Phản hồi lệnh dùng trường đã lưu. | `apps/core-api/src/shipments-list.ts`, `apps/core-api/src/shipments-read.ts`, `apps/core-api/src/shipments.ts` |
 | Late Assessment | Tính `{ lateRisk, isOverdue }` theo mốc thời gian mà không ghi DB | `apps/core-api/src/late-delivery.ts` |
 | History Router | Đọc `shipment_events`, bao gồm `reason` của `FAILED_DELIVERY` | `apps/core-api/src/shipments-history.ts` |
 | PostgreSQL | Dữ liệu vận đơn, users/drivers, sự kiện và Outbox | `database/migrations/001_initial_schema.sql` |
@@ -162,11 +162,10 @@ else:
 
 ### 4.2. Ranh giới với ETA và thông báo
 
-- `estimatedDeliveryAt` có thể do feature ETA Estimation cung cấp. Không đưa thuật toán định tuyến/GPS vào UC07; khi ETA chưa có, phép đánh giá vẫn hỗ trợ nhận biết `isOverdue` bằng hạn cam kết.
-- `shipments.late_risk` là giá trị được đọc qua `readShipment`; để phản ánh đánh giá mới một cách tự động cần một **quyết định tích hợp** về thời điểm đánh giá, nơi cập nhật DB, cách xử lý cạnh tranh và giao diện hiển thị. Không mặc định phép gọi hàm thuần tự lưu cờ.
-- `isOverdue` là kết quả của logic đánh giá, không phải trường đã được khai báo trong Shipment response. Nếu cần công khai nó, phải thống nhất với hợp đồng API và quyền đọc trước khi thay đổi response.
-- UC08 nhận business event qua Outbox/Notification Worker theo hợp đồng đã chốt; cảnh báo trễ riêng không được tự đặt routing key, message schema, ngưỡng gửi lặp hoặc provider.
-- Dispatcher tra cứu lý do qua `/history` và trạng thái qua các API đọc vận đơn. Việc hiển thị kết quả đánh giá trễ phải sử dụng giao diện tích hợp đã được duyệt, có kiểm tra quyền theo đối tượng.
+- GET danh sách và chi tiết Shipment đánh giá sau khi kiểm tra quyền đọc. `lateRisk` dùng chính ETA trực tiếp từ ETA Estimation trả trong phản hồi. Khi ETA là `null`, `isOverdue` vẫn dùng thời điểm đánh giá của server và hạn cam kết. Cả hai cờ có thể cùng bật.
+- Luồng đọc không cập nhật `shipments.late_risk`, ETA đã lưu, trạng thái, phiên bản, `updated_at`, History hoặc Outbox. Phản hồi lệnh giữ ngữ nghĩa đã lưu và không thêm `isOverdue`.
+- UC08 nhận business event qua Outbox/Notification Worker theo hợp đồng đã chốt. Cảnh báo trễ qua Notification còn chờ tích hợp riêng.
+- Dispatcher tra cứu lý do qua `/history` và trạng thái qua các API đọc vận đơn có kiểm tra quyền theo đối tượng.
 
 ## 5. Sơ đồ tuần tự
 
@@ -213,9 +212,9 @@ sequenceDiagram
 
 ```mermaid
 sequenceDiagram
-    participant Source as Authorized shipment/ETA source
+    participant Source as Authorized Shipment GET
     participant Assessment as LateDeliveryAssessment
-    participant Consumer as Approved dashboard/notification integration
+    participant Consumer as Shipment response
     Source->>Assessment: currentStatus, estimatedDeliveryAt, promisedDeliveryAt, now
     Assessment->>Assessment: terminal/deadline check
     Assessment->>Assessment: ETA > deadline; now > deadline

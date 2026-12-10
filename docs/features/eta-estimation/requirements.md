@@ -29,14 +29,16 @@ ETA không đưa ra API ghi mới cho các actor ở trên. Thời điểm giao 
 | `currentStatus` | Enum vận đơn hiện hành | `shipments.current_status` | Không tính/cập nhật ETA mới khi `DELIVERED` hoặc `FAILED_DELIVERY` |
 | `latitude`, `longitude` | Number, độ | Vị trí GPS mới nhất đã được chấp nhận | Hợp lệ về tọa độ và còn mới theo quy tắc độ mới Tracking |
 | `recordedAt`, `sequenceNumber` | ISO datetime, integer | GPS Processing | Xác định dữ liệu mới nhất; không cho điểm cũ ghi đè kết quả từ điểm mới |
-| `speedKmh` | Number hoặc `null`, km/h | GPS hợp lệ | Chỉ dùng nếu hữu hạn, dương và tin cậy; dữ liệu thiếu/0 cần phương án ước lượng/dự phòng đã cấu hình |
+| `speedKmh` | Number hoặc `null`, km/h | GPS hợp lệ | Chỉ dùng nếu hữu hạn, dương và tin cậy. Khi thiếu hoặc không dùng được, áp dụng phương án dự phòng đã duyệt nếu có, hoặc trả không khả dụng. |
 | GPS history | Các điểm GPS hợp lệ có thời gian | `driver_location_history` | Có thể dùng để tính vận tốc ước lượng khi đủ dữ liệu; không dùng cặp điểm trùng thời gian |
 | `dropoff_geom` | `GEOGRAPHY(POINT,4326)` | `shipments` | Điểm giao chuẩn tắc của vận đơn |
 | Khoảng cách ước lượng | Mét, không âm | Tính toán không gian / nguồn định tuyến đã được chấp thuận | Phải nêu được nguồn và quy tắc điều chỉnh; không xem đoạn thẳng là tuyến đường thực tế |
 | `promisedDeliveryAt` | Datetime hoặc `null` | `shipments` | Dùng so sánh nguy cơ trễ, không bắt buộc để tính ETA |
 | Thời điểm đánh giá `now` | Datetime | Đồng hồ hệ thống được kiểm soát trong test | Dùng tính thời điểm ETA và `isOverdue` |
 
-**Đầu ra nghiệp vụ:** thời gian còn lại (giây, không âm), `estimatedDeliveryAt` (ISO 8601/UTC hoặc `null` khi không đủ dữ liệu), chỉ báo chất lượng/khả dụng trong tầng tính toán hoặc giao diện theo thiết kế được phê duyệt, và kết quả đánh giá `lateRisk`/`isOverdue` từ UC07. Hợp đồng Shipment/Tracking hiện hành đã có `estimatedDeliveryAt`; `lateRisk` là thuộc tính Shipment. Không tự thêm trường API `remainingSeconds`, `confidence`, `isOverdue` hoặc endpoint ETA mới khi chưa được duyệt.
+**Đầu ra nghiệp vụ:** Thời gian còn lại (giây, không âm), thời điểm `estimatedDeliveryAt` (ISO 8601/UTC hoặc `null` khi không đủ dữ liệu), chỉ báo chất lượng/khả dụng trong tầng tính toán hoặc giao diện theo thiết kế được phê duyệt, và kết quả đánh giá `lateRisk`/`isOverdue` từ UC07. Hai API GET danh sách và chi tiết Shipment trả ETA tính khi đọc và hai cờ theo hợp đồng đã được duyệt. Các API lệnh và Tracking giữ hợp đồng hiện hành.
+
+**Phạm vi triển khai MVP hiện tại:** Chỉ lấy vị trí PostgreSQL đã commit và đúng cặp tài xế/vận đơn cho trạng thái `IN_TRANSIT`. Dùng tốc độ đo hợp lệ của điểm mới nhất, khoảng cách đường thẳng địa lý và thời điểm đánh giá của phản hồi. Thiếu dữ liệu trả `null`. GPS History và tốc độ dự phòng là các lựa chọn theo yêu cầu, chưa dùng trong luồng đọc này. Kiểm chứng luồng GPS thật, đồng bộ ETA trên Tracking và hiển thị Frontend còn chờ tích hợp.
 
 ## 4. Yêu cầu chức năng
 
@@ -107,4 +109,4 @@ ETA không đưa ra API ghi mới cho các actor ở trên. Thời điểm giao 
 | `ETA-AC-17` | ETA mới hơn đã được lưu, điểm GPS cũ được xử lý lại hoặc assignment thay đổi | Cập nhật ETA theo cơ chế được duyệt | Không ghi đè ETA mới hơn hoặc áp dụng ETA sai tài xế | `ETA-REQ-12`, `15` | `ETA-TC-PERSIST-01` |
 | `ETA-AC-18` | Tác vụ ETA kích hoạt UC07/Notifications | Tích hợp theo hợp đồng đã duyệt | Không tự tạo event/routing key/schema, không thông báo lặp do cùng một kết quả được đánh giá nhiều lần | `ETA-REQ-10`, `11`, `15` | `ETA-TC-INTEGRATION-01` |
 
-Các test ID `ETA-TC-*` là kịch bản bổ sung cần được viết trong quá trình triển khai; `TC-ETA-01`–`TC-ETA-04` thuộc bộ Test Cases toàn hệ thống. Không coi những test dự kiến là đã được thực thi.
+Các mã `ETA-TC-*` chỉ các kịch bản bổ sung. `TC-ETA-01`–`TC-ETA-04` thuộc bộ Test Cases toàn hệ thống. Phạm vi kiểm chứng hiện có và các phụ thuộc còn mở được ghi trong phần thiết kế kiểm thử.

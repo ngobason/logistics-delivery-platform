@@ -138,7 +138,10 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/ShipmentCreateOrListResult'
+                      allOf:
+                      - $ref: '#/components/schemas/ShipmentRead'
+                      - type: object
+                        required: [driverId, promisedDeliveryAt, deliveredAt]
                   total: {type: integer, minimum: 0}
                   limit: {type: integer, minimum: 1, maximum: 100}
                   offset: {type: integer, minimum: 0, maximum: 2147483647}
@@ -166,6 +169,7 @@ paths:
                   estimatedDeliveryAt:
                   promisedDeliveryAt: '2026-10-23T10:00:00Z'
                   lateRisk: false
+                  isOverdue: false
                   version: 0
                   createdAt: '2026-10-22T11:00:00Z'
                   updatedAt: '2026-10-22T11:00:00Z'
@@ -193,7 +197,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Shipment'
+                $ref: '#/components/schemas/ShipmentRead'
               example:
                 id: 1fa85f64-5717-4562-b3fc-2c963f66afa6
                 trackingCode: LGS-20261022-0001
@@ -216,6 +220,7 @@ paths:
                 estimatedDeliveryAt:
                 promisedDeliveryAt: '2026-10-23T10:00:00Z'
                 lateRisk: false
+                isOverdue: false
                 version: 0
                 createdAt: '2026-10-22T11:00:00Z'
                 updatedAt: '2026-10-22T11:00:00Z'
@@ -1037,6 +1042,18 @@ components:
       - $ref: '#/components/schemas/Shipment'
       - type: object
         required: [driverId, estimatedDeliveryAt, promisedDeliveryAt, deliveredAt]
+    ShipmentRead:
+      description: >
+        Authorized Shipment read result. estimatedDeliveryAt is the current computed live ETA
+        for eligible IN_TRANSIT shipments with usable GPS inputs, or null when unavailable.
+        lateRisk compares that same ETA with promisedDeliveryAt. isOverdue compares the server
+        evaluation time with promisedDeliveryAt independently of ETA availability.
+      allOf:
+      - $ref: '#/components/schemas/Shipment'
+      - type: object
+        required: [estimatedDeliveryAt, isOverdue]
+        properties:
+          isOverdue: {type: boolean}
     ShipmentHistoryEvent:
       type: object
       required: [eventId, eventType, fromStatus, toStatus, occurredAt, reason]
