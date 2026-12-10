@@ -236,14 +236,22 @@ if (!pendingRequestRef.current) {
         message?: string;
       };
 
-      if (!response.ok) {
-  pendingRequestRef.current = null;
-  setKey(crypto.randomUUID());
-  setRetryPending(false);
+if (!response.ok) {
+  if (response.status >= 500) {
+    setRetryPending(true);
+  } else {
+    pendingRequestRef.current = null;
+    setKey(crypto.randomUUID());
+    setRetryPending(false);
+  }
 
   setMessage({
     ok: false,
-    text: data.message ?? `Tạo đơn thất bại (HTTP ${response.status})`,
+    text:
+      data.message ??
+      (response.status >= 500
+        ? `Máy chủ gặp lỗi (HTTP ${response.status}). Vui lòng gửi lại.`
+        : `Tạo đơn thất bại (HTTP ${response.status})`),
   });
   return;
 }

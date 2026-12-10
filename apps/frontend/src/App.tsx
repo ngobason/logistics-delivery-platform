@@ -53,6 +53,7 @@ const [backendStatus, setBackendStatus] = useState<
 const [dispatchRefreshKey, setDispatchRefreshKey] = useState(0);
 const [token, setToken] = useState("");
 const sessionRef = useRef(0);
+const currentSession = sessionRef.current;
 const [shipments, setShipments] = useState<Shipment[]>([]);
 const [userRole, setUserRole] = useState<string | null>(null);
 const [total, setTotal] = useState(0);
@@ -331,6 +332,7 @@ onChange={(event) => {
   setHasLoaded(false);
   setTotal(0);
   setOffset(0);
+  setStatusFilter("ALL");
   setLoading(false);
   setDetailLoading(false);
   setError("");
@@ -345,18 +347,20 @@ onChange={(event) => {
         </section>
        {token.trim() &&
   (userRole === "CUSTOMER" || userRole === "DISPATCHER") && (
-<CreateShipmentForm
-  token={token}
-  role={userRole}
+    <CreateShipmentForm
+      key={`${token.trim()}:${currentSession}`}
+      token={token}
+      role={userRole}
+      onCreated={() => {
+        if (currentSession !== sessionRef.current) return;
 
-  onCreated={() => {
-    void loadShipments(0);
+        void loadShipments(0);
 
-    if (userRole === "DISPATCHER") {
-      setDispatchRefreshKey((current) => current + 1);
-    }
-  }}
-/>
+        if (userRole === "DISPATCHER") {
+          setDispatchRefreshKey((current) => current + 1);
+        }
+      }}
+    />
   )}
     
         <section className="summary-grid" aria-label="Thống kê vận đơn">
@@ -492,12 +496,16 @@ onChange={(event) => {
             <TrackingMap key={`${detail.id}:${token}`} shipmentId={detail.id} token={token} destination={detail.dropoff} onVersionChange={setTrackingVersion} />
           </section>
         )}
-        <DriverDashboard token={token} />
+
+<DriverDashboard key={`${token.trim()}:${currentSession}`} token={token} />
 
 <DispatcherDashboard
+  key={`${token.trim()}:${currentSession}:${userRole ?? ""}`}
   token={token}
   role={userRole}
   onRefresh={() => {
+    if (currentSession !== sessionRef.current) return;
+
     void loadShipments(0);
     setDispatchRefreshKey((current) => current + 1);
   }}

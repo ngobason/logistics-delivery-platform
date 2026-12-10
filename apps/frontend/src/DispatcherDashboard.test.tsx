@@ -165,4 +165,65 @@ describe("DispatcherDashboard", () => {
 
     expect(await screen.findByText("Trang 2 / 2")).toBeInTheDocument();
   });
+    it("tải đầy đủ tài xế từ nhiều trang API", async () => {
+    const drivers = Array.from({ length: 101 }, (_, index) => ({
+      driverId: `driver-${index + 1}`,
+      fullName: `Driver ${index + 1}`,
+      vehicleType: "MOTORBIKE",
+      licensePlate: `29A-${index + 1}`,
+      availabilityStatus: "AVAILABLE",
+    }));
+
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes("/drivers/available")) {
+        const params = new URLSearchParams(url.split("?")[1]);
+        const offset = Number(params.get("offset"));
+
+        return Promise.resolve(
+          response({
+            data: drivers.slice(offset, offset + 100),
+            total: 101,
+            limit: 100,
+            offset,
+          }),
+        );
+      }
+
+      if (url.includes("/shipments?")) {
+        return Promise.resolve(
+          response({
+            data: [shipment],
+            total: 1,
+            limit: 20,
+            offset: 0,
+          }),
+        );
+      }
+
+      return Promise.resolve(response({}));
+    });
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <DispatcherDashboard
+        token="test-token"
+        role="DISPATCHER"
+        onRefresh={onRefresh}
+        refreshKey={0}
+      />,
+    );
+
+    expect(
+      await screen.findByRole("option", {
+        name: /Driver 101/,
+      }),
+    ).toBeInTheDocument();
+
+    expect(
+      fetchMock.mock.calls.some(([url]) =>
+        String(url).includes("/drivers/available?limit=100&offset=100"),
+      ),
+    ).toBe(true);
+  });
 });
