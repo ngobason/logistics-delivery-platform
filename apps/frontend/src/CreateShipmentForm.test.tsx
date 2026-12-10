@@ -186,7 +186,8 @@ describe("CreateShipmentForm", () => {
 });
 
 it("cho phép nhập địa chỉ thủ công và tạo vận đơn khi reverse geocoding trả HTTP 503", async () => {
-const fetchMock = vi.fn((url: string, _request?: RequestInit) => {
+const fetchMock = vi.fn((url: string, request?: RequestInit) => {
+  void request;
     if (url.startsWith("/api/v1/geocode/reverse")) {
       return Promise.resolve({
         ok: false,

@@ -53,7 +53,8 @@ const [backendStatus, setBackendStatus] = useState<
 const [dispatchRefreshKey, setDispatchRefreshKey] = useState(0);
 const [token, setToken] = useState("");
 const sessionRef = useRef(0);
-const currentSession = sessionRef.current;
+const [sessionVersion, setSessionVersion] = useState(0);
+const currentSession = sessionVersion;
 const [shipments, setShipments] = useState<Shipment[]>([]);
 const [userRole, setUserRole] = useState<string | null>(null);
 const [total, setTotal] = useState(0);
@@ -323,6 +324,7 @@ async function openDetails(id: string) {
              
 onChange={(event) => {
   sessionRef.current += 1;
+  setSessionVersion((current) => current + 1);
 
   setToken(event.target.value);
   setShipments([]);
