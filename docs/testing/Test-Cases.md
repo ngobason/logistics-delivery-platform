@@ -250,7 +250,7 @@ Sử dụng `PATCH /api/v1/shipments/{shipmentId}/status`; các giá trị hợp
 - **Yêu cầu:** FR-UC03-07; AC-UC03-06.
 - **Tiền điều kiện:** Một lần chuyển trạng thái hợp lệ đã được ghi với khóa K3.
 - **Dữ liệu và bước thực hiện:** Gửi lại cùng JWT, payload, K3; sau đó thay đổi newStatus nhưng giữ K3.
-- **Kết quả mong đợi:** Lệnh giống hệt trả HTTP 200 và không tạo sự kiện mới; payload khác bị HTTP 409 IDEMPOTENCY_CONFLICT.
+- **Kết quả mong đợi:** Lệnh giống hệt trả HTTP 200 nếu actor còn quyền trên vận đơn, kể cả khi version đã tăng hoặc vận đơn đã kết thúc. Replay không lặp thao tác ghi. Driver không còn được phân công nhận HTTP 403 mà không nhận thông tin vận đơn. Payload khác bị HTTP 409 IDEMPOTENCY_CONFLICT.
 - **Bằng chứng:** Responses và số lượng bản ghi lịch sử.
 
 ### 2.4. Tiếp nhận và xử lý GPS – UC04
@@ -494,6 +494,14 @@ Endpoint `/history` trả lịch sử nghiệp vụ. Suite HTTP/PostgreSQL gọi
 ### 2.7. Ngoại lệ giao hàng – UC07
 
 Kiểm thử giao thất bại thông qua State Machine và quy tắc phát hiện giao trễ theo thời gian.
+
+Ba hồi quy Backend Failed Delivery dùng HTTP và PostgreSQL cô lập. Kết quả được ghi trong [Test Plan](Test-Plan.md#kết-quả-kiểm-thử-failed-delivery-uc07).
+
+| Phát hiện | Yêu cầu và tiêu chí hiện có | Test case và assertion thực thi |
+|---|---|---|
+| `DE-F01` | `DE-REQ-01/14`, `DE-AC-04`, `SS-AC-06` | `DE-TC-AUTH-01`, `TC-UC03-03`, `TC-UC03-07`. [Admin chuyển thành Driver không được phân công nhận 403 khi replay, không nhận dữ liệu vận đơn và không phát sinh bản ghi](../../apps/core-api/test/status.integration.ts#L156). |
+| `DE-F02` | `DE-REQ-04/06`, `DE-AC-06`, `SS-AC-09` | `DE-TC-IDEMP-01`, `TC-UC03-07`. [Replay giữ nguyên UUID viết hoa trả 200, giữ fingerprint đã lưu và chỉ ghi một lần](../../apps/core-api/test/status.integration.ts#L177). |
+| `DE-F03` | `DE-REQ-06/14`, `DE-AC-08/18`, `SS-AC-11` | `DE-TC-TXN-01`, `DE-TC-ERROR-01`, `TC-INT-01`. [Lỗi Outbox tiêm vào luồng terminal dùng chung trả 500, rollback và chỉ ghi thông điệp cố định. Retry sau lỗi thành công](../../apps/core-api/test/status.integration.ts#L246). |
 
 #### TC-UC07-01 — Giao thất bại có lý do
 

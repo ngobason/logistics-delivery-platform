@@ -89,8 +89,8 @@ Các bảng/constraints được xác định trong `001_initial_schema.sql`. Tr
 2. `BEGIN`, truy vấn user còn hoạt động và xác minh role.
 3. Tạo `requestHash = SHA-256(JSON.stringify({ actorId, shipmentId, newStatus, expectedVersion, reason }))` với `reason` rỗng được chuẩn về `null` nếu không có; với lệnh giao thất bại hợp lệ, reason đã được trim.
 4. Lấy `pg_advisory_xact_lock(hashtext(key)::bigint)` để tuần tự hóa request cùng key; tra `shipment_events.idempotency_key` và `payload.requestHash`.
-5. Nếu key đã dùng cho cùng lệnh: đọc vận đơn, `COMMIT`, trả `200`; nếu không cùng lệnh: `ROLLBACK`, trả `409 IDEMPOTENCY_CONFLICT`.
-6. Với lệnh mới, khóa hàng bằng `SELECT current_status, version, driver_id FROM shipments WHERE id=$1 FOR UPDATE`, kiểm tra quyền Driver, version và cạnh trạng thái.
+5. Nếu key đã dùng cho lệnh khác, `ROLLBACK` và trả `409 IDEMPOTENCY_CONFLICT`. Khi so định danh vận đơn với PostgreSQL, chuyển UUID hợp lệ từ path về chữ thường. Fingerprint giữ nguyên cách viết UUID của request để retry chính xác với UUID viết hoa vẫn khớp hash đã lưu.
+6. Với lệnh mới hoặc lệnh trùng khớp, khóa hàng bằng `SELECT current_status, version, driver_id FROM shipments WHERE id=$1 FOR UPDATE` và kiểm tra quyền hiện tại trên vận đơn. Nếu actor mất quyền, rollback và trả `403`. Nếu lệnh trùng khớp và actor còn quyền, đọc vận đơn hiện tại, `COMMIT` và trả `200` trước khi kiểm tra `expectedVersion` hoặc cạnh trạng thái. Replay không lặp lại bất kỳ thao tác ghi nào. Lệnh mới vẫn phải qua cả hai kiểm tra trước khi ghi.
 7. Cập nhật `current_status='FAILED_DELIVERY'`, `version=version+1`, `updated_at`, `delivered_at=NULL`.
 8. Nếu tài xế hiện `BUSY`, cập nhật `availability_status='AVAILABLE'`; giữ nguyên `OFFLINE`.
 9. Ghi event vào `shipment_events` với `event_type='SHIPMENT_STATUS_CHANGED'`, `to_status='FAILED_DELIVERY'`, `payload` gồm `requestHash`, `actorId`, `reason` và metadata; tạo `outbox_messages` tương ứng.
@@ -183,15 +183,21 @@ sequenceDiagram
     API->>API: Validate request and JWT
     API->>DB: BEGIN; check active actor and role
     API->>DB: Advisory lock key; check idempotency
-    alt Same request already committed
-        DB-->>API: Prior event and shipment
-        API-->>Driver: 200 current Shipment
-    else New command
-        API->>DB: SELECT shipment FOR UPDATE; check driver, version, transition
-        alt Invalid / unauthorized / conflict
+    alt Key reused for another command
+        API->>DB: ROLLBACK
+        API-->>Driver: 409 IDEMPOTENCY_CONFLICT
+    else New command or matching replay
+        API->>DB: SELECT shipment FOR UPDATE; check current shipment access
+        alt Shipment missing or actor forbidden
             API->>DB: ROLLBACK
-            API-->>Driver: 403 / 404 / 409
-        else Valid
+            API-->>Driver: 404 / 403
+        else Authorized exact replay
+            API->>DB: Read current Shipment; COMMIT
+            API-->>Driver: 200 current Shipment (no writes)
+        else New command with version or transition conflict
+            API->>DB: ROLLBACK
+            API-->>Driver: 409
+        else Valid new command
             API->>DB: UPDATE shipment, release BUSY driver
             API->>DB: INSERT shipment_events + outbox_messages
             API->>DB: COMMIT
@@ -233,7 +239,7 @@ sequenceDiagram
 | Lỗi DB sau BEGIN | 500 `INTERNAL_ERROR` | ROLLBACK, release client |
 | RabbitMQ/Notification Provider tạm lỗi sau commit | Không rollback lệnh `FAILED_DELIVERY` | Outbox/UC08 chịu trách nhiệm phục hồi theo hợp đồng |
 
-- Không log JWT, `Idempotency-Key`, số điện thoại hay nội dung lý do nhạy cảm một cách không cần thiết.
+- Khi lỗi truy vấn, Status Router chỉ ghi thông điệp cố định `Update shipment status failed`. Log không kèm lỗi PostgreSQL gốc, stack trace, request body, JWT, key, lý do giao thất bại hoặc thông tin người nhận.
 - Transaction rollback phải không để lại `shipment_events`, `outbox_messages` hoặc availability bị đổi dở.
 - Giao hàng thất bại và nguy cơ giao trễ phải giữ nguyên ý nghĩa dù dữ liệu GPS gián đoạn; không chuyển trạng thái vì mất mạng.
 

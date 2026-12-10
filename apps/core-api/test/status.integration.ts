@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { createCoreHarness, expectError } from "./helpers/core-integration";
 
@@ -153,6 +153,60 @@ test("UC03 HTTP/DB integration", { timeout: 120_000 }, async t => {
     assert.deepEqual(await h.state(shipment.id), before);
   });
 
+  await t.test("DE-F01 / DE-AC-04: exact failure replay requires current shipment authorization", async () => {
+    const formerAdmin = await h.actor("ADMIN");
+    const candidate = await h.driver();
+    const shipment = await h.inTransit(customer, candidate, dispatcher);
+    const key = randomUUID();
+    const body = { newStatus: "FAILED_DELIVERY", expectedVersion: shipment.version, reason: "Test reason" };
+    const first = await h.request("PATCH", path(shipment.id), formerAdmin, body, key);
+    assert.equal(first.status, 200);
+    assert.equal(first.body.currentStatus, "FAILED_DELIVERY");
+    assert.equal(first.body.version, shipment.version + 1);
+    await h.db.query("UPDATE users SET role = 'DRIVER' WHERE id = $1", [formerAdmin.id]);
+
+    const before = await h.state(shipment.id);
+    const counts = await h.counts();
+    const replay = await h.request<unknown>("PATCH", path(shipment.id), formerAdmin, body, key);
+    assert.equal(replay.status, 403);
+    assert.deepEqual(replay.body, { code: "FORBIDDEN", message: "Driver is not assigned to this shipment" });
+    assert.deepEqual(await h.state(shipment.id), before);
+    assert.deepEqual(await h.counts(), counts);
+  });
+
+  await t.test("DE-F02 / DE-AC-06: uppercase failure replay preserves the stored fingerprint and writes once", async () => {
+    let candidate = await h.driver();
+    let shipment = await h.inTransit(customer, candidate, dispatcher);
+    // An all-digit UUID would make the two spellings identical.
+    while (shipment.id === shipment.id.toUpperCase()) {
+      candidate = await h.driver();
+      shipment = await h.inTransit(customer, candidate, dispatcher);
+    }
+    const uppercaseId = shipment.id.toUpperCase();
+    const key = randomUUID();
+    const reason = "Test reason";
+    const body = { newStatus: "FAILED_DELIVERY", expectedVersion: shipment.version, reason };
+    const counts = await h.counts();
+    const first = await h.request("PATCH", path(uppercaseId), candidate, body, key);
+    assert.equal(first.status, 200);
+    assert.equal(first.body.currentStatus, "FAILED_DELIVERY");
+    assert.equal(first.body.version, shipment.version + 1);
+    const committed = await h.state(shipment.id);
+    const event = committed.events.find((row: { idempotency_key: string }) => row.idempotency_key === key);
+    assert.ok(event);
+    assert.equal(event.payload.reason, reason);
+    const historicalHash = createHash("sha256")
+      .update(JSON.stringify({ actorId: candidate.id, shipmentId: uppercaseId, ...body }))
+      .digest("hex");
+    assert.equal(event.payload.requestHash, historicalHash);
+
+    const replay = await h.request("PATCH", path(uppercaseId), candidate, body, key);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(replay.body, first.body);
+    assert.deepEqual(await h.state(shipment.id), committed);
+    assert.deepEqual(await h.counts(), { ...counts, events: counts.events + 1, outbox: counts.outbox + 1 });
+  });
+
   await t.test("SS-AC-08: competing terminal commands on one version cannot both commit", async () => {
     const candidate = await h.driver();
     const shipment = await h.inTransit(customer, candidate, dispatcher);
@@ -189,19 +243,26 @@ test("UC03 HTTP/DB integration", { timeout: 120_000 }, async t => {
     assert.equal(state.outbox.length, 3);
   });
 
-  await t.test("SS-AC-11: terminal Outbox failure rolls back status, deliveredAt, version, driver release AND history", async () => {
+  await t.test("SS-AC-11 / DE-F03: terminal Outbox failure rolls back all writes and logs a fixed diagnostic", async st => {
     const candidate = await h.driver();
     const shipment = await h.inTransit(customer, candidate, dispatcher);
     const key = randomUUID();
     const body = { newStatus: "DELIVERED", expectedVersion: 3 };
     const before = await h.state(shipment.id);
-    expectError(await h.failOutbox("SHIPMENT_STATUS_CHANGED", () =>
-      h.request("PATCH", path(shipment.id), candidate, body, key)), 500, "INTERNAL_ERROR");
+    // The existing Outbox fault trigger supplies a synthetic marker in the PostgreSQL error.
+    const diagnostic = st.mock.method(console, "error", () => {});
+    try {
+      expectError(await h.failOutbox("SHIPMENT_STATUS_CHANGED", () =>
+        h.request("PATCH", path(shipment.id), candidate, body, key)), 500, "INTERNAL_ERROR");
+    } finally {
+      diagnostic.mock.restore();
+    }
     assert.deepEqual(await h.state(shipment.id), before);
     const retry = await h.request("PATCH", path(shipment.id), candidate, body, key);
     assert.equal(retry.status, 200);
     assert.equal(retry.body.version, 4);
     assert.equal((await h.state(shipment.id)).events.length, 5);
+    assert.deepEqual(diagnostic.mock.calls.map(call => call.arguments), [["Update shipment status failed"]]);
   });
 
   await t.test("SS-AC-12: finishing a shipment never makes an OFFLINE Driver AVAILABLE", async () => {

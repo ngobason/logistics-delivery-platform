@@ -353,6 +353,28 @@ Kiểm tra dọn tài nguyên tại C1.2.2f.1 dùng kết nối PostgreSQL chỉ
 
 Nghiệm thu toàn bộ UC06 còn phụ thuộc vào kiểm chứng cây tích hợp PR15, quyết định hợp đồng và bằng chứng GPS Journey của SV02 (`DH-AC-11`, `DH-AC-12`, `TC-UC06-05`), và Frontend History Timeline của SV04. Tích hợp Notification thực hiện sau khi PR15 merge.
 
+### Kết quả kiểm thử Failed Delivery UC07
+
+Ngày 10/12/2026, người dùng kiểm thử độc lập working tree chưa commit trên nhánh `feature/core-delivery-exceptions`, với HEAD nền `5b5d211c962f4fa5c8933a2b24d442c04c6d3513`. Kết quả áp dụng cho Backend Failed Delivery cục bộ. [Ma trận hồi quy UC07](Test-Cases.md#27-ngoại-lệ-giao-hàng--uc07)
+
+| Phạm vi | Kiểm tra tại `apps/core-api` | Kết quả | Thời lượng |
+|---|---|---|---|
+| Có mục tiêu | `npm.cmd run typecheck:integration:core` | PASS | |
+| Có mục tiêu | [Status integration](../../apps/core-api/test/status.integration.ts#L8) | **13/13 PASS** | **3378.4101 ms** |
+| Hồi quy đầy đủ | `npm.cmd run build` | PASS | |
+| Hồi quy đầy đủ | `npm.cmd run typecheck` | PASS | |
+| Hồi quy đầy đủ | `npm.cmd test` | **216/216 PASS** | **1208.669 ms** |
+| Hồi quy đầy đủ | `npm.cmd run test:integration:core` | **76/76 PASS** | **10541.0197 ms** |
+| Hồi quy đầy đủ | [Geocoding entry-point lifecycle](../operations/Deployment-Guide.md#63-core-httpdb-và-lifecycle-cô-lập) | **8/8 PASS** | **27875.6046 ms** |
+| Tổng ba suite hồi quy | Node test runner | **300/300 PASS** | |
+| Kiểm tra tĩnh | `git diff --check` | PASS | |
+
+Số đếm của Node gồm cả parent test. Lượt Status riêng có 12 subtest và một parent. Hồi quy đầy đủ tăng từ **298/298** của Business History lên **300/300** nhờ hai subtest Status mới. Lượt Status riêng không được cộng lại vào tổng. Hồi quy đầy đủ có 0 fail, cancelled, skipped hoặc todo.
+
+Status và Core Integration gọi HTTP với PostgreSQL/PostGIS cô lập. Unit test được ghi riêng. Geocoding dùng mock provider. [Ca lifecycle nhận signal mô phỏng nhiều lần](../../apps/core-api/test/geocoding-entrypoint.lifecycle.ts#L490) xác nhận runtime, service, pool Geocoding và pool Core được dọn đúng một lần mỗi thành phần, không có fatal rejection và tiến trình thoát với mã 0.
+
+Trước khi nghiệm thu phát hành, cây tích hợp cuối phải chứa `DE-F01` và được xác minh lại. Late Risk và Overdue thuộc C1.2.4. Nghiệm thu GPS, Frontend, Notification và triển khai Cloud vẫn theo các luồng tích hợp riêng.
+
 Một lượt thực thi Test Case được ghi nhận với các trường: `Test Case ID`, phiên bản ứng dụng, môi trường, thời gian chạy, dữ liệu đầu vào, kết quả thực tế, trạng thái `PASS`/`FAIL`/`BLOCKED`, bằng chứng và mã lỗi liên quan (nếu có).
 
 Các mức độ lỗi được phân loại như sau:
