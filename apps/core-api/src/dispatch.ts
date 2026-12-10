@@ -6,6 +6,104 @@ import { pool } from "./db";
 import { readShipment } from "./shipments";
 
 export const dispatchRouter = Router();
+dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
+  const secret = process.env.JWT_SECRET;
+
+  if (!secret) {
+    res.status(500).json({
+      code: "SERVER_CONFIG_ERROR",
+      message: "JWT_SECRET missing",
+    });
+    return;
+  }
+
+  const bearer = /^Bearer (\S+)$/i.exec(
+    req.header("Authorization") ?? ""
+  );
+
+  if (!bearer) {
+    res.status(401).json({
+      code: "UNAUTHORIZED",
+      message: "Bearer token required",
+    });
+    return;
+  }
+
+  let actorId: string;
+
+  try {
+    const claims = jwt.verify(bearer[1], secret, {
+      algorithms: ["HS256"],
+    });
+
+    if (
+      typeof claims === "string" ||
+      !claims.sub ||
+      !z.uuid().safeParse(claims.sub).success
+    ) {
+      throw new Error("Invalid JWT subject");
+    }
+
+    actorId = claims.sub;
+  } catch {
+    res.status(401).json({
+      code: "UNAUTHORIZED",
+      message: "Invalid or expired token",
+    });
+    return;
+  }
+
+  try {
+    const actor = await pool.query(
+      "SELECT role FROM users WHERE id = $1 AND is_active = TRUE",
+      [actorId]
+    );
+
+    if (!actor.rowCount) {
+      res.status(401).json({
+        code: "UNAUTHORIZED",
+        message: "User inactive or not found",
+      });
+      return;
+    }
+
+    if (!["DISPATCHER", "ADMIN"].includes(actor.rows[0].role)) {
+      res.status(403).json({
+        code: "FORBIDDEN",
+        message: "Insufficient permissions",
+      });
+      return;
+    }
+
+    const result = await pool.query(`
+      SELECT
+        d.id AS "driverId",
+        u.full_name AS "fullName",
+        u.phone,
+        d.vehicle_type AS "vehicleType",
+        d.license_plate AS "licensePlate",
+        d.availability_status AS "availabilityStatus"
+      FROM drivers d
+      JOIN users u ON u.id = d.user_id
+      WHERE d.availability_status = 'AVAILABLE'
+        AND u.role = 'DRIVER'
+        AND u.is_active = TRUE
+      ORDER BY u.full_name ASC
+    `);
+
+    res.status(200).json({
+      data: result.rows,
+      total: result.rowCount,
+    });
+  } catch (error) {
+    console.error("List available drivers failed:", error);
+
+    res.status(500).json({
+      code: "INTERNAL_ERROR",
+      message: "Could not list available drivers",
+    });
+  }
+});
 
 const assignmentSchema = z.strictObject({
   driverId: z.uuid(),
