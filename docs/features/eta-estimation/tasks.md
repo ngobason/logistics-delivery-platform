@@ -280,3 +280,12 @@ Trong ma trận, các số ngắn (ví dụ `01`) là hậu tố của `ETA-REQ-
 3. Không có nguy cơ ghi đè bằng GPS cũ hoặc kết quả tính trước khi đổi tài xế; quyền đọc ETA bảo toàn.
 4. Frontend chỉ trình bày OSRM làm tuyến tham khảo; tracking không mất khi OSRM lỗi.
 5. Test được chạy và báo cáo trung thực, các điểm tích hợp chưa thống nhất được phê duyệt trước khi sửa code, mọi file và contract liên quan được review.
+
+## ETA-TASK-INTEGRATION — Journey and live Tracking ETA
+
+Requirements: FR-UC06-01/05/06, FR-ETA-03/05, FR-UC05-02/03/04/06/07. Acceptance: ETA-AC-INTEGRATION-01–03.
+Dependencies: committed GPS pipeline, shared shipment ETA helper, approved Journey contract in design.md.
+Files: shipments-journey.ts, tracking-routes.ts, server.ts, journey-tracking.integration.ts, gps.integration.ts, OpenAPI and API Documentation.
+Steps: register authorized cursor Journey route; use shared ETA for REST and SSE refresh; preserve GPS processing and subscriber semantics; exercise ordering, backfill, permissions, ETA and SSE regressions.
+Verification: npm run build; npm run typecheck:integration:core; npm test; npm run test:integration:core; npm run test:integration:gps. Use isolated test services.
+Done when corresponding HTTP/DB and SSE cases pass, contracts agree and actual results are reported separately.

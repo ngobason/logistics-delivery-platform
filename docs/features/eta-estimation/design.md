@@ -141,3 +141,14 @@ Hàm tính theo quy tắc là đường chuẩn và phương án dự phòng d�
 | `ETA-AC-18` | Integration theo trigger/contract đã phê duyệt, test chống gửi trùng | `ETA-TC-INTEGRATION-01` | Test phối hợp UC07/UC08, dự kiến |
 
 **Lệnh kiểm thử khả dụng** (ở `apps/core-api`): `npm run build`, `npm test`; bài test riêng `npx tsx --test test/late-delivery.test.ts`, `npx tsx --test test/delivery-route.test.ts`. `npm test` chạy `test/*.test.ts`, **không tự chạy** `*.integration.ts`. Các lệnh integration chỉ thực hiện sau khi có file test, database test và các dependency yêu cầu. Ở `apps/frontend`: `npm run lint`, `npm run build`. Không suy diễn rằng các lệnh này đã PASS chỉ từ việc hiện diện trong repository.
+
+
+## Journey / live Tracking ETA integration
+
+The approved contract is defined in `docs/api/API-Documentation.md`, section “GPS Journey and live Tracking ETA integration”, and `docs/api/openapi.yaml`. It supersedes earlier restrictions on a public GPS journey endpoint and stored Tracking ETA.
+
+Journey reads all shipment-scoped GPS history after existing object authorization, with a keyset cursor over recorded time (microsecond precision), sequence and event ID. It retains historical drivers and original GPS fields; earlier backfill requires restarting traversal. Worker event-ID deduplication and all GPS transaction/projection rules remain unchanged.
+
+Tracking uses the existing `readLiveShipmentEtas()` helper after authorization for REST, initial SSE, GPS push and polling. Refreshes coalesce per stream and discard results superseded by a new point. Errors close an opened SSE stream. Subscriber emit/ACK, expiry, heartbeat and completion remain under their existing lifecycle. No ETA or business data is persisted.
+
+Integration verification: `test/journey-tracking.integration.ts` for production HTTP routes, permissions, cursor/backfill and shared ETA; `test/gps.integration.ts` for real Worker deduplication, ordering and SSE lifecycle.

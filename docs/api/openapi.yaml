@@ -228,6 +228,47 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/shipments/{shipmentId}/journey:
+    parameters:
+    - $ref: '#/components/parameters/ShipmentId'
+    get:
+      tags: [Tracking]
+      operationId: getShipmentJourney
+      summary: Read authorized GPS journey (UC06)
+      description: >-
+        Same shipment object permissions as History. Includes all historical drivers.
+        Ascending recordedAt, sequenceNumber, eventId; GPS event IDs are deduplicated by ingestion.
+        Earlier offline backfill requires restarting traversal. Cursor is not a frozen snapshot.
+      parameters:
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      - name: cursor
+        in: query
+        description: Opaque shipment-bound continuation cursor returned by the previous page.
+        schema: {type: string, maxLength: 1024}
+      responses:
+        '200':
+          description: GPS journey page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [shipmentId, points, limit, nextCursor]
+                additionalProperties: false
+                properties:
+                  shipmentId: {type: string, format: uuid}
+                  points:
+                    type: array
+                    items: {$ref: '#/components/schemas/LiveLocation'}
+                  limit: {type: integer, minimum: 1, maximum: 100}
+                  nextCursor: {type: string, nullable: true}
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503':
+          description: GPS history dependency unavailable
   /api/v1/shipments/{shipmentId}/history:
     parameters:
     - $ref: '#/components/parameters/ShipmentId'
@@ -1137,6 +1178,7 @@ components:
         recordedAt: {type: string, format: date-time}
         receivedAt: {type: string, format: date-time}
     TrackingSnapshot:
+      description: Live ETA uses the shared Shipment calculator; unavailable ETA is null, with no stored fallback.
       type: object
       required: [shipmentId, trackingCode, currentStatus, version, driverId, estimatedDeliveryAt, location, stale, complete]
       properties:
