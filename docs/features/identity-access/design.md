@@ -35,7 +35,7 @@ Không thiết kế API `login`, `register`, `refresh`, `logout` hay dịch vụ
 | API | Quyền | Điều kiện thêm |
 |---|---|---|
 | `POST /api/v1/shipments` | CUSTOMER, DISPATCHER | CUSTOMER lấy `customerId=sub`; DISPATCHER truyền `customerId` của CUSTOMER active |
-| `GET /api/v1/shipments` | CUSTOMER, DISPATCHER, ADMIN | CUSTOMER lọc `s.customer_id=sub`; DRIVER nhận `403` |
+| `GET /api/v1/shipments` | CUSTOMER, DRIVER có hồ sơ, DISPATCHER, ADMIN | CUSTOMER lọc theo chủ sở hữu. DRIVER lọc theo ID hồ sơ gắn với `sub`, thiếu hồ sơ nhận `403`. Role từ DB |
 | `GET /api/v1/shipments/:shipmentId` | CUSTOMER, DRIVER, DISPATCHER, ADMIN | CUSTOMER là chủ; DRIVER gắn qua `drivers.user_id` |
 | `GET /api/v1/shipments/:shipmentId/history` | Như GET chi tiết | Chỉ lấy sự kiện sau khi xác nhận quyền |
 | `PATCH /api/v1/shipments/:shipmentId/assignment` | DISPATCHER | Giữ kiểm tra `Idempotency-Key`, `expectedVersion`, driver availability |
@@ -44,6 +44,10 @@ Không thiết kế API `login`, `register`, `refresh`, `logout` hay dịch vụ
 | `GET /api/v1/shipments/:shipmentId/tracking` | CUSTOMER, DRIVER, DISPATCHER, ADMIN | Như GET chi tiết; bảo vệ tọa độ |
 | `GET /api/v1/shipments/:shipmentId/tracking/stream` | Như Tracking snapshot | Check ban đầu, recheck định kỳ, ngừng sau giới hạn thời gian |
 | `GET /api/v1/drivers/nearby` | DISPATCHER, ADMIN | Tìm kiếm vị trí chỉ khi đã xác thực và xác nhận vai trò |
+| `GET /api/v1/drivers/available` | DISPATCHER, ADMIN | Xác minh HS256/UUID subject và kiểm tra tài khoản active. Không lấy role từ claim |
+| `GET /api/v1/geocode/reverse` | CUSTOMER, DISPATCHER | `geocoding-auth.ts` xác minh HS256/UUID subject rồi đọc tài khoản active và role bằng pool riêng |
+
+Đối chiếu ma trận với [OpenAPI](../../api/openapi.yaml). Pool xác thực và giới hạn runtime của Geocoding được mô tả tại [System Architecture](../../architecture/System-Architecture.md).
 
 Các health routes `/health`, `/health/db` không dùng `authenticate` trong các snapshot, nhưng phải không tiết lộ secret trong response.
 
@@ -174,7 +178,10 @@ sequenceDiagram
 |---|---|---|
 | `IA-AC-01`–`IA-AC-04` | Thiếu token, sai chữ ký/algorithm/sub, inactive user, JWT giả role | `TC-SEC-01`, `TC-SEC-02`; `test/gps.integration.ts` một phần; Core auth integration cần rà soát/bổ sung |
 | `IA-AC-05`, `IA-AC-06` | Tạo shipment Customer/Dispatcher/Driver; kiểm tra DB rollback | `TC-UC01-01`, `TC-UC01-02`, `TC-UC01-04`, `TC-UC01-07` |
-| `IA-AC-07`–`IA-AC-09` | Lọc danh sách, detail/history/tracking theo chủ sở hữu/driver | `TC-SEC-02`, `TC-SEC-03`, `TC-UC06-04` |
+| `IA-AC-07` | Lọc danh sách theo chủ sở hữu/driver | `TC-UC01-10` |
+| `IA-AC-08` | Kiểm tra quyền của Customer trên detail/history/tracking | `TC-SEC-02`, `TC-UC06-04` |
+| `IA-AC-09` | Kiểm tra quyền của Driver trên detail/history/tracking | `TC-SEC-03` |
+| `IA-AC-20` | JWT, role DB và tài khoản active cho available drivers và reverse geocoding | `TC-UC02-09`, `TC-UC01-11` |
 | `IA-AC-10`, `IA-AC-11` | Assignment/status khác role/driver, kiểm tra không đổi DB | `TC-UC02-05`, `TC-UC03-03`, `TC-SEC-03` |
 | `IA-AC-12`, `IA-AC-13` | GPS Driver không giả mạo, strict payload và shipment assignment | `TC-UC04-05`, `test/gps.integration.ts` |
 | `IA-AC-14` | Nearby role matrix | `test/gps.integration.ts`; cần bao phủ đủ 4 role |

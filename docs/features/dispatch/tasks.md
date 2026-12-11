@@ -8,7 +8,7 @@
 
 ## 2. Nguyên tắc thực hiện
 
-- Phạm vi: UC02 – phân công tài xế, danh sách vận đơn chờ phân công và truy vấn ứng viên gần vị trí.
+- Phạm vi: UC02 – phân công tài xế, danh sách vận đơn chờ phân công, danh sách tài xế khả dụng và truy vấn ứng viên gần vị trí.
 - Giữ nguyên REST contract, trạng thái `Shipment`, bảng dữ liệu và cấu trúc sự kiện đã quy định trong thiết kế.
 - Phân công chỉ bắt đầu khi Dispatcher xác nhận một `driverId`; kết quả nearby không tự thực hiện cập nhật.
 - Các thao tác thay đổi vận đơn phải giữ tính nguyên tử, idempotency và kiểm soát xung đột phiên bản.
@@ -183,7 +183,7 @@ npm test
 
 - Dùng endpoint `GET /api/v1/shipments` với `status=CREATED`.
 - Hỗ trợ `limit` từ 1–100 (mặc định 20) và `offset` không âm (mặc định 0).
-- Trả `data`, `total`, `limit`, `offset`; truy vấn có thứ tự ổn định theo `created_at DESC, id DESC`.
+- Trả `data`, `total`, `limit`, `offset` và `role` từ DB. Truy vấn có thứ tự ổn định theo `created_at DESC, id DESC`.
 - Chỉ cho phép vai trò hợp lệ truy cập danh sách và bảo đảm không rò rỉ vận đơn khác phạm vi quyền.
 
 **Tệp liên quan:** `apps/core-api/src/shipments-list.ts`, `apps/frontend/src/App.tsx`.
@@ -269,6 +269,10 @@ npx tsx --test test/dispatch.integration.ts
 
 **Bằng chứng nghiệm thu:** Kết quả trả về/DB hoặc assertion tự động tương ứng với AC; ghi nhận lệnh thực sự chạy và kết quả, không mặc định PASS.
 
+### DP-TASK-09 – Kiểm chứng danh sách tài xế khả dụng
+
+Đối chiếu `DP-REQ-11`, `DP-AC-11` và `TC-UC02-09` với [OpenAPI](../../api/openapi.yaml). Dùng fixture `driver()` trong `test/helpers/core-integration.ts`. Fixture tự tạo dữ liệu trong database test disposable. Trong `dispatch.integration.ts`, kiểm tra role từ DB, điều kiện AVAILABLE, trường công khai, query không hợp lệ, page/total cùng snapshot và ID hồ sơ dùng cho assignment. Case này không cần Redis hoặc GPS.
+
 ## 4. Thứ tự triển khai
 
 ```text
@@ -306,6 +310,7 @@ Các task `DP-TASK-06` và `DP-TASK-07` có thể thực hiện độc lập v�
 | `TC-UC02-07` | Phân công đồng thời | `DP-AC-07` |
 | `TC-UC02-08` | Tìm tài xế gần vị trí | `DP-AC-02` |
 | `DP-TC-LIST-01` | Lọc danh sách vận đơn `CREATED`, phân trang và quyền đọc | `DP-AC-01` |
+| `TC-UC02-09` | Danh sách available độc lập với GPS, đúng quyền và phân trang | `DP-AC-11` |
 | `DP-TC-TX-01` | Gây lỗi ghi history/outbox trong transaction phân công và xác nhận rollback các bảng | `DP-AC-08`, `DP-AC-10` |
 
 Các mã `DP-TC-LIST-01`, `DP-TC-TX-01` là ca kiểm thử đặc thù của feature cần hiện thực bằng bài test phù hợp; không phải tên test đã có trong repository.

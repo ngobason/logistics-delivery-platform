@@ -31,7 +31,7 @@ export type Shipment = {
   estimatedDeliveryAt: string | null;
   promisedDeliveryAt: string | null;
 };
-export type ShipmentPage = { data: Shipment[]; total: number; limit: number; offset: number };
+export type ShipmentPage = { data: Shipment[]; total: number; limit: number; offset: number; role: Role };
 export type ApiResponse<T = Shipment> = { status: number; body: T };
 
 const testSecret = "core-http-integration-local-fixture-only";
@@ -58,6 +58,8 @@ export function expectError(response: ApiResponse<unknown>, status: number, code
 }
 
 export async function createCoreHarness(t: TestContext) {
+  const closeHooks: (() => Promise<void>)[] = [];
+  Object.assign(process.env, { PGOPTIONS: "", PGSSLMODE: "disable" });
   const database = `logistics_core_test_${randomUUID().replaceAll("-", "")}`;
   const admin = new Pool({ ...testServer, database: "postgres", max: 2 });
   let created = false;
@@ -67,11 +69,14 @@ export async function createCoreHarness(t: TestContext) {
   t.after(async () => {
     try {
       if (server) {
-        server.closeAllConnections();
-        await new Promise<void>((done, reject) => server!.close(error => error ? reject(error) : done()));
+        await new Promise<void>((done, reject) => {
+          server!.close(error => error ? reject(error) : done());
+          server!.closeAllConnections();
+        });
       }
     } finally {
-      await Promise.all([applicationPool?.end(), db?.end()]);
+      const cleanup = await Promise.allSettled(closeHooks.map(close => Promise.resolve().then(close)));
+      cleanup.push(...await Promise.allSettled([applicationPool?.end(), db?.end()]));
       try {
         // Only a database created by this harness in this invocation is removed.
         if (created) {
@@ -79,6 +84,8 @@ export async function createCoreHarness(t: TestContext) {
           await admin.query(`DROP DATABASE "${database}"`);
         }
       } finally { await admin.end(); }
+      const failures = cleanup.filter(result => result.status === "rejected");
+      if (failures.length) throw new AggregateError(failures.map(result => result.reason), "Core test cleanup failed");
     }
   });
 
@@ -107,9 +114,15 @@ export async function createCoreHarness(t: TestContext) {
     POSTGRES_USER: testServer.user, POSTGRES_PASSWORD: testServer.password,
     POSTGRES_DB: database, JWT_SECRET: testSecret, PGAPPNAME: "core_http_integration_api",
   });
-  // Load real routers only after installing isolated settings. Do not import
-  // server.ts: it starts a fixed-port listener and does not export its app on main.
-  applicationPool = (require("../../src/db") as typeof import("../../src/db")).pool;
+  // The real pool captures the explicit fixture settings on import. Suppress its
+  // dotenv loader during that import so the test process never reads root .env.
+  const dotenv = require("dotenv") as typeof import("dotenv");
+  const loadEnv = t.mock.method(dotenv, "config", () => ({ parsed: {} }));
+  try {
+    applicationPool = (require("../../src/db") as typeof import("../../src/db")).pool;
+  } finally {
+    loadEnv.mock.restore();
+  }
   const app = express();
   app.use(express.json());
   app.use((require("../../src/shipments") as typeof import("../../src/shipments")).shipmentsRouter);
@@ -248,6 +261,8 @@ export async function createCoreHarness(t: TestContext) {
       await Promise.allSettled(pending);
     }
   }
-  return { db: databasePool, sign, actor, driver, request, createShipment, assign, inTransit,
+  return { app, base, db: databasePool, sign, actor, driver, request, createShipment, assign, inTransit,
+    readSecret: () => testSecret,
+    onClose(hook: () => Promise<void>) { closeHooks.push(hook); },
     counts, state, assertEvent, failOutbox, concurrent };
 }

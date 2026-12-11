@@ -3,12 +3,125 @@ import { randomUUID } from "node:crypto";
 import test from "node:test";
 import { createCoreHarness, expectError } from "./helpers/core-integration";
 
+type AvailableDriversPage = {
+  data: {
+    driverId: string;
+    fullName: string;
+    vehicleType: string | null;
+    licensePlate: string | null;
+    availabilityStatus: "AVAILABLE";
+  }[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
 // DP-TASK-08 / DP-AC-03..10. Nearby GPS (DP-AC-02) is deliberately excluded.
 test("UC02 HTTP/DB integration", { timeout: 120_000 }, async t => {
   const h = await createCoreHarness(t);
   const customer = await h.actor("CUSTOMER");
   const dispatcher = await h.actor("DISPATCHER");
   const path = (id: string) => `/api/v1/shipments/${id}/assignment`;
+
+  await t.test("Available drivers: authorization, eligibility and paginated results", async t => {
+    const availablePath = "/api/v1/drivers/available";
+    const admin = await h.actor("ADMIN");
+    const inactiveActor = await h.actor("DISPATCHER", false);
+    const offline = await h.driver("OFFLINE");
+
+    await t.test("requires valid JWTs and uses active database users and roles", async () => {
+      for (const actor of [null, "invalid-jwt", h.sign(dispatcher.id, {}, -1), inactiveActor]) {
+        expectError(await h.request("GET", availablePath, actor), 401, "UNAUTHORIZED");
+      }
+      for (const actor of [customer, offline, h.sign(customer.id, { role: "DISPATCHER" }),
+        h.sign(offline.id, { role: "ADMIN" })]) {
+        expectError(await h.request("GET", availablePath, actor), 403, "FORBIDDEN");
+      }
+      for (const actor of [dispatcher, admin, h.sign(dispatcher.id, { role: "CUSTOMER" })]) {
+        const empty = await h.request<AvailableDriversPage>("GET", availablePath, actor);
+        assert.equal(empty.status, 200);
+        assert.deepEqual(empty.body, { data: [], total: 0, limit: 20, offset: 0 });
+      }
+    });
+
+    const candidates = [await h.driver(), await h.driver(), await h.driver()]
+      .sort((a, b) => a.driverId.localeCompare(b.driverId));
+    const [firstTie, secondTie, firstByName] = candidates;
+    await h.db.query("UPDATE users SET full_name='Bao' WHERE id IN ($1, $2)", [firstTie.id, secondTie.id]);
+    await h.db.query("UPDATE users SET full_name='An', phone=$2 WHERE id=$1", [firstByName.id, "0900000001"]);
+    await h.db.query("UPDATE drivers SET vehicle_type='MOTORBIKE', license_plate='TEST-01' WHERE id=$1", [firstByName.driverId]);
+    await h.driver("BUSY");
+    const inactiveDriver = await h.driver();
+    await h.db.query("UPDATE users SET is_active=FALSE WHERE id=$1", [inactiveDriver.id]);
+    const wrongRole = await h.driver();
+    await h.db.query("UPDATE users SET role='CUSTOMER' WHERE id=$1", [wrongRole.id]);
+
+    const expected: AvailableDriversPage["data"] = [
+      { driverId: firstByName.driverId, fullName: "An", vehicleType: "MOTORBIKE", licensePlate: "TEST-01", availabilityStatus: "AVAILABLE" },
+      { driverId: firstTie.driverId, fullName: "Bao", vehicleType: null, licensePlate: null, availabilityStatus: "AVAILABLE" },
+      { driverId: secondTie.driverId, fullName: "Bao", vehicleType: null, licensePlate: null, availabilityStatus: "AVAILABLE" },
+    ];
+
+    await t.test("returns only eligible drivers and the public fields in stable page order", async () => {
+      const all = await h.request<AvailableDriversPage>("GET", availablePath, dispatcher);
+      assert.equal(all.status, 200);
+      assert.deepEqual(all.body, { data: expected, total: 3, limit: 20, offset: 0 });
+
+      for (const [offset, driver] of expected.entries()) {
+        const page = await h.request<AvailableDriversPage>("GET", `${availablePath}?limit=1&offset=${offset}`, admin);
+        assert.equal(page.status, 200);
+        assert.deepEqual(page.body, { data: [driver], total: 3, limit: 1, offset });
+      }
+
+      const offset = 2147483647;
+      const pastEnd = await h.request<AvailableDriversPage>("GET", `${availablePath}?limit=100&offset=${offset}`, dispatcher);
+      assert.equal(pastEnd.status, 200);
+      assert.deepEqual(pastEnd.body, { data: [], total: 3, limit: 100, offset });
+    });
+
+    await t.test("rejects repeated, empty, invalid, out-of-range and unknown query parameters", async () => {
+      for (const query of [
+        "limit=1&limit=2", "offset=0&offset=1", "limit=", "offset=", "limit=01", "offset=1e0", "limit=1.5", "offset=abc",
+        "limit=0", "limit=101", "offset=-1", "offset=2147483648", "status=AVAILABLE", "limit[]=1",
+      ]) {
+        expectError(await h.request("GET", `${availablePath}?${query}`, dispatcher), 400, "INVALID_REQUEST");
+      }
+    });
+
+    await t.test("page and total show committed availability while a concurrent update is open", async () => {
+      const requestPage = () => h.request<AvailableDriversPage>("GET", `${availablePath}?limit=1&offset=1`, dispatcher);
+      const writer = await h.db.connect();
+      try {
+        await writer.query("BEGIN");
+        await writer.query("UPDATE drivers SET availability_status='OFFLINE' WHERE id=$1", [firstTie.driverId]);
+        const beforeCommit = await requestPage();
+        assert.equal(beforeCommit.status, 200);
+        assert.deepEqual(beforeCommit.body, { data: [expected[1]], total: 3, limit: 1, offset: 1 });
+        await writer.query("COMMIT");
+      } catch (error) {
+        await writer.query("ROLLBACK");
+        throw error;
+      } finally {
+        writer.release();
+      }
+
+      const afterCommit = await requestPage();
+      assert.equal(afterCommit.status, 200);
+      assert.deepEqual(afterCommit.body, { data: [expected[2]], total: 2, limit: 1, offset: 1 });
+    });
+
+    await t.test("returns the profile ID accepted by the assignment endpoint", async () => {
+      const page = await h.request<AvailableDriversPage>("GET", `${availablePath}?limit=1`, dispatcher);
+      assert.equal(page.status, 200);
+      const driverId = page.body.data[0].driverId;
+      assert.equal(driverId, firstByName.driverId);
+
+      const shipment = await h.createShipment(customer);
+      const assigned = await h.request("PATCH", path(shipment.id), dispatcher, { driverId, expectedVersion: 0 });
+      assert.equal(assigned.status, 200);
+      assert.equal(assigned.body.driverId, driverId);
+    });
+  });
 
   await t.test("DP-AC-03/08: assignment atomically commits shipment, driver, history and Outbox", async () => {
     const shipment = await h.createShipment(customer);

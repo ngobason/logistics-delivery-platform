@@ -65,6 +65,7 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
     const before = await h.counts();
     const invalid = [
       shipmentBody({ recipientName: undefined }), shipmentBody({ recipientName: " " }),
+      shipmentBody({ recipientPhone: " " }), shipmentBody({ recipientPhone: 0 }),
       shipmentBody({ recipientName: "x".repeat(151) }), shipmentBody({ recipientPhone: "x".repeat(21) }),
       shipmentBody({ weightKg: 0 }), shipmentBody({ weightKg: -1 }), shipmentBody({ weightKg: "1" }),
       shipmentBody({ promisedDeliveryAt: "2026-12-01T10:00:00" }),
@@ -83,9 +84,17 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
       expectError(await h.request("POST", "/api/v1/shipments", customer, shipmentBody(), key), 400, "INVALID_REQUEST");
     }
     assert.deepEqual(await h.counts(), before);
-    assert.equal((await h.request("POST", "/api/v1/shipments", customer,
-      shipmentBody({ recipientName: "x".repeat(150), recipientPhone: "0".repeat(20), promisedDeliveryAt: null }),
-      "x".repeat(128))).status, 201);
+    const pickupAddress = "x".repeat(256);
+    const dropoffAddress = "y".repeat(256);
+    const recipientPhone = "0".repeat(20);
+    const shipment = await h.createShipment(customer, {
+      recipientName: "x".repeat(150), recipientPhone, promisedDeliveryAt: null,
+      pickup: { ...shipmentBody().pickup, address: pickupAddress },
+      dropoff: { ...shipmentBody().dropoff, address: dropoffAddress },
+    }, "x".repeat(128));
+    assert.equal(shipment.pickup.address, pickupAddress);
+    assert.equal(shipment.dropoff.address, dropoffAddress);
+    assert.equal(shipment.recipientPhone, recipientPhone);
   });
 
   await t.test("SM-AC-02/03: Dispatcher must specify an active Customer, not a missing/inactive/wrong-role user", async () => {
@@ -98,18 +107,31 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
     assert.deepEqual(await h.counts(), before);
   });
 
-  await t.test("SM-AC-06: replay preserves rows; changed payload or actor conflicts", async () => {
+  await t.test("SM-AC-06: replay accepts legacy input; changed payload or actor conflicts", async () => {
     const key = randomUUID();
-    const shipment = await h.createShipment(customer, {}, key);
+    const body = shipmentBody({
+      recipientName: " A ",
+      pickup: { ...shipmentBody().pickup, address: " B " },
+      dropoff: { ...shipmentBody().dropoff, address: " C " },
+    });
+    const created = await h.request("POST", "/api/v1/shipments", customer, body, key);
+    assert.equal(created.status, 201);
+    const shipment = created.body;
+    assert.equal(shipment.recipientName, "A");
+    assert.equal(shipment.recipientPhone, "0000000000");
+    assert.equal(shipment.pickup.address, "B");
+    assert.equal(shipment.dropoff.address, "C");
     const before = await h.state(shipment.id);
-    const replay = await h.request("POST", "/api/v1/shipments", customer, shipmentBody(), key);
+    const countsAfterCreate = await h.counts();
+    const replay = await h.request("POST", "/api/v1/shipments", customer, body, key);
     assert.equal(replay.status, 201);
     assert.deepEqual(replay.body, shipment);
-    expectError(await h.request("POST", "/api/v1/shipments", customer, shipmentBody({ weightKg: 2 }), key),
+    expectError(await h.request("POST", "/api/v1/shipments", customer, { ...body, weightKg: 2 }, key),
       409, "IDEMPOTENCY_CONFLICT");
-    expectError(await h.request("POST", "/api/v1/shipments", await h.actor("CUSTOMER"), shipmentBody(), key),
+    expectError(await h.request("POST", "/api/v1/shipments", await h.actor("CUSTOMER"), body, key),
       409, "IDEMPOTENCY_CONFLICT");
     assert.deepEqual(await h.state(shipment.id), before);
+    assert.deepEqual(await h.counts(), countsAfterCreate);
   });
 
   await t.test("SM-AC-06: real overlapping same-key creates commit exactly once", async () => {
@@ -147,32 +169,130 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
     assert.deepEqual(await h.counts(), { shipments: before.shipments + 1, events: before.events + 1, outbox: before.outbox + 1 });
   });
 
-  await t.test("SM-AC-07/08: Customer list is scoped, ordered, paginated and filtered; Driver cannot list", async () => {
-    const owner = await h.actor("CUSTOMER");
-    const first = await h.createShipment(owner);
-    const second = await h.createShipment(owner);
-    await h.db.query("UPDATE shipments SET created_at='2026-01-01T00:00:00Z' WHERE id=$1", [first.id]);
-    await h.db.query("UPDATE shipments SET created_at='2026-01-02T00:00:00Z' WHERE id=$1", [second.id]);
+  await t.test("SM-AC-05/10: PostgreSQL rounds weight to two decimals and rejects weight rounded to zero", async () => {
+    const key = randomUUID();
     const before = await h.counts();
-    const page = await h.request<ShipmentPage>("GET", "/api/v1/shipments?status=CREATED&limit=1&offset=0", owner);
-    assert.equal(page.status, 200);
-    assert.deepEqual({ ids: page.body.data.map(s => s.id), total: page.body.total, limit: page.body.limit, offset: page.body.offset },
-      { ids: [second.id], total: 2, limit: 1, offset: 0 });
-    const next = await h.request<ShipmentPage>("GET", "/api/v1/shipments?limit=1&offset=1", owner);
-    assert.deepEqual(next.body.data.map(s => s.id), [first.id]);
-    const empty = await h.request<ShipmentPage>("GET", "/api/v1/shipments?offset=2", owner);
-    assert.deepEqual(empty.body.data, []);
-    const otherStatus = await h.request<ShipmentPage>("GET", "/api/v1/shipments?status=DELIVERED", owner);
-    assert.equal(otherStatus.body.total, 0);
-    for (const user of [dispatcher, admin]) {
-      const all = await h.request<ShipmentPage>("GET", "/api/v1/shipments?limit=100", user);
+    const failed = await h.request("POST", "/api/v1/shipments", customer, shipmentBody({ weightKg: 0.004 }), key);
+    expectError(failed, 500, "INTERNAL_ERROR");
+    assert.deepEqual(await h.counts(), before);
+
+    const shipment = await h.createShipment(customer, { weightKg: 1.234 }, key);
+    assert.equal(shipment.weightKg, 1.23);
+    const stored = await h.db.query("SELECT weight_kg::text AS weight FROM shipments WHERE id=$1", [shipment.id]);
+    assert.equal(stored.rows[0].weight, "1.23");
+  });
+
+  await t.test("SM-AC-07/08: shipment listing enforces role scope, filters and pagination", async t => {
+    const path = "/api/v1/shipments";
+    const owner = await h.actor("CUSTOMER");
+    const otherOwner = await h.actor("CUSTOMER");
+    const firstDriver = await h.driver();
+    const secondDriver = await h.driver();
+    const idleDriver = await h.driver();
+    const noProfile = await h.actor("DRIVER");
+    const inactive = await h.actor("CUSTOMER", false);
+
+    const createdIds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      createdIds.push((await h.createShipment(owner)).id);
+    }
+    // Give the highest UUID the oldest timestamp so either sort key alone is insufficient.
+    const [lowerId, higherId, oldestId] = createdIds.sort();
+    await h.db.query("UPDATE shipments SET created_at='2026-01-02T00:00:00Z' WHERE id IN ($1, $2)", [lowerId, higherId]);
+    await h.db.query("UPDATE shipments SET created_at='2026-01-01T00:00:00Z' WHERE id=$1", [oldestId]);
+    const otherCreated = await h.createShipment(otherOwner);
+
+    const inTransit = await h.inTransit(owner, firstDriver, dispatcher);
+    const delivered = await h.request("PATCH", `${path}/${inTransit.id}/status`, firstDriver,
+      { newStatus: "DELIVERED", expectedVersion: inTransit.version });
+    assert.equal(delivered.status, 200);
+    assert.equal(delivered.body.currentStatus, "DELIVERED");
+    assert.equal(delivered.body.driverId, firstDriver.driverId);
+    const firstAssigned = await h.assign(await h.createShipment(otherOwner), firstDriver, dispatcher);
+    const secondAssigned = await h.assign(await h.createShipment(otherOwner), secondDriver, dispatcher);
+    const before = await h.counts();
+
+    await t.test("Customer ownership, stable ordering and filtered page totals", async () => {
+      const all = await h.request<ShipmentPage>("GET", path, h.sign(owner.id, { role: "ADMIN" }));
       assert.equal(all.status, 200);
-      assert.equal(all.body.total, before.shipments);
-    }
-    expectError(await h.request("GET", "/api/v1/shipments", await h.driver()), 403, "FORBIDDEN");
-    for (const query of ["limit=0", "limit=101", "offset=-1", "offset=2147483648", "limit=1.5", "status=UNKNOWN", "limit=1&limit=2"]) {
-      expectError(await h.request("GET", "/api/v1/shipments?" + query, owner), 400, "INVALID_REQUEST");
-    }
+      assert.equal(all.body.role, "CUSTOMER");
+      assert.equal(all.body.total, 4);
+      assert.deepEqual(all.body.data.map(s => s.id).sort(), [...createdIds, delivered.body.id].sort());
+
+      const createdPath = `${path}?status=CREATED`;
+      for (const [offset, id] of [higherId, lowerId, oldestId].entries()) {
+        const page = await h.request<ShipmentPage>("GET", `${createdPath}&limit=1&offset=${offset}`, owner);
+        assert.equal(page.status, 200);
+        const { data, ...metadata } = page.body;
+        assert.deepEqual(metadata, { total: 3, limit: 1, offset, role: "CUSTOMER" });
+        assert.deepEqual(data.map(s => s.id), [id]);
+      }
+
+      const pastEnd = await h.request<ShipmentPage>("GET", `${createdPath}&offset=4`, owner);
+      assert.equal(pastEnd.status, 200);
+      assert.deepEqual(pastEnd.body, { data: [], total: 3, limit: 20, offset: 4, role: "CUSTOMER" });
+    });
+
+    await t.test("Driver assignment scope, terminal shipments, profile and role from the database", async () => {
+      const first = await h.request<ShipmentPage>("GET", path, h.sign(firstDriver.id, { role: "ADMIN" }));
+      assert.equal(first.status, 200);
+      assert.equal(first.body.role, "DRIVER");
+      assert.equal(first.body.total, 2);
+      assert.deepEqual(first.body.data.map(s => s.id).sort(), [delivered.body.id, firstAssigned.id].sort());
+
+      const second = await h.request<ShipmentPage>("GET", path, secondDriver);
+      assert.equal(second.status, 200);
+      assert.deepEqual(second.body, { data: [secondAssigned], total: 1, limit: 20, offset: 0, role: "DRIVER" });
+
+      const assigned = await h.request<ShipmentPage>("GET", `${path}?status=ASSIGNED`, firstDriver);
+      assert.equal(assigned.status, 200);
+      assert.deepEqual(assigned.body, { data: [firstAssigned], total: 1, limit: 20, offset: 0, role: "DRIVER" });
+
+      const pastEnd = await h.request<ShipmentPage>("GET", `${path}?status=ASSIGNED&limit=1&offset=1`, firstDriver);
+      assert.equal(pastEnd.status, 200);
+      assert.deepEqual(pastEnd.body, { data: [], total: 1, limit: 1, offset: 1, role: "DRIVER" });
+
+      const terminal = await h.request<ShipmentPage>("GET", `${path}?status=DELIVERED`, firstDriver);
+      assert.equal(terminal.status, 200);
+      assert.deepEqual(terminal.body, { data: [delivered.body], total: 1, limit: 20, offset: 0, role: "DRIVER" });
+
+      const empty = await h.request<ShipmentPage>("GET", path, idleDriver);
+      assert.equal(empty.status, 200);
+      assert.deepEqual(empty.body, { data: [], total: 0, limit: 20, offset: 0, role: "DRIVER" });
+      expectError(await h.request("GET", path, noProfile), 403, "FORBIDDEN");
+    });
+
+    await t.test("Dispatcher and Admin list across owners and retain their roles on empty pages", async () => {
+      for (const user of [dispatcher, admin]) {
+        const all = await h.request<ShipmentPage>("GET", `${path}?limit=100`, user);
+        assert.equal(all.status, 200);
+        assert.equal(all.body.role, user.role);
+        assert.equal(all.body.total, before.shipments);
+        assert.equal(all.body.data.length, before.shipments);
+        assert.ok(all.body.data.some(s => s.id === higherId));
+        assert.ok(all.body.data.some(s => s.id === otherCreated.id));
+
+        const assigned = await h.request<ShipmentPage>("GET", `${path}?status=ASSIGNED`, user);
+        assert.equal(assigned.status, 200);
+        assert.equal(assigned.body.total, 2);
+        assert.deepEqual(assigned.body.data.map(s => s.id).sort(), [firstAssigned.id, secondAssigned.id].sort());
+
+        const pastEnd = await h.request<ShipmentPage>("GET", `${path}?offset=2147483647`, user);
+        assert.equal(pastEnd.status, 200);
+        assert.deepEqual(pastEnd.body, { data: [], total: before.shipments, limit: 20, offset: 2147483647, role: user.role });
+      }
+    });
+
+    await t.test("Listing rejects unauthenticated and inactive actors, and invalid query parameters", async () => {
+      expectError(await h.request("GET", path, null), 401, "UNAUTHORIZED");
+      expectError(await h.request("GET", path, h.sign(inactive.id, { role: "ADMIN" })), 401, "UNAUTHORIZED");
+      for (const query of [
+        "limit=0", "limit=101", "offset=-1", "offset=2147483648", "limit=1.5", "offset=1e0", "status=UNKNOWN",
+        "limit=", "offset=", "status=", "limit=1&limit=2", "offset=0&offset=1", "status=CREATED&status=ASSIGNED",
+      ]) {
+        expectError(await h.request("GET", `${path}?${query}`, owner), 400, "INVALID_REQUEST");
+      }
+    });
     assert.deepEqual(await h.counts(), before);
   });
 

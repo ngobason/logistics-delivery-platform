@@ -64,7 +64,7 @@ npm run build
 1. Xác minh JWT Bearer `HS256`, yêu cầu claim `sub` là UUID.
 2. Truy vấn `users` để kiểm tra vai trò và `is_active`.
 3. Áp dụng quyền tạo Customer/Dispatcher; xác minh `customerId` là khách hàng hợp lệ.
-4. Với danh sách, lọc `customer_id` theo `sub` của Customer; từ chối Driver.
+4. Với danh sách, lọc `customer_id` theo `sub` của Customer và `driver_id` theo hồ sơ Driver. Trả `403` cho Driver thiếu hồ sơ.
 5. Với chi tiết, xác minh quyền sở hữu hoặc quan hệ tài xế được gán; cho phép Dispatcher/Admin.
 
 **Kiểm thử:** `SM-TC-01`, `SM-TC-02`, `SM-TC-04`, `SM-TC-08`, `SM-TC-11`.
@@ -167,7 +167,7 @@ npm run build
 1. Xác thực, phân quyền và kiểm tra `status`, `limit`, `offset`.
 2. Dùng cùng bộ lọc cho `COUNT(*)` và truy vấn trang.
 3. Áp dụng `ORDER BY created_at DESC, id DESC` và `LIMIT/OFFSET`.
-4. Trả `data`, `total`, `limit`, `offset` với mỗi phần tử theo schema `Shipment`.
+4. Trả `data`, `total`, `limit`, `offset` và `role` từ DB. Kiểm tra trang rỗng vẫn giữ `role` và `total` trước phân trang.
 
 **Kiểm thử:** `SM-TC-08`, `SM-TC-12`, `SM-TC-13`.
 
@@ -249,6 +249,10 @@ npx tsx --test test/shipments.integration.ts
 
 **Bằng chứng nghiệm thu:** Kết quả trả về/DB hoặc assertion tự động tương ứng với AC; ghi nhận lệnh thực sự chạy và kết quả, không mặc định PASS.
 
+### SM-T08 – Kiểm chứng tra cứu gợi ý địa chỉ
+
+Đối chiếu `SM-REQ-11` và `SM-AC-11` với [OpenAPI](../../api/openapi.yaml). Dùng `apps/core-api/test/geocoding.integration.ts` để kiểm tra quyền, tọa độ và kết quả tra cứu bằng mock provider. Kiểm tra POST tạo vận đơn vẫn commit đúng shipment, lịch sử và Outbox khi geocoding tắt, lỗi hoặc timeout. Dùng fixture PostgreSQL/PostGIS cô lập.
+
 ## 4. Bộ Test Cases của feature
 
 | Mã | Điều kiện và thao tác | Kết quả mong đợi | Acceptance Criteria |
@@ -260,12 +264,13 @@ npx tsx --test test/shipments.integration.ts
 | `SM-TC-05` | Tạo vận đơn hợp lệ, kiểm tra response và bảng `shipments` | `trackingCode` unique, `driverId=null`, `version=0`, `lateRisk=false` | `SM-AC-04` |
 | `SM-TC-06` | Gửi lặp cùng key và nội dung | Cùng vận đơn, một shipment/event/outbox | `SM-AC-05`, `SM-AC-06` |
 | `SM-TC-07` | Gây lỗi INSERT history hoặc Outbox trước COMMIT | Rollback toàn bộ thao tác tạo | `SM-AC-05` |
-| `SM-TC-08` | Hai Customer, Dispatcher và Admin gọi GET danh sách | Customer chỉ thấy của mình; Dispatcher/Admin thấy tất cả; Driver bị `403` | `SM-AC-07` |
+| `SM-TC-08` | Hai Customer, các Driver, Dispatcher và Admin gọi GET danh sách | Customer và Driver chỉ thấy đơn trong phạm vi. Thiếu profile `403`. Có profile nhưng chưa có đơn `200` trang rỗng. Dispatcher/Admin thấy toàn hệ thống | `SM-AC-07`, `TC-UC01-10` |
 | `SM-TC-09` | Gửi cùng key nhưng thay body hoặc actor | `409 IDEMPOTENCY_CONFLICT`, không INSERT mới | `SM-AC-06` |
 | `SM-TC-10` | Hai POST đồng thời cùng key và payload | Một vận đơn được tạo, hai lần gọi nhận cùng kết quả logic | `SM-AC-06` |
 | `SM-TC-11` | GET chi tiết bằng Customer chủ sở hữu, Customer khác, Driver được gán và người không được gán | Được phép `200`; trái quyền `403`; UUID sai `400`; không tồn tại `404` | `SM-AC-09` |
 | `SM-TC-12` | Đọc create/list/detail, đối chiếu DTO và tọa độ | Đúng schema, longitude/latitude không đảo, timestamp ISO | `SM-AC-10` |
 | `SM-TC-13` | Lọc trạng thái, phân trang, truy vấn limit/offset sai | Đúng filter/total/order/pagination; sai tham số `400` | `SM-AC-08` |
+| `SM-TC-14` | Mock lookup thành công và khi provider không khả dụng | Gợi ý địa chỉ hoặc lỗi đúng contract. POST với địa chỉ/tọa độ nhập trực tiếp vẫn hoạt động | `SM-AC-11`, `TC-UC01-11` |
 
 ### 4.1. Dữ liệu kiểm thử cơ sở
 
@@ -299,7 +304,7 @@ Các truy vấn trên dùng placeholder `$1` trong chương trình kiểm thử 
 ## 5. Điều kiện hoàn thành feature
 
 1. `SM-REQ-01`–`SM-REQ-10` đáp ứng toàn bộ `SM-AC-01`–`SM-AC-10`.
-2. `SM-TC-01`–`SM-TC-13` được kiểm thử với dữ liệu và quyền phù hợp, bao gồm retry đồng thời và rollback.
+2. `SM-TC-01`–`SM-TC-14` được kiểm thử với dữ liệu và quyền phù hợp, bao gồm retry đồng thời, rollback và lookup địa chỉ độc lập với POST tạo vận đơn.
 3. REST API giữ nguyên contract `POST/GET /api/v1/shipments`, `GET /api/v1/shipments/{shipmentId}`.
 4. Dữ liệu `shipments`, `shipment_events`, `outbox_messages` được ghi nhất quán; không tạo bản ghi trùng khi retry.
 5. Build và bộ test liên quan thành công; không gây hồi quy phân công, cập nhật trạng thái và Outbox Publisher.

@@ -55,6 +55,20 @@ Khi sử dụng `compose.gps.yaml`, Core API và GPS Worker cùng nhận cấu h
 
 Frontend có thể cấu hình dịch vụ chỉ đường bằng `VITE_ROUTING_URL` tại `apps/frontend/.env.example`. Biến có tiền tố `VITE_` được đưa vào bản build Frontend; không sử dụng các biến này để lưu khóa bí mật.
 
+### 2.3. Cấu hình Reverse Geocoding của Core API
+
+Cấu hình dưới đây thuộc môi trường của tiến trình Core API. Các cấu hình Docker Compose hiện tại chưa truyền các biến này vào container Core. Chỉ thêm biến vào tệp `.env` của Compose không bật provider trong container.
+
+| Biến | Ý nghĩa |
+|---|---|
+| `GEOCODING_PROVIDER` | `disabled` (mặc định) hoặc `nominatim` |
+| `GEOCODING_PROVIDER_URL` | Bắt buộc khi enabled. Endpoint HTTPS có path `/reverse`. Từ chối userinfo, query và fragment có sẵn. |
+| `GEOCODING_ALLOWED_ORIGINS` | Bắt buộc khi enabled. Danh sách origin HTTPS, phân cách bằng dấu phẩy. Origin của endpoint phải khớp chính xác. |
+| `GEOCODING_LANGUAGE` | Mặc định `vi`. Mã ngôn ngữ gửi cho provider. |
+| `GEOCODING_USER_AGENT` | Bắt buộc khi enabled. User-Agent do server cấu hình. |
+
+Giữ provider ở chế độ mặc định trong triển khai hiện tại. Sau auth và validation, disabled trả `503 GEOCODE_UNAVAILABLE`. Cấu hình sai trả `500 SERVER_CONFIG_ERROR`. Không có URL provider mặc định hoặc fallback. Kiểm chứng dùng mock fetch. Trước khi bật provider thật cần xác minh điều khoản, approval, privacy, attribution, hạn chế egress tới mạng riêng/metadata và quota toàn ứng dụng khi có nhiều replica. Adapter hiện hỗ trợ `Retry-After` dạng số giây trong miền cho phép. HTTP-date và giá trị ngoài miền dùng fallback, cần xử lý phù hợp trước khi bật provider thật.
+
 ## 3. Khởi tạo hạ tầng và cơ sở dữ liệu
 
 ### 3.1. Kiểm tra cấu hình Compose
@@ -242,6 +256,20 @@ Không thêm `-v` vào lệnh cleanup; không dùng cấu hình Compose nghiệp
 
 Không sử dụng cơ sở dữ liệu nghiệp vụ hoặc môi trường Cloud cho những phép thử có thao tác khởi tạo, thay đổi hay xóa dữ liệu.
 
+### 6.3. Core HTTP/DB và lifecycle cô lập
+
+Dùng PostgreSQL/PostGIS test tại `127.0.0.1:55433`, tách khỏi database ứng dụng. Từ `apps/core-api`, dùng cấu hình `test/compose.core.yaml` khi chưa có PostgreSQL của GPS test trên cổng đó. Nếu fixture GPS đã chạy thì dùng lại fixture đã xác minh, không khởi động thêm container tranh cổng. Harness xác minh danh tính server, tạo database disposable riêng và chỉ dọn database do chính harness tạo. Tài xế AVAILABLE được tạo bởi fixture Dispatch.
+
+```powershell
+docker compose -f test/compose.core.yaml up -d --wait
+npm run typecheck:integration:core
+npm run test:integration:core
+npm run build
+node --import tsx --test --test-concurrency=1 --test-reporter=spec test/geocoding-entrypoint.lifecycle.ts
+```
+
+Core Integration không cần Redis, RabbitMQ hoặc provider thật. Lifecycle chạy compiled entry point trong child process, với mock fetch và signal mô phỏng qua IPC trên Windows. Khi cần kiểm tra riêng import probe mà không khởi tạo fixture DB, lọc bằng `--test-name-pattern '^import constructs objects without listeners, signal handlers or connections$'`.
+
 ## 7. Vận hành dịch vụ
 
 ### 7.1. Xem trạng thái và log
@@ -287,6 +315,8 @@ docker compose -f compose.yaml -f compose.gps.yaml down
 ```
 
 Các named volumes `postgres_data`, `redis_data`, `rabbitmq_data` được giữ khi chạy `down` thông thường. **Không dùng `docker compose down -v` trên môi trường cần bảo toàn dữ liệu**, vì tùy chọn `-v` xóa các volumes gắn với dự án.
+
+Khi entry point Core nhận yêu cầu shutdown, shared guard ngăn cleanup lặp. Core dừng HTTP intake rồi force-close các socket, gồm SSE. Client có thể nhận response hoàn chỉnh hoặc mất kết nối. Mốc 10 giây chỉ báo trạng thái quan sát cleanup Geocoding. Cleanup thật vẫn được theo dõi. Lỗi cleanup được ghi bằng nhãn tài nguyên và đặt exit code lỗi nếu chưa có mã khác 0. Quy trình này chưa được kiểm chứng với signal POSIX thật, Docker signal forwarding hoặc tải GPS/Redis/RabbitMQ đang hoạt động.
 
 ## 8. Sao lưu và khôi phục
 

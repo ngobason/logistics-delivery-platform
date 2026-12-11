@@ -4,7 +4,8 @@ info:
   version: 0.1.0
   description: >-
     REST API contract for Core Shipment, Dispatch, Status, History
-    (UC01-UC03, UC06-UC07) and GPS Ingestion / Live Tracking (UC04-UC05).
+    (UC01-UC03, UC06-UC07), GPS Ingestion / Live Tracking (UC04-UC05),
+    and optional reverse geocoding.
 servers:
 - url: http://localhost:3000
   description: Local Core API development server
@@ -22,15 +23,23 @@ tags:
 - name: Tracking
   description: Shipment tracking snapshot and SSE
 - name: Drivers
-  description: Nearby available drivers
+  description: Available driver listing and nearby driver lookup
+- name: Geocoding
+  description: Optional address lookup for shipment entry
 paths:
   /api/v1/shipments:
     post:
       tags: [Shipments]
       operationId: createShipment
       summary: Create a shipment (UC01)
-      description: CUSTOMER creates a shipment for themselves (customerId inferred from JWT). DISPATCHER must 
-        provide customerId to create on behalf of a customer.
+      description: >-
+        CUSTOMER creates a shipment for themselves (customerId inferred from JWT). DISPATCHER must
+        provide customerId to create on behalf of a customer. Address, recipient name and phone are
+        trimmed before validation. A retry of the same command by the same actor with the same
+        Idempotency-Key replays the result with 201. A different command using that key conflicts.
+        The key is trimmed before its length is checked.
+        Weight is stored as PostgreSQL NUMERIC(10,2). A small positive value rounded to zero can
+        fail the existing database constraint and roll back the transaction with 500 INTERNAL_ERROR.
       parameters:
       - $ref: '#/components/parameters/IdempotencyKey'
       requestBody:
@@ -60,7 +69,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Shipment'
+                $ref: '#/components/schemas/ShipmentCreateOrListResult'
               example:
                 id: 1fa85f64-5717-4562-b3fc-2c963f66afa6
                 trackingCode: LGS-20261022-0001
@@ -79,17 +88,25 @@ paths:
                 createdAt: '2026-10-22T11:00:00Z'
                 updatedAt: '2026-10-22T11:00:00Z'
                 deliveredAt:
-        '400': {$ref: '#/components/responses/BadRequest'}
+        '400': {$ref: '#/components/responses/ShipmentCreateBadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
-        '409': {$ref: '#/components/responses/Conflict'}
+        '409': {$ref: '#/components/responses/ShipmentCreateConflict'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
     get:
       tags: [Shipments]
       operationId: listShipments
       summary: List shipments
       description: >-
-        CUSTOMER sees their own shipments; DISPATCHER/ADMIN may see all.
-        Access restrictions must be enforced in the backend.
+        CUSTOMER sees owned shipments, DRIVER sees shipments assigned to their driver profile,
+        and DISPATCHER or ADMIN sees all shipments. A driver without a profile receives 403.
+        A driver with a profile and no assignments receives an empty page. The role comes from the
+        active database account. Total is calculated after authorization and status filtering
+        and before pagination. Sorted by createdAt descending, then ID descending.
+        Declared query parameters must be single valid values.
+        For limit and offset, use 0 or a sequence of digits starting with 1-9,
+        within the range for each parameter. Values such as 01, +1, 1.0 and 1e0 are rejected.
       parameters:
       - name: status
         in: query
@@ -107,6 +124,7 @@ paths:
         schema:
           type: integer
           minimum: 0
+          maximum: 2147483647
           default: 0
       responses:
         '200':
@@ -115,15 +133,16 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [data, total, limit, offset]
+                required: [data, total, limit, offset, role]
                 properties:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/Shipment'
+                      $ref: '#/components/schemas/ShipmentCreateOrListResult'
                   total: {type: integer, minimum: 0}
-                  limit: {type: integer, minimum: 1}
-                  offset: {type: integer, minimum: 0}
+                  limit: {type: integer, minimum: 1, maximum: 100}
+                  offset: {type: integer, minimum: 0, maximum: 2147483647}
+                  role: {type: string, enum: [CUSTOMER, DRIVER, DISPATCHER, ADMIN]}
               example:
                 data:
                 - id: 1fa85f64-5717-4562-b3fc-2c963f66afa6
@@ -154,8 +173,12 @@ paths:
                 total: 1
                 limit: 20
                 offset: 0
+                role: CUSTOMER
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
   /api/v1/shipments/{shipmentId}:
     parameters:
     - $ref: '#/components/parameters/ShipmentId'
@@ -530,7 +553,242 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/TrackingServerConfigError'}
         '503': {$ref: '#/components/responses/TrackingUnavailable'}
+  /api/v1/drivers/available:
+    get:
+      tags: [Drivers]
+      operationId: listAvailableDrivers
+      summary: List available drivers for dispatch
+      description: >-
+        Requires a valid HS256 JWT with a UUID subject and an active DISPATCHER or ADMIN account.
+        The database supplies the role. Includes only active DRIVER accounts with an AVAILABLE driver profile.
+        Only limit and offset are accepted. Repeated, empty, invalid or unknown parameters are rejected.
+        For limit and offset, use 0 or a sequence of digits starting with 1-9,
+        within the range for each parameter. Values such as 01, +1, 1.0 and 1e0 are rejected.
+        Sorted by full name ascending, then driver profile ID ascending. The page and total use the same
+        database snapshot. This lookup does not assign a driver or require GPS data.
+      parameters:
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      - name: offset
+        in: query
+        schema: {type: integer, minimum: 0, maximum: 2147483647, default: 0}
+      responses:
+        '200':
+          description: Page and total eligible driver count before pagination
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AvailableDriverPage'
+              example:
+                data:
+                - driverId: 1fa85f64-5717-4562-b3fc-2c963f66afa6
+                  fullName: Nguyen Van An
+                  vehicleType: MOTORBIKE
+                  licensePlate: null
+                  availabilityStatus: AVAILABLE
+                total: 1
+                limit: 20
+                offset: 0
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
+  /api/v1/geocode/reverse:
+    get:
+      tags: [Geocoding]
+      operationId: reverseGeocode
+      summary: Suggest an address from coordinates
+      description: >-
+        Requires a valid HS256 JWT with a UUID subject and an active CUSTOMER or DISPATCHER account.
+        The database supplies the role. Supply lat and lon exactly once each. Extra keys and malformed
+        encoding are rejected. Coordinates are decimal strings with an optional minus sign, an integer
+        part and at most eight fractional digits. Leading and trailing zeroes are normalized without
+        rounding, and negative zero becomes zero. The provider is disabled by default. After auth and
+        query validation, disabled configuration returns 503 and invalid configuration returns 500.
+        A disconnected client may receive no response. Supplying an address and coordinates directly
+        when creating a shipment does not require this lookup.
+      parameters:
+      - name: lat
+        in: query
+        required: true
+        description: Latitude from -90 through 90 inclusive.
+        schema: {type: string, pattern: '^-?[0-9]+(\.[0-9]{1,8})?$'}
+        example: '21.0285'
+      - name: lon
+        in: query
+        required: true
+        description: Longitude from -180 through 180 inclusive.
+        schema: {type: string, pattern: '^-?[0-9]+(\.[0-9]{1,8})?$'}
+        example: '105.8542'
+      responses:
+        '200':
+          description: Suggested address
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [address]
+                additionalProperties: false
+                properties:
+                  address: {type: string, minLength: 1, maxLength: 1024}
+              example: {address: 'Hoan Kiem, Ha Noi'}
+        '400':
+          description: Invalid parameters
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiError'
+                - type: object
+                  properties:
+                    code: {type: string, enum: [INVALID_REQUEST]}
+              examples:
+                INVALID_REQUEST:
+                  value: {code: INVALID_REQUEST, message: Invalid lat or lon parameters}
+        '401':
+          description: Authentication missing or invalid, or user missing or inactive
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiError'
+                - type: object
+                  properties:
+                    code: {type: string, enum: [UNAUTHORIZED]}
+              examples:
+                UNAUTHORIZED:
+                  value: {code: UNAUTHORIZED, message: Authentication required}
+        '403':
+          description: Role cannot reverse geocode
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiError'
+                - type: object
+                  properties:
+                    code: {type: string, enum: [FORBIDDEN]}
+              examples:
+                FORBIDDEN:
+                  value: {code: FORBIDDEN, message: Insufficient permissions}
+        '404':
+          description: Provider found no address
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiError'
+                - type: object
+                  properties:
+                    code: {type: string, enum: [GEOCODE_NOT_FOUND]}
+              examples:
+                GEOCODE_NOT_FOUND:
+                  value: {code: GEOCODE_NOT_FOUND, message: No address found}
+        '429':
+          description: Actor exhausted their quota
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+            Retry-After:
+              description: Seconds until the actor can take another token
+              required: true
+              schema: {type: integer, minimum: 0}
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiError'
+                - type: object
+                  properties:
+                    code: {type: string, enum: [RATE_LIMITED]}
+              examples:
+                RATE_LIMITED:
+                  value: {code: RATE_LIMITED, message: Geocoding rate limit exceeded}
+        '500':
+          description: Invalid server configuration or unexpected internal error
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiError'
+                - type: object
+                  properties:
+                    code: {type: string, enum: [SERVER_CONFIG_ERROR, INTERNAL_ERROR]}
+              examples:
+                SERVER_CONFIG_ERROR:
+                  value: {code: SERVER_CONFIG_ERROR, message: Geocoding server configuration is invalid}
+                INTERNAL_ERROR:
+                  value: {code: INTERNAL_ERROR, message: Could not process geocoding request}
+        '502':
+          description: Provider transport, protocol, status or response error
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiError'
+                - type: object
+                  properties:
+                    code: {type: string, enum: [GEOCODE_PROVIDER_ERROR]}
+              examples:
+                GEOCODE_PROVIDER_ERROR:
+                  value: {code: GEOCODE_PROVIDER_ERROR, message: Geocoding provider returned an error}
+        '503':
+          description: Database unavailable or geocoding disabled, stopping, at capacity, throttled or in cooldown
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+            Retry-After: {$ref: '#/components/headers/GeocodingRetryAfter'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiError'
+                - type: object
+                  properties:
+                    code: {type: string, enum: [DATABASE_UNAVAILABLE, GEOCODE_UNAVAILABLE]}
+              examples:
+                DATABASE_UNAVAILABLE:
+                  value: {code: DATABASE_UNAVAILABLE, message: Database unavailable}
+                GEOCODE_UNAVAILABLE:
+                  value: {code: GEOCODE_UNAVAILABLE, message: Geocoding is unavailable}
+        '504':
+          description: HTTP deadline or upstream timeout expired
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema:
+                allOf:
+                - $ref: '#/components/schemas/ApiError'
+                - type: object
+                  properties:
+                    code: {type: string, enum: [GEOCODE_TIMEOUT]}
+              examples:
+                GEOCODE_TIMEOUT:
+                  value: {code: GEOCODE_TIMEOUT, message: Geocoding request timed out}
 components:
+  headers:
+    GeocodingNoStore:
+      description: Cache policy for every delivered geocoding response
+      required: true
+      schema: {type: string, enum: ['private, no-store']}
+    GeocodingRetryAfter:
+      description: Remaining provider cooldown in seconds when available
+      schema: {type: integer, minimum: 0}
   securitySchemes:
     bearerAuth:
       type: http
@@ -556,6 +814,49 @@ components:
         minLength: 1
         maxLength: 128
   responses:
+    InvalidCoreRequest:
+      description: Invalid request payload or query parameters
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          example: {code: INVALID_REQUEST, message: Invalid request}
+    ShipmentCreateBadRequest:
+      description: Invalid shipment request or invalid customer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ApiError'
+          examples:
+            invalidRequest:
+              value: {code: INVALID_REQUEST, message: Invalid shipment payload}
+            invalidCustomer:
+              value: {code: INVALID_CUSTOMER, message: Customer not found}
+    ShipmentCreateConflict:
+      description: Idempotency key reused for a different request or unique constraint conflict
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: '#/components/schemas/ApiError'
+            - type: object
+              properties:
+                code: {type: string, enum: [IDEMPOTENCY_CONFLICT, CONFLICT]}
+          examples:
+            idempotencyConflict:
+              value: {code: IDEMPOTENCY_CONFLICT, message: Key used with different request}
+            uniqueConstraintConflict:
+              value: {code: CONFLICT, message: Unique constraint conflict}
+    CoreServerError:
+      description: Invalid server configuration or unexpected internal error
+      content:
+        application/json:
+          schema:
+            allOf:
+            - $ref: '#/components/schemas/ApiError'
+            - type: object
+              properties:
+                code: {type: string, enum: [SERVER_CONFIG_ERROR, INTERNAL_ERROR]}
     BadRequest:
       description: Invalid request payload or parameters
       content:
@@ -630,6 +931,28 @@ components:
             code: SERVICE_UNAVAILABLE
             message: Tracking dependency unavailable; retry with the same event IDs
   schemas:
+    AvailableDriverPage:
+      type: object
+      required: [data, total, limit, offset]
+      additionalProperties: false
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/AvailableDriver'
+        total: {type: integer, minimum: 0}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        offset: {type: integer, minimum: 0, maximum: 2147483647}
+    AvailableDriver:
+      type: object
+      required: [driverId, fullName, vehicleType, licensePlate, availabilityStatus]
+      additionalProperties: false
+      properties:
+        driverId: {type: string, format: uuid}
+        fullName: {type: string}
+        vehicleType: {type: string, nullable: true}
+        licensePlate: {type: string, nullable: true}
+        availabilityStatus: {type: string, enum: [AVAILABLE]}
     ShipmentStatus:
       type: string
       enum: [CREATED, ASSIGNED, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED_DELIVERY]
@@ -645,7 +968,7 @@ components:
       required: [address, coordinates]
       additionalProperties: false
       properties:
-        address: {type: string, minLength: 1}
+        address: {type: string, minLength: 1, description: Trimmed before validation.}
         coordinates:
           $ref: '#/components/schemas/GeoPoint'
     CreateShipmentRequest:
@@ -657,8 +980,8 @@ components:
           type: string
           format: uuid
           description: Required for DISPATCHER; not accepted for CUSTOMER (derived from JWT).
-        recipientName: {type: string, minLength: 1, maxLength: 150}
-        recipientPhone: {type: string, minLength: 1, maxLength: 20}
+        recipientName: {type: string, minLength: 1, maxLength: 150, description: Trimmed before validation.}
+        recipientPhone: {type: string, minLength: 1, maxLength: 20, description: Trimmed before validation.}
         pickup:
           $ref: '#/components/schemas/ShipmentLocation'
         dropoff:
@@ -709,6 +1032,11 @@ components:
         createdAt: {type: string, format: date-time}
         updatedAt: {type: string, format: date-time}
         deliveredAt: {type: string, format: date-time, nullable: true}
+    ShipmentCreateOrListResult:
+      allOf:
+      - $ref: '#/components/schemas/Shipment'
+      - type: object
+        required: [driverId, estimatedDeliveryAt, promisedDeliveryAt, deliveredAt]
     ShipmentHistoryEvent:
       type: object
       required: [eventId, eventType, fromStatus, toStatus, occurredAt]

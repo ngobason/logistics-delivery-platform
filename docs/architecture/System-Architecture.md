@@ -288,6 +288,29 @@ Môi trường Cloud có thể vận hành các container trên máy chủ ứng
 
 Các chỉ số giám sát trọng yếu bao gồm throughput GPS, HTTP p95 latency, độ trễ từ GPS đến SSE, độ dài hàng đợi, tốc độ xử lý consumer, số lần retry, DLQ, lỗi database, trạng thái kết nối Redis và lỗi gửi thông báo. Health check phản ánh tình trạng tiến trình và các dependency quan trọng, không thay thế việc đo trải nghiệm đầu cuối.
 
+### 9.1. Reverse Geocoding trong Core API
+
+Core API tạo một runtime qua `createGeocodingRuntime` và mount router một lần. Factory quản lý dedicated auth pool và, khi provider được bật với cấu hình hợp lệ, một Service cùng adapter, quota, queue và cache. Factory cho phép inject cấu hình, auth, fetch và đồng hồ để kiểm thử. Core pool dùng chung do entry point đóng riêng. Geocoding không sở hữu pool này. Hợp đồng HTTP nằm trong [OpenAPI](../api/openapi.yaml).
+
+| Ranh giới | Giới hạn trong một API process |
+|---|---|
+| Dedicated auth pool | 4 connection và tối đa 4 tác vụ đang được nhận. Checkout 500 ms, PostgreSQL statement timeout 1.000 ms và client query timeout 1.500 ms. Client lỗi hoặc bị hủy được thu hồi thay vì trả lại như idle client dùng được. |
+| Deadline và upstream | Deadline HTTP 5.000 ms từ lúc vào route, gồm auth và thời gian chờ. Khi bắt đầu upstream, ngân sách là giá trị nhỏ hơn giữa 3.000 ms và thời gian còn lại. FIFO tối đa 4 job chờ, một upstream đang chạy, tối thiểu 1.100 ms giữa hai lần bắt đầu. Không tự retry. |
+| Quota | Token bucket theo actor đã xác thực, burst 4, refill 1 token mỗi 10 giây. Tối đa 4.096 bucket, TTL 15 phút kể từ lần tiêu thụ thành công gần nhất. Cache hit cũng tính quota. |
+| Cache và cooldown | LRU 1.000 mục, TTL 15 phút từ lúc ghi. Hit không gia hạn TTL. Key gồm provider, language và tọa độ chuẩn hóa. Chỉ lưu kết quả hợp lệ và còn trong deadline. Provider throttle kích hoạt cooldown. Cache hit còn quota vẫn được phục vụ, cache miss bị từ chối khi cooldown còn hiệu lực. |
+
+Provider mặc định tắt. Sau auth và query validation, disabled trả `503 GEOCODE_UNAVAILABLE`, cấu hình sai trả `500 SERVER_CONFIG_ERROR`. Hai trạng thái này không dùng quota hoặc upstream. Adapter enabled dùng URL do server cấu hình, chặn redirect, kiểm tra kiểu nội dung và giới hạn body khi đọc ở 32 KiB. Kiểm chứng hiện tại dùng mock fetch. Xem [Deployment Guide](../operations/Deployment-Guide.md) về cấu hình và điều kiện trước khi bật provider thật.
+
+Client disconnect hoặc hết hạn loại job chờ và phát abort cho upstream đang chạy. Slot giữ đến khi adapter thực sự settle. Kết quả đến muộn không được trả hoặc ghi cache. Hủy HTTP không bảo đảm PostgreSQL đã dừng mọi công việc ngay lập tức.
+
+### 9.2. Shutdown của Core API và Geocoding
+
+`SIGINT` và `SIGTERM` dùng chung guard đặt trước thao tác cleanup. Entry point yêu cầu Geocoding dừng tiếp nhận và hủy request, rồi dừng HTTP intake và force-close các kết nối HTTP/SSE. Sau đó khởi động cleanup GPS publisher, Tracking cache, Tracking updates và Core pool mà không chờ tuần tự giữa các nhánh độc lập.
+
+Mỗi nhánh xử lý lỗi đồng bộ, Promise rejection hoặc lỗi callback phù hợp. Diagnostic chỉ dùng nhãn tài nguyên. Lỗi thật đặt exit code 1 nếu chưa có mã khác 0. Node tự kết thúc khi các tài nguyên đã đóng. Observer Geocoding theo dõi tối đa 10 giây để phân biệt `complete`, `failed` và `incomplete`. Cleanup thật vẫn giữ ownership và được theo dõi sau mốc này. Rejection muộn vẫn được báo. `incomplete` tự nó không đổi exit code. Đây là deadline quan sát, không ép process kết thúc.
+
+Lifecycle harness kiểm chứng entry point với signal mô phỏng qua IPC trên Windows. Signal POSIX thật, Docker forwarding, drain HTTP/SSE và shutdown khi GPS, Redis hoặc RabbitMQ có tải cần bằng chứng riêng. Quota/cooldown phân tán và chính sách hard process termination nằm ngoài triển khai hiện tại.
+
 ## 10. Quyết định kiến trúc và đánh đổi
 
 | Quyết định | Lý do | Đánh đổi |

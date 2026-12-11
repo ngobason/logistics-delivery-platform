@@ -24,7 +24,7 @@ GET /api/v1/shipments?status=CREATED&limit=20&offset=0
 Authorization: Bearer <jwt>
 ```
 
-Trả về `data`, `total`, `limit`, `offset`. Truy vấn do `shipments-list.ts` xử lý; `DISPATCHER` và `ADMIN` có quyền xem danh sách toàn hệ thống. Không có API riêng mang tên `/dispatch/pending`.
+Trả về `data`, `total`, `limit`, `offset` và `role` từ DB. Truy vấn do `shipments-list.ts` xử lý. DISPATCHER và ADMIN có phạm vi toàn hệ thống. Quyền đọc của Customer và Driver trên endpoint chung được mô tả trong [Shipment Management](../shipment-management/design.md).
 
 ### 2.2. Tra cứu tài xế gần vị trí
 
@@ -60,6 +60,10 @@ Idempotency-Key: 14e216f1-bca2-4738-9ae5-150165c868c5
 ```
 
 Body được kiểm tra bằng `z.strictObject` với hai trường bắt buộc. Trường thừa hoặc kiểu dữ liệu không hợp lệ bị từ chối. Trả về `200 OK` với đối tượng `Shipment` đã cập nhật.
+
+### 2.4. Danh sách tài xế khả dụng
+
+`dispatch.ts` xác minh Bearer JWT HS256 và UUID subject, sau đó kiểm tra tài khoản active cùng role DISPATCHER hoặc ADMIN trong PostgreSQL. Một câu SQL lọc tài khoản active có role DRIVER và driver profile `AVAILABLE`, lấy cả trang lẫn tổng số trên cùng snapshot. Sort tăng dần theo họ tên rồi ID hồ sơ. Các trường công khai và nullable theo [OpenAPI](../../api/openapi.yaml). Không trả phone. Truy vấn không dùng GPS. PATCH assignment vẫn phải kiểm tra quyền Dispatcher và các điều kiện hiện hành khi ghi.
 
 ## 3. Luồng phân công và transaction
 
@@ -226,6 +230,7 @@ Kiểm thử phải xác nhận các ràng buộc transaction, kiểm soát cậ
 | Lịch sử và Outbox | `apps/core-api/src/dispatch.ts` | `DRIVER_ASSIGNED` và `shipment.assigned` được ghi cùng transaction | `DP-REQ-08` |
 | Idempotency | `apps/core-api/src/dispatch.ts` | Cùng khóa/cùng lệnh không tạo sự kiện thứ hai; xung đột khóa trả 409 | `DP-REQ-09` |
 | Danh sách vận đơn chờ phân công | `apps/core-api/src/shipments-list.ts` | Chỉ lọc `status=CREATED`, không tạo endpoint mới | `DP-REQ-01` |
+| Danh sách tài xế khả dụng | `apps/core-api/src/dispatch.ts`, `apps/core-api/test/dispatch.integration.ts` | Page và total cùng snapshot. Kiểm tra ID hồ sơ bằng PATCH assignment | `DP-REQ-11`, `DP-AC-11` |
 | Tìm tài xế gần điểm lấy | `apps/core-api/src/tracking-routes.ts`, `tracking-auth.ts`, `tracking-cache.ts` | Redis Geo chỉ tìm ứng viên, không tự gán tài xế | `DP-REQ-02` |
 
 Các file Tracking và API nearby phụ thuộc mã nguồn GPS tương ứng; trước khi triển khai phải kiểm tra nhánh làm việc và hợp đồng hiện có. Không tự tạo lại module Tracking khi chưa có trong checkout. `npm test` tại Core API không phải bằng chứng đầy đủ cho UC02; kiểm thử DB/Redis thực tế cần bài integration riêng như `apps/core-api/test/dispatch.integration.ts` và `npx tsx --test test/dispatch.integration.ts` sau khi tạo file và cấu hình môi trường test.

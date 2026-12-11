@@ -68,3 +68,128 @@ td { font-size: 14px; }
 .route-note { font-size: 12px; color: #64748b; }
 @media (max-width: 800px) { .summary-grid { grid-template-columns: repeat(2, 1fr); } .detail-grid { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 480px) { .summary-grid, .detail-grid { grid-template-columns: 1fr; } .header-content { align-items: flex-start; } .environment-badge { display: none; } .page-heading h2 { font-size: 24px; } .auth-controls { flex-direction: column; } .panel-heading-flex { align-items: flex-start; flex-direction: column; } }
+/* Create shipment form */
+.create-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  padding: 24px;
+}
+
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: #475569;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.form-field input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 11px 13px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #1e293b;
+  font: inherit;
+  font-weight: 400;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s;
+}
+
+.form-field input:focus {
+  border-color: #2563eb;
+  box-shadow: 0 0 0 3px rgb(37 99 235 / 10%);
+}
+
+.form-field input:disabled {
+  background: #f8fafc;
+  cursor: not-allowed;
+}
+
+.create-form button {
+  grid-column: 1 / -1;
+  justify-self: start;
+  padding: 11px 20px;
+  border: 0;
+  border-radius: 8px;
+  background: #2563eb;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.create-form button:hover:not(:disabled) {
+  background: #1d4ed8;
+}
+
+.create-form button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.success-message {
+  margin: 0 24px 20px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f0fdf4;
+  color: #166534;
+  font-size: 14px;
+}
+
+@media (max-width: 600px) {
+  .create-form {
+    grid-template-columns: 1fr;
+    padding: 18px;
+  }
+}
+.field-error {
+  display: block;
+  margin-top: 4px;
+  color: #dc2626;
+  font-size: 12px;
+  line-height: 1.4;
+}
+/* Location picker */
+.location-picker-field {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: #334155;
+  font-size: 14px;
+}
+
+.location-picker {
+  width: 100%;
+}
+
+.location-picker-map {
+  width: 100%;
+  height: 280px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  z-index: 0;
+}
+
+.location-picker-hint {
+  margin: 8px 0 0;
+  color: #64748b;
+  font-size: 12px;
+}
+
+.location-picker-pin {
+  width: 18px;
+  height: 18px;
+  background: #2563eb;
+  border: 3px solid white;
+  border-radius: 50%;
+  box-shadow: 0 2px 6px rgb(15 23 42 / 35%);
+}
+
+.form-field input:read-only {
+  background: #f1f5f9;
+  cursor: default;
+}

@@ -1,3 +1,4 @@
+import { createGeocodingRuntime, observeGeocodingCleanup } from "./geocoding-runtime";
 import express from "express";
 import "dotenv/config";
 import { pool } from "./db";
@@ -14,6 +15,7 @@ import { closeTrackingCache } from "./tracking-cache";
 import { closeTrackingUpdates } from "./tracking-updates";
 
 export const app = express();
+const geocoding = createGeocodingRuntime();
 
 const PORT = Number(process.env.PORT ?? 3000);
 
@@ -26,6 +28,7 @@ app.use(shipmentsListRouter);
 app.use(shipmentsHistoryRouter);
 app.use(gpsRouter);
 app.use(trackingRouter);
+app.use(geocoding.router);
 
 app.get(["/health", "/api/v1/health"], (_req, res) => {
   res.status(200).json({
@@ -57,9 +60,42 @@ app.get("/health/db", async (_req, res) => {
 
 if (require.main === module) {
   const server = app.listen(PORT, () => console.log(`Core API running at http://localhost:${PORT}`));
-  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => {
-    server.close();
-    server.closeAllConnections();
-    void Promise.all([closeGpsPublisher(), closeTrackingCache(), closeTrackingUpdates(), pool.end()]);
-  });
+  let shuttingDown = false;
+
+  function startCleanup(resource: string, close: () => void | Promise<void>): Promise<void> {
+    let cleanup: Promise<void>;
+    try {
+      cleanup = Promise.resolve(close());
+    } catch (error) {
+      cleanup = Promise.reject(error);
+    }
+    void cleanup.catch(() => {
+      if (!process.exitCode || process.exitCode === "0") process.exitCode = 1;
+      console.error(`Core shutdown cleanup failed: ${resource}`);
+    });
+    return cleanup;
+  }
+
+  function shutdown() {
+    if (shuttingDown) return;
+    shuttingDown = true;
+
+    const geocodingCleanup = startCleanup("geocoding-runtime", () => geocoding.close());
+    void startCleanup("geocoding-observer", async () => {
+      // The observer bounds reporting. The original Promise still reports any late failure.
+      const status = await observeGeocodingCleanup(geocodingCleanup);
+      if (status === "incomplete") console.error("Geocoding cleanup is still pending after 10 seconds");
+    });
+
+    void startCleanup("http-server", () => new Promise<void>((resolve, reject) => {
+      server.close(error => error ? reject(error) : resolve());
+    }));
+    void startCleanup("http-connections", () => server.closeAllConnections());
+    void startCleanup("gps-publisher", closeGpsPublisher);
+    void startCleanup("tracking-cache", closeTrackingCache);
+    void startCleanup("tracking-updates", closeTrackingUpdates);
+    void startCleanup("core-pool", () => pool.end());
+  }
+
+  for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, shutdown);
 }

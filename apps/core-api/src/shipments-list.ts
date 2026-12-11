@@ -71,17 +71,41 @@ shipmentsListRouter.get("/api/v1/shipments", async (req, res) => {
     }
 
     const role = actor.rows[0].role as string;
-    if (role !== "CUSTOMER" && role !== "DISPATCHER" && role !== "ADMIN") {
-      res.status(403).json({ code: "FORBIDDEN", message: "Insufficient permissions" });
-      return;
-    }
+    if (
+  role !== "CUSTOMER" &&
+  role !== "DRIVER" &&
+  role !== "DISPATCHER" &&
+  role !== "ADMIN"
+) {
+  res.status(403).json({ code: "FORBIDDEN", message: "Insufficient permissions" });
+  return;
+}
 
     const conditions: string[] = [];
-    const values: unknown[] = [];
-    if (role === "CUSTOMER") {
-      values.push(userId);
-      conditions.push(`s.customer_id = $${values.length}`);
-    }
+const values: unknown[] = [];
+
+if (role === "CUSTOMER") {
+  values.push(userId);
+  conditions.push(`s.customer_id = $${values.length}`);
+}
+
+if (role === "DRIVER") {
+  const driverResult = await client.query(
+    "SELECT id FROM drivers WHERE user_id = $1",
+    [userId]
+  );
+
+  if (!driverResult.rowCount) {
+    res.status(403).json({
+      code: "FORBIDDEN",
+      message: "Driver profile not found",
+    });
+    return;
+  }
+
+  values.push(driverResult.rows[0].id);
+  conditions.push(`s.driver_id = $${values.length}`);
+}
     if (status !== undefined) {
       values.push(status);
       conditions.push(`s.current_status = $${values.length}`);
@@ -140,6 +164,7 @@ shipmentsListRouter.get("/api/v1/shipments", async (req, res) => {
       total: Number(totalResult.rows[0].total),
       limit,
       offset,
+      role,
     });
   } catch (error) {
     console.error("List shipments failed:", error);
