@@ -197,4 +197,147 @@ describe("DriverDashboard", () => {
 
     expect(await screen.findByText("Trang 2 / 2")).toBeInTheDocument();
   });
+
+  it("giữ Idempotency-Key khi chuyển trang rồi quay lại thử lại thao tác", async () => {
+    const secondShipment = {
+      ...shipment,
+      id: "shipment-2",
+      trackingCode: "TEST002",
+    };
+
+    let patchAttempts = 0;
+
+    const fetchMock = vi.fn().mockImplementation(
+      (url: string, options?: RequestInit) => {
+        if (options?.method === "PATCH") {
+          patchAttempts += 1;
+
+          if (patchAttempts === 1) {
+            return Promise.reject(new Error("Network error"));
+          }
+
+          return Promise.resolve(
+            response({
+              ...shipment,
+              currentStatus: "PICKED_UP",
+            }),
+          );
+        }
+
+        const params = new URLSearchParams(
+          String(url).split("?")[1],
+        );
+        const offset = Number(params.get("offset"));
+
+        return Promise.resolve(
+          response({
+            data: offset === 0 ? [shipment] : [secondShipment],
+            total: 21,
+            limit: 20,
+            offset,
+            role: "DRIVER",
+          }),
+        );
+      },
+    );
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<DriverDashboard token="test-token" />);
+
+    await screen.findByText("TEST001");
+
+    // Thử cập nhật trạng thái lần đầu.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Đã lấy hàng" }),
+    );
+
+    await screen.findByText("Network error");
+
+    const firstPatch = fetchMock.mock.calls.find(
+      ([url, options]) =>
+        String(url).includes("/status") &&
+        options?.method === "PATCH",
+    );
+
+    expect(firstPatch).toBeDefined();
+
+    const firstKey = firstPatch![1].headers["Idempotency-Key"];
+
+    // Chuyển sang trang 2.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Trang sau" }),
+    );
+
+    expect(await screen.findByText("TEST002")).toBeInTheDocument();
+
+    // Quay lại trang 1.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Trang trước" }),
+    );
+
+    expect(await screen.findByText("TEST001")).toBeInTheDocument();
+
+    // Thử lại cùng thao tác.
+    fireEvent.click(
+      screen.getByRole("button", { name: "Đã lấy hàng" }),
+    );
+
+    await waitFor(() => {
+      expect(patchAttempts).toBe(2);
+    });
+
+    const patchCalls = fetchMock.mock.calls.filter(
+      ([url, options]) =>
+        String(url).includes("/status") &&
+        options?.method === "PATCH",
+    );
+
+    expect(patchCalls).toHaveLength(2);
+
+    expect(patchCalls[1][1].headers["Idempotency-Key"]).toBe(
+      firstKey,
+    );
+  });
+it("giới hạn lý do giao hàng thất bại tối đa 1000 ký tự", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(
+    response({
+      data: [{ ...shipment, currentStatus: "IN_TRANSIT" }],
+      total: 1,
+      limit: 20,
+      offset: 0,
+      role: "DRIVER",
+    }),
+  );
+
+  vi.stubGlobal("fetch", fetchMock);
+
+  render(<DriverDashboard token="test-token" />);
+
+  await screen.findByText("TEST001");
+
+  fireEvent.click(
+    screen.getByRole("button", { name: "Giao thất bại" }),
+  );
+
+  const reasonInput = screen.getByLabelText(
+    "Lý do giao hàng thất bại",
+  );
+
+  expect(reasonInput).toHaveAttribute("maxLength", "1000");
+
+  const reason = "A".repeat(1000);
+
+  fireEvent.change(reasonInput, {
+    target: { value: reason },
+  });
+
+  expect(reasonInput).toHaveValue(reason);
+
+  expect(
+    screen.getByRole("button", {
+      name: "Xác nhận giao thất bại",
+    }),
+  ).toBeEnabled();
+});
 });

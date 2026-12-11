@@ -80,6 +80,7 @@ const SHIPMENT_LIMIT = 20;
 const totalPages = Math.ceil(shipmentTotal / SHIPMENT_LIMIT);
 const currentPage = Math.floor(shipmentOffset / SHIPMENT_LIMIT) + 1;
   const sessionRef = useRef(0);
+  const fetchRequestRef = useRef(0);
   const idempotencyKeysRef = useRef(new Map<string, string>());
   const [failedDeliveryShipmentId, setFailedDeliveryShipmentId] =
   useState<string | null>(null);
@@ -98,16 +99,17 @@ const [isDriver, setIsDriver] = useState(false);
 const fetchShipments = useCallback(async () => {
   const requestToken = token.trim();
   const requestSession = sessionRef.current;
+  const requestId = ++fetchRequestRef.current;
 
-  if (!requestToken) {
-    setShipments([]);
-    setIsDriver(false);
-    return;
-  }
+ if (!requestToken) {
+  setShipments([]);
+  setIsDriver(false);
+  return false;
+}
 
   setLoading(true);
   setError("");
-
+let fetchSucceeded = false;
   try {
     const params = new URLSearchParams({
   limit: String(SHIPMENT_LIMIT),
@@ -120,7 +122,10 @@ const fetchShipments = useCallback(async () => {
       },
     });
 
-    if (requestSession !== sessionRef.current) return;
+   if (
+  requestSession !== sessionRef.current ||
+  requestId !== fetchRequestRef.current
+) return;
 
     if (!response.ok) {
       throw new Error(await getApiError(response));
@@ -128,13 +133,16 @@ const fetchShipments = useCallback(async () => {
 
     const page = (await response.json()) as ShipmentPage;
 
-    if (requestSession !== sessionRef.current) return;
+ if (
+  requestSession !== sessionRef.current ||
+  requestId !== fetchRequestRef.current
+) return;
 
-    if (page.role !== "DRIVER") {
-      setShipments([]);
-      setIsDriver(false);
-      return;
-    }
+if (page.role !== "DRIVER") {
+  setShipments([]);
+  setIsDriver(false);
+  return false;
+}
 
   setIsDriver(true);
 setShipmentTotal(page.total ?? 0);
@@ -148,9 +156,13 @@ if (page.data.length === 0 && shipmentOffset > 0) {
   );
 } else {
   setShipments(page.data);
-}
+}  fetchSucceeded = true;
   } catch (caught) {
-    if (requestSession !== sessionRef.current) return;
+
+   if (
+  requestSession !== sessionRef.current ||
+  requestId !== fetchRequestRef.current
+) return;
 
     setShipments([]);
     setError(
@@ -158,17 +170,20 @@ if (page.data.length === 0 && shipmentOffset > 0) {
         ? caught.message
         : "Không thể tải danh sách vận đơn.",
     );
-  } finally {
-    if (requestSession === sessionRef.current) {
-      setLoading(false);
-    }
+} finally {
+  if (
+    requestSession === sessionRef.current &&
+    requestId === fetchRequestRef.current
+  ) {
+    setLoading(false);
   }
+}
+
+return fetchSucceeded;
 }, [token, shipmentOffset]);
 
 
-
 useEffect(() => {
-  sessionRef.current += 1;
   let cancelled = false;
 
   const run = async () => {
@@ -185,6 +200,12 @@ useEffect(() => {
     cancelled = true;
   };
 }, [fetchShipments]);
+
+useEffect(() => {
+  return () => {
+    sessionRef.current += 1;
+  };
+}, []);
 
 
   
@@ -207,10 +228,19 @@ async function updateStatus(
     FAILED_DELIVERY: "Xác nhận giao hàng thất bại?",
   };
 
-  if (newStatus === "FAILED_DELIVERY" && !reason?.trim()) {
+const trimmedReason = reason?.trim() ?? "";
+
+if (newStatus === "FAILED_DELIVERY") {
+  if (!trimmedReason) {
     setError("Vui lòng nhập lý do giao hàng thất bại.");
     return;
   }
+
+  if (trimmedReason.length > 1000) {
+    setError("Lý do giao hàng thất bại không được vượt quá 1000 ký tự.");
+    return;
+  }
+}
 
   if (!window.confirm(confirmMessage[newStatus])) return;
 
@@ -218,18 +248,16 @@ async function updateStatus(
     newStatus,
     expectedVersion: shipment.version,
     ...(newStatus === "FAILED_DELIVERY"
-      ? { reason: reason!.trim() }
+    ? { reason: trimmedReason }
       : {}),
   };
 
-  const idempotencyKeyId = JSON.stringify([
-    requestSession,
-    shipment.id,
-    requestPayload.newStatus,
-    requestPayload.expectedVersion,
-    "reason" in requestPayload ? requestPayload.reason : "",
-  ]);
-
+const idempotencyKeyId = JSON.stringify([
+  shipment.id,
+  requestPayload.newStatus,
+  requestPayload.expectedVersion,
+  "reason" in requestPayload ? requestPayload.reason : "",
+]);
   let idempotencyKey = idempotencyKeysRef.current.get(idempotencyKeyId);
 
   if (!idempotencyKey) {
@@ -257,19 +285,31 @@ async function updateStatus(
 
     if (requestSession !== sessionRef.current) return;
 
-    if (response.status === 409) {
+if (response.status === 409) {
   idempotencyKeysRef.current.delete(idempotencyKeyId);
 
-  await fetchShipments();
+  const fetchSucceeded = await fetchShipments();
 
-  setError(
-    "Trạng thái vận đơn đã được cập nhật bởi thao tác khác. Danh sách đã được làm mới, vui lòng kiểm tra lại."
-  );
+  if (requestSession !== sessionRef.current) return;
+
+  if (fetchSucceeded) {
+    setError(
+      "Trạng thái vận đơn đã được cập nhật bởi thao tác khác. Danh sách đã được làm mới, vui lòng kiểm tra lại.",
+    );
+  } else {
+    setError(
+      "Trạng thái vận đơn đã được cập nhật bởi thao tác khác, nhưng không thể tải lại danh sách. Vui lòng thử tải lại.",
+    );
+  }
 
   return;
 }
 
 if (!response.ok) {
+  if (response.status < 500) {
+    idempotencyKeysRef.current.delete(idempotencyKeyId);
+  }
+
   throw new Error(await getApiError(response));
 }
 
@@ -284,7 +324,15 @@ if (!response.ok) {
       setFailedDeliveryReason("");
     }
 
-    await fetchShipments();
+  const fetchSucceeded = await fetchShipments();
+
+if (requestSession !== sessionRef.current) return;
+
+if (!fetchSucceeded) {
+  setError(
+    "Đã cập nhật trạng thái thành công nhưng không thể tải lại danh sách. Vui lòng thử tải lại."
+  );
+}
   } catch (caught) {
     if (requestSession !== sessionRef.current) return;
 
@@ -505,6 +553,7 @@ if (!response.ok) {
       onChange={(event) => setFailedDeliveryReason(event.target.value)}
       placeholder="Nhập lý do giao hàng thất bại..."
       rows={3}
+        maxLength={1000}
     />
 
     <div className="driver-actions">

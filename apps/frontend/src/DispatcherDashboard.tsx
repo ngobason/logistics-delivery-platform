@@ -28,9 +28,8 @@ type DispatchShipment = {
 type Driver = {
   driverId: string;
   fullName: string;
-  phone: string | null;
-  vehicleType: string;
-  licensePlate: string;
+  vehicleType: string | null;
+  licensePlate: string | null;
   availabilityStatus: "AVAILABLE" | "BUSY" | "OFFLINE";
 };
 
@@ -75,77 +74,181 @@ const currentPage = Math.floor(shipmentOffset / SHIPMENT_LIMIT) + 1;
   new Map<string, { key: string; body: string }>()
 );
 
-  const fetchData = useCallback(async () => {
-    if (!token.trim()) {
-      setShipments([]);
-      setDrivers([]);
-      return;
-    }
+const sessionRef = useRef(0);
+const fetchRequestRef = useRef(0);
 
-    setLoading(true);
-    setError("");
+useEffect(() => {
+  return () => {
+    sessionRef.current += 1;
+  };
+}, []);
 
-    try {
-      const headers = {
-        Authorization: `Bearer ${token.trim()}`,
-      };
+const fetchData = useCallback(async (): Promise<boolean> => {
+  const requestSession = sessionRef.current;
+  const requestId = ++fetchRequestRef.current;
 
-      const [shipmentResponse, driverResponse] = await Promise.all([
-       fetch(
-  `${API_BASE}/shipments?limit=${SHIPMENT_LIMIT}&offset=${shipmentOffset}&status=CREATED`,
-  { headers }
-),
-        fetch(`${API_BASE}/drivers/available`, {
-          headers,
-        }),
-      ]);
-
-      const shipmentResult = await shipmentResponse.json();
-      const driverResult = await driverResponse.json();
-
-      if (!shipmentResponse.ok) {
-        throw new Error(
-          shipmentResult.message || "Không thể tải danh sách vận đơn."
-        );
-      }
-
-      if (!driverResponse.ok) {
-        throw new Error(
-          driverResult.message || "Không thể tải danh sách tài xế."
-        );
-      }
-
-      const shipmentData = shipmentResult as ApiResponse<
-        DispatchShipment[]
-      >;
-      const driverData = driverResult as ApiResponse<Driver[]>;
-
- const shipmentRows = Array.isArray(shipmentData.data)
-  ? shipmentData.data
-  : [];
-const total = shipmentData.total ?? 0;
-
-setShipmentTotal(total);
-
-if (shipmentRows.length === 0 && shipmentOffset > 0) {
-  setShipmentOffset(
-    Math.max(
-      0,
-      Math.floor((total - 1) / SHIPMENT_LIMIT) * SHIPMENT_LIMIT
-    )
-  );
-} else {
-  setShipments(shipmentRows);
+if (!token.trim()) {
+  setShipments([]);
+  setDrivers([]);
+  setShipmentTotal(0);
+  setLoading(false);
+  return false;
 }
-setDrivers(Array.isArray(driverData.data) ? driverData.data : []);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Đã xảy ra lỗi khi tải dữ liệu."
+
+  setLoading(true);
+  setError("");
+
+  try {
+    const headers = {
+      Authorization: `Bearer ${token.trim()}`,
+    };
+
+   const shipmentResponse = await fetch(
+  `${API_BASE}/shipments?limit=${SHIPMENT_LIMIT}&offset=${shipmentOffset}&status=CREATED`,
+  { headers },
+);
+
+const driverResponse = await fetch(
+  `${API_BASE}/drivers/available?limit=100&offset=0`,
+  { headers },
+);
+  if (
+  requestSession !== sessionRef.current ||
+  requestId !== fetchRequestRef.current
+) {
+  return false;
+}
+
+const shipmentResult = await shipmentResponse.json();
+  if (
+  requestSession !== sessionRef.current ||
+  requestId !== fetchRequestRef.current
+) {
+  return false;
+}
+const firstDriverResult = await driverResponse.json();
+
+if (
+  requestSession !== sessionRef.current ||
+  requestId !== fetchRequestRef.current
+) {
+  return false;
+}
+
+if (!driverResponse.ok) {
+  throw new Error(
+    firstDriverResult.message || "Không thể tải danh sách tài xế.",
+  );
+}
+
+const firstDriverData =
+  firstDriverResult as ApiResponse<Driver[]>;
+
+const allDrivers = Array.isArray(firstDriverData.data)
+  ? [...firstDriverData.data]
+  : [];
+
+const driverLimit =
+  Number.isInteger(firstDriverData.limit) &&
+  firstDriverData.limit > 0 &&
+  firstDriverData.limit <= 100
+    ? firstDriverData.limit
+    : 100;
+
+const driverTotal =
+  Number.isFinite(firstDriverData.total) && firstDriverData.total > 0
+    ? firstDriverData.total
+    : 0;
+
+for (
+  let offset = driverLimit;
+offset < driverTotal;
+  offset += driverLimit
+) {
+  const response = await fetch(
+  `${API_BASE}/drivers/available?limit=${driverLimit}&offset=${offset}`,
+    { headers },
+  );
+
+  if (
+  requestSession !== sessionRef.current ||
+  requestId !== fetchRequestRef.current
+) {
+  return false;
+}
+
+  const result = await response.json();
+
+  if (
+  requestSession !== sessionRef.current ||
+  requestId !== fetchRequestRef.current
+) {
+  return false;
+}
+
+  if (!response.ok) {
+    throw new Error(
+      result.message || "Không thể tải danh sách tài xế.",
+    );
+  }
+
+  const pageData = result as ApiResponse<Driver[]>;
+
+  if (Array.isArray(pageData.data)) {
+    allDrivers.push(...pageData.data);
+  }
+}
+    if (!shipmentResponse.ok) {
+      throw new Error(
+        shipmentResult.message || "Không thể tải danh sách vận đơn.",
       );
-    } finally {
-      setLoading(false);
     }
- }, [token, shipmentOffset]);
+
+    const shipmentData = shipmentResult as ApiResponse<DispatchShipment[]>;
+
+    const shipmentRows = Array.isArray(shipmentData.data)
+      ? shipmentData.data
+      : [];
+    const total = shipmentData.total ?? 0;
+
+    setShipmentTotal(total);
+
+    if (shipmentRows.length === 0 && shipmentOffset > 0) {
+      setShipmentOffset(
+        Math.max(
+          0,
+          Math.floor((total - 1) / SHIPMENT_LIMIT) * SHIPMENT_LIMIT,
+        ),
+      );
+    } else {
+      setShipments(shipmentRows);
+    }
+
+  setDrivers(allDrivers);
+  return true;
+  } catch (err) {
+    if (
+      requestSession !== sessionRef.current ||
+      requestId !== fetchRequestRef.current
+    ) {
+      return false;
+    }
+
+    setError(
+      err instanceof Error
+        ? err.message
+        : "Đã xảy ra lỗi khi tải dữ liệu.",
+    );
+    return false;
+  } finally {
+  if (
+    requestSession === sessionRef.current &&
+    requestId === fetchRequestRef.current
+  ) {
+    setLoading(false);
+  }
+}
+}, [token, shipmentOffset]);
 
  useEffect(() => {
   let cancelled = false;
@@ -177,6 +280,7 @@ setDrivers(Array.isArray(driverData.data) ? driverData.data : []);
 
 
 const handleAssign = async (shipment: DispatchShipment) => {
+  const requestSession = sessionRef.current;
   const driverId = selectedDrivers[shipment.id];
 
   if (!driverId) {
@@ -221,20 +325,31 @@ const handleAssign = async (shipment: DispatchShipment) => {
         body: pendingRequest.body,
       }
     );
+    if (requestSession !== sessionRef.current) return;
 
     const result = await response.json().catch(() => ({})) as {
       message?: string;
     };
-
+if (requestSession !== sessionRef.current) return;
 if (response.status === 409) {
-  assignmentRequestsRef.current.delete(requestId);
+assignmentRequestsRef.current.delete(requestId);
 
-  await fetchData();
-  onRefresh();
+const refreshed = await fetchData();
 
+if (requestSession !== sessionRef.current) return;
+
+if (!refreshed) {
   setError(
-    "Vận đơn đã được cập nhật bởi thao tác khác. Danh sách đã được làm mới, vui lòng kiểm tra lại trước khi phân công."
+    "Vận đơn đã thay đổi bởi thao tác khác, nhưng không thể tải lại danh sách. Vui lòng thử tải lại."
   );
+  return;
+}
+
+onRefresh();
+
+setError(
+  "Vận đơn đã được cập nhật bởi thao tác khác. Danh sách đã được làm mới, vui lòng kiểm tra lại trước khi phân công."
+);
   return;
 }
 
@@ -260,14 +375,28 @@ if (response.status === 409) {
       return next;
     });
 
-    await fetchData();
-    onRefresh();
+const refreshed = await fetchData();
+
+if (requestSession !== sessionRef.current) return;
+
+if (!refreshed) {
+  setError(
+    "Đã phân công tài xế nhưng không thể tải lại danh sách. Vui lòng thử tải lại."
+  );
+  return;
+}
+
+onRefresh();
   } catch (err) {
+    if (requestSession !== sessionRef.current) return;
+
     setError(
       err instanceof Error ? err.message : "Phân công thất bại."
     );
   } finally {
-    setAssigningId(null);
+    if (requestSession === sessionRef.current) {
+      setAssigningId(null);
+    }
   }
 };
 
@@ -389,8 +518,8 @@ return (
                         key={driver.driverId}
                         value={driver.driverId}
                       >
-                        {driver.fullName} - {driver.vehicleType} (
-                        {driver.licensePlate})
+                        {driver.fullName} - {driver.vehicleType ?? "Chưa cập nhật loại xe"} (
+{driver.licensePlate ?? "Chưa có biển số"})
                       </option>
                     ))}
                   </select>
