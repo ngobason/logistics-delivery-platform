@@ -3,7 +3,7 @@ import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { pool } from "./db";
 import { evaluateLateDelivery } from "./late-delivery";
-import { readLiveShipmentEtas } from "./shipments-read";
+import { readLiveShipmentEtas } from "./shipment-eta";
 
 export const shipmentsListRouter = Router();
 
