@@ -38,7 +38,7 @@ const testSecret = "core-http-integration-local-fixture-only";
 // Deliberately no overrides from .env, DATABASE_URL or production DB variables.
 // These are the same isolated server coordinates as test/compose.yaml on GPS.
 const testServer = {
-  host: "127.0.0.1", port: 55433, user: "gps_test", password: "gps_test_local",
+  host: "127.0.0.1", port: Number(process.env.CORE_TEST_POSTGRES_PORT ?? 55433), user: "gps_test", password: "gps_test_local",
   connectionTimeoutMillis: 2000, query_timeout: 10_000,
 };
 
@@ -109,7 +109,7 @@ export async function createCoreHarness(t: TestContext, { productionApp = false 
     created = true;
   } catch {
     throw new Error(
-      "BLOCKED: isolated PostgreSQL/PostGIS test server 127.0.0.1:55433 is unavailable " +
+      `BLOCKED: isolated PostgreSQL/PostGIS test server 127.0.0.1:${testServer.port} is unavailable ` +
       "or gps_test cannot create a disposable database. Start test/compose.core.yaml " +
       "or reuse the GPS test PostgreSQL. No application database was used."
     );

@@ -248,3 +248,12 @@ flowchart LR
 - SSE kết thúc đúng trạng thái terminal; client có thể reconnect bằng snapshot mới và xử lý lỗi routing độc lập.
 - Build, unit, integration, E2E và NFR có bằng chứng thực thi theo môi trường tương ứng; không ghi test PASS khi chưa chạy.
 - Mọi thay đổi chạm tới API/Event/Database Contract hoặc code GPS Processing phải được rà soát/phê duyệt riêng trước khi sửa.
+
+## LT-TASK-INTEGRATION — Journey and live Tracking ETA
+
+Requirements: FR-UC06-01/05/06, FR-ETA-03/05, FR-UC05-02/03/04/06/07. Acceptance: LT-AC-INTEGRATION-01–03.
+Dependencies: committed GPS pipeline, shared shipment ETA helper, approved Journey contract in design.md.
+Files: shipments-journey.ts, tracking-routes.ts, server.ts, journey-tracking.integration.ts, gps.integration.ts, OpenAPI and API Documentation.
+Steps: register authorized cursor Journey route; use shared ETA for REST and SSE refresh; preserve GPS processing and subscriber semantics; exercise ordering, backfill, permissions, ETA and SSE regressions.
+Verification: npm run build; npm run typecheck:integration:core; npm test; npm run test:integration:core; npm run test:integration:gps. Use isolated test services.
+Done when corresponding HTTP/DB and SSE cases pass, contracts agree and actual results are reported separately.

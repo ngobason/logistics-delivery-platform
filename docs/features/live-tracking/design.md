@@ -237,3 +237,14 @@ sequenceDiagram
 Kiểm thử hiệu năng `NFR03` và `NFR05` đo riêng trong môi trường tải xác định; `npm test` không chứng minh hai ngưỡng p95. `gps.integration.ts` cần PostgreSQL/PostGIS, Redis, RabbitMQ và test DB riêng. Không dùng thông tin kết quả PASS/FAIL vào tài liệu đặc tả.
 
 `tracking-updates.integration.ts:21` kiểm tra publish không có subscriber, hai subscriber độc lập trong cùng tiến trình có queue khác nhau, message sai schema, reconnect tạo queue mới và shutdown không tự nối lại; không phải kiểm thử hai API container sau load balancer. `gps.integration.ts:167` kiểm tra SSE push/reconnect bằng snapshot, `:190` Redis fallback, `:280` tracking publish lại sau cache update, `:305` JWT expiry, `:311` account revocation và `:334` terminal snapshot/complete. Các test là căn cứ về kịch bản hiện có, không chứng minh đã chạy hoặc đạt NFR; assertion về initial subscriber failure, heartbeat/poll/backpressure cần được đối chiếu hoặc bổ sung riêng nếu còn thiếu.
+
+
+## Journey / live Tracking ETA integration
+
+The approved contract is defined in `docs/api/API-Documentation.md`, section “GPS Journey and live Tracking ETA integration”, and `docs/api/openapi.yaml`. It supersedes earlier restrictions on a public GPS journey endpoint and stored Tracking ETA.
+
+Journey reads all shipment-scoped GPS history after existing object authorization, with a keyset cursor over recorded time (microsecond precision), sequence and event ID. It retains historical drivers and original GPS fields; earlier backfill requires restarting traversal. Worker event-ID deduplication and all GPS transaction/projection rules remain unchanged.
+
+Tracking uses the existing `readLiveShipmentEtas()` helper after authorization for REST, initial SSE, GPS push and polling. Refreshes coalesce per stream and discard results superseded by a new point. Errors close an opened SSE stream. Subscriber emit/ACK, expiry, heartbeat and completion remain under their existing lifecycle. No ETA or business data is persisted.
+
+Integration verification: `test/journey-tracking.integration.ts` for production HTTP routes, permissions, cursor/backfill and shared ETA; `test/gps.integration.ts` for real Worker deduplication, ordering and SSE lifecycle.

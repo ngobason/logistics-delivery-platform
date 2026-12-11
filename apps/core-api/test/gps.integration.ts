@@ -13,7 +13,7 @@ import type { GpsEvent } from "../src/gps-contract";
 // These tests only use the isolated test/compose.yaml services. Never inherit a
 // developer's production/local .env database or broker for integration fixtures.
 Object.assign(process.env, {
-  DB_HOST: "127.0.0.1", DB_PORT: "55433", POSTGRES_USER: "gps_test",
+  DB_HOST: "127.0.0.1", DB_PORT: process.env.CORE_TEST_POSTGRES_PORT ?? "55433", POSTGRES_USER: "gps_test",
   POSTGRES_PASSWORD: "gps_test_local", POSTGRES_DB: "logistics_gps_test",
   REDIS_URL: "redis://127.0.0.1:56379",
   RABBITMQ_URL: "amqp://gps_test:gps_test_local@127.0.0.1:55672",
@@ -183,6 +183,10 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await delay(600);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM driver_location_history WHERE driver_id=$1", [driverId])).rows[0].n, 2);
     assert.equal((await (await request(path, customerId)).json()).location.eventId, latest.eventId);
+    const journey = await (await request(`/api/v1/shipments/${shipmentId}/journey`, customerId)).json();
+    assert.deepEqual(journey.points.map((p: { eventId: string }) => p.eventId), [old.eventId, latest.eventId]);
+    assert.equal(journey.nextCursor, null);
+
   });
   await t.test("SSE pushes updates and reconnect starts from the current durable snapshot", async () => {
     const controller = new AbortController(); controllers.push(controller);

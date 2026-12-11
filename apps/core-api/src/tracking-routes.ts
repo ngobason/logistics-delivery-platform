@@ -6,6 +6,7 @@ import { connectRedis, redis } from "./tracking-cache";
 import { subscribeUpdates, updates } from "./tracking-updates";
 import { isNewer, type LiveLocation } from "./gps-contract";
 import { sendTrackingError } from "./gps-routes";
+import { readLiveShipmentEtas } from "./shipment-eta";
 
 export const trackingRouter = Router();
 trackingRouter.use((_req, res, next) => {
@@ -41,10 +42,12 @@ export async function trackingSnapshot(actor: Actor, shipmentId: string) {
       location = { ...row, recordedAt: row.recordedAt.toISOString(), receivedAt: row.receivedAt.toISOString() };
     }
   }
+  const now = new Date();
+  const etas = await readLiveShipmentEtas(pool, [{ id: shipmentId, driverId: s.driver_id, currentStatus: s.current_status }], now);
   return {
     shipmentId, trackingCode: s.tracking_code, currentStatus: s.current_status,
-    version: s.version, driverId: s.driver_id, estimatedDeliveryAt: s.estimated_delivery_at,
-    location, stale: !location || Date.now() - Date.parse(location.recordedAt) > 30_000,
+    version: s.version, driverId: s.driver_id, estimatedDeliveryAt: etas.get(shipmentId)?.toISOString() ?? null,
+    location, stale: !location || now.getTime() - Date.parse(location.recordedAt) > 30_000,
     complete: terminal,
   };
 }
@@ -75,11 +78,32 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
     };
     send("snapshot", snapshot);
     if (snapshot.complete) { send("complete", snapshot); res.end(); return; }
+    let generation = 0;
+    let pendingPoint: LiveLocation | null = null;
+    let refreshing = false;
+    const refresh = async () => {
+      if (refreshing) return;
+      refreshing = true;
+      try {
+        while (pendingPoint && !res.destroyed && !res.writableEnded) {
+          pendingPoint = null;
+          const ticket = generation;
+          const fresh = await trackingSnapshot(await authenticate(req), id);
+          if (ticket !== generation) continue;
+          if (Date.now() >= actor.expiresAt) { res.end(); return; }
+          snapshot = fresh;
+          send("snapshot", snapshot);
+          if (snapshot.complete) { send("complete", snapshot); res.end(); return; }
+        }
+      } catch { res.end(); } finally { refreshing = false; }
+    };
     const onPoint = (point: LiveLocation) => {
       if (Date.now() >= actor.expiresAt) { res.end(); return; }
       if (point.driverId !== snapshot.driverId || (snapshot.location && !isNewer(point, snapshot.location))) return;
-      snapshot = { ...snapshot, location: point, stale: Date.now() - Date.parse(point.recordedAt) > 30_000 };
-      send("snapshot", snapshot);
+      if (pendingPoint && !isNewer(point, pendingPoint)) return;
+      pendingPoint = point;
+      generation++;
+      void refresh();
     };
     updates.on(id, onPoint);
     let polling = false;
@@ -89,7 +113,10 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
       void (async () => {
         // Recheck account/ownership and recover missed RabbitMQ tracking updates.
         const freshActor = await authenticate(req);
-        snapshot = await trackingSnapshot(freshActor, id);
+        const ticket = generation;
+        const fresh = await trackingSnapshot(freshActor, id);
+        if (ticket !== generation || refreshing || res.destroyed || res.writableEnded) return;
+        snapshot = fresh;
         send("snapshot", snapshot);
         if (snapshot.complete) { send("complete", snapshot); res.end(); }
       })().catch(() => res.end()).finally(() => { polling = false; });
