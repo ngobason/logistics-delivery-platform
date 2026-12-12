@@ -78,32 +78,13 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
     };
     send("snapshot", snapshot);
     if (snapshot.complete) { send("complete", snapshot); res.end(); return; }
-    let generation = 0;
-    let pendingPoint: LiveLocation | null = null;
-    let refreshing = false;
-    const refresh = async () => {
-      if (refreshing) return;
-      refreshing = true;
-      try {
-        while (pendingPoint && !res.destroyed && !res.writableEnded) {
-          pendingPoint = null;
-          const ticket = generation;
-          const fresh = await trackingSnapshot(await authenticate(req), id);
-          if (ticket !== generation) continue;
-          if (Date.now() >= actor.expiresAt) { res.end(); return; }
-          snapshot = fresh;
-          send("snapshot", snapshot);
-          if (snapshot.complete) { send("complete", snapshot); res.end(); return; }
-        }
-      } catch { res.end(); } finally { refreshing = false; }
-    };
     const onPoint = (point: LiveLocation) => {
+      if (snapshot.complete || res.writableEnded || res.destroyed) return;
       if (Date.now() >= actor.expiresAt) { res.end(); return; }
       if (point.driverId !== snapshot.driverId || (snapshot.location && !isNewer(point, snapshot.location))) return;
-      if (pendingPoint && !isNewer(point, pendingPoint)) return;
-      pendingPoint = point;
-      generation++;
-      void refresh();
+      // GPS pushes keep the last scheduled ETA and never wait for a database read.
+      snapshot = { ...snapshot, location: point, stale: Date.now() - Date.parse(point.recordedAt) > 30_000 };
+      send("snapshot", snapshot);
     };
     updates.on(id, onPoint);
     let polling = false;
@@ -113,9 +94,17 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
       void (async () => {
         // Recheck account/ownership and recover missed RabbitMQ tracking updates.
         const freshActor = await authenticate(req);
-        const ticket = generation;
         const fresh = await trackingSnapshot(freshActor, id);
-        if (ticket !== generation || refreshing || res.destroyed || res.writableEnded) return;
+        if (res.destroyed || res.writableEnded) return;
+        if (Date.now() >= actor.expiresAt) { res.end(); return; }
+        // A push can overtake the poll. Preserve only the newer position for the
+        // same assignment. Terminal snapshots always own the frozen location.
+        const current = snapshot.location;
+        if (!fresh.complete && fresh.driverId === snapshot.driverId && current &&
+            (!fresh.location || isNewer(current, fresh.location))) {
+          fresh.location = current;
+          fresh.stale = Date.now() - Date.parse(current.recordedAt) > 30_000;
+        }
         snapshot = fresh;
         send("snapshot", snapshot);
         if (snapshot.complete) { send("complete", snapshot); res.end(); }

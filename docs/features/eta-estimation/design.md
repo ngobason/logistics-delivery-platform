@@ -8,7 +8,7 @@ ETA Estimation là phép tính theo quy tắc sử dụng dữ liệu vận đơ
 |---|---|---|
 | Shipment Data | Cung cấp `driver_id`, `current_status`, `dropoff_geom`, `estimated_delivery_at`, `promised_delivery_at`, `late_risk` | `database/migrations/001_initial_schema.sql`, `apps/core-api/src/shipments.ts` |
 | GPS Processing | Chống trùng, kiểm tra thứ tự, ghi lịch sử và vị trí mới nhất | `apps/core-api/src/gps-processor.ts`, `gps-contract.ts`; `database/migrations/002_gps_tracking.sql` |
-| Tracking Snapshot | Đọc vị trí liên quan vận đơn, đánh dấu stale, trả ETA đã lưu | `apps/core-api/src/tracking-routes.ts`, `tracking-cache.ts` |
+| Tracking Snapshot | Đọc vị trí liên quan vận đơn, đánh dấu stale, trả ETA động | `apps/core-api/src/tracking-routes.ts`, `tracking-cache.ts` |
 | ETA Calculation | Kiểm tra khoảng cách, tốc độ và tính ETA từ thời điểm được truyền vào | `apps/core-api/src/eta-estimation.ts` |
 | Delivery Exceptions | Đánh giá `lateRisk` và `isOverdue`, không ghi dữ liệu | `apps/core-api/src/late-delivery.ts` – `evaluateLateDelivery()` |
 | Frontend Reference Route | Tải và hiển thị tuyến đường OSRM tham khảo, độc lập với ETA backend | `apps/frontend/src/delivery-route.ts`, `use-delivery-route.ts`, `TrackingMap.tsx` |
@@ -19,7 +19,7 @@ ETA Estimation là phép tính theo quy tắc sử dụng dữ liệu vận đơ
 | Hợp đồng hiện có | Dữ liệu ETA liên quan | Quy tắc |
 |---|---|---|
 | `GET /api/v1/shipments` và `GET /api/v1/shipments/{shipmentId}` | `estimatedDeliveryAt`, `promisedDeliveryAt`, `lateRisk`, `isOverdue` | Tính khi đọc sau kiểm tra JWT/RBAC và quyền theo đối tượng. Các API lệnh tiếp tục dùng trường đã lưu. |
-| `GET /api/v1/shipments/{shipmentId}/tracking` | `estimatedDeliveryAt` và vị trí hiện hành | Trả ETA đã lưu, `location`, `stale`, `complete`; không tự tính ETA trong snapshot theo source hiện có |
+| `GET /api/v1/shipments/{shipmentId}/tracking` | `estimatedDeliveryAt` và vị trí hiện hành | Trả ETA động từ helper dùng chung, `location`, `stale`, `complete` |
 | `GET /api/v1/shipments/{shipmentId}/tracking/stream` | Snapshot được gửi qua SSE | Không tự tạo event SSE mới cho ETA; cơ chế cập nhật ETA phải tương thích polling/snapshot hiện hành |
 | `evaluateLateDelivery({ currentStatus, estimatedDeliveryAt, promisedDeliveryAt }, now)` | `{ lateRisk, isOverdue }` | Pure function, không cập nhật DB hoặc publish RabbitMQ |
 | `shipments` | `dropoff_geom`, `estimated_delivery_at`, `promised_delivery_at`, `late_risk` | Sử dụng schema hiện có; bổ sung migration chỉ khi có yêu cầu phê duyệt |
@@ -68,9 +68,9 @@ Cả hai phép so sánh đều dùng dấu lớn hơn nghiêm ngặt. `lateRisk`
 
 ### 3.6. Thời điểm đánh giá và lưu trữ
 
-Chỉ tính trong các request danh sách/chi tiết Shipment đã qua kiểm tra quyền. Mỗi phản hồi dùng một thời điểm đánh giá của server. Danh sách thực hiện tối đa một truy vấn GPS theo lô cho trang đã phân quyền. Chi tiết chỉ tra GPS cho vận đơn đã được phép đọc. Hai API không dùng ETA đã lưu làm dự phòng.
+Tính khi đọc Shipment và Tracking đã qua kiểm tra quyền. Mỗi phản hồi dùng một thời điểm đánh giá của server. Danh sách thực hiện tối đa một truy vấn GPS theo lô cho trang đã phân quyền. Chi tiết chỉ tra GPS cho vận đơn đã được phép đọc. Hai API không dùng ETA đã lưu làm dự phòng.
 
-ETA và hai cờ chỉ tồn tại trong phản hồi. Luồng đọc không ghi DB, không đổi trạng thái, `version`, `updated_at` hoặc bản ghi GPS, và không thêm History hay Outbox. Lệnh Shipment và Tracking REST/SSE tiếp tục dùng các trường đã lưu.
+ETA và hai cờ chỉ tồn tại trong phản hồi. Luồng đọc không ghi DB, không đổi trạng thái, `version`, `updated_at` hoặc bản ghi GPS, và không thêm History hay Outbox. Lệnh Shipment tiếp tục dùng các trường đã lưu.
 
 ## 4. Luồng xử lý
 
@@ -123,7 +123,7 @@ Không ghi tọa độ nhạy cảm, JWT hoặc secret vào log không được 
 | Client route reference | `apps/frontend/src/delivery-route.ts`, `use-delivery-route.ts`, `TrackingMap.tsx` | Tuyến OSRM không cập nhật ETA backend |
 | Notifications | `docs/features/notifications/`, `docs/api/event-contract.md` | Trigger/event/payload cần đồng thuận trước khi lập trình |
 
-**Giới hạn hiện tại:** Khi xe dừng hoặc tốc độ đo không phù hợp, ETA không khả dụng. ETA có thể thay đổi giữa các lượt đọc khi cùng điểm GPS còn mới, vì thời điểm đánh giá thay đổi. Kiểm chứng từ GPS ingestion đến ETA trên cây tích hợp và đồng bộ ETA trên Tracking REST/SSE còn chờ thực hiện.
+**Giới hạn hiện tại:** Khi xe dừng hoặc tốc độ đo không phù hợp, ETA không khả dụng. ETA có thể thay đổi giữa các lượt đọc khi cùng điểm GPS còn mới, vì thời điểm đánh giá thay đổi.
 
 Hàm tính theo quy tắc là đường chuẩn và phương án dự phòng dự kiến cho C4 AI ETA Extension, sau C3 Full Local Acceptance và trước Stage D Cloud Deployment.
 
@@ -149,6 +149,6 @@ The approved contract is defined in `docs/api/API-Documentation.md`, section “
 
 Journey reads all shipment-scoped GPS history after existing object authorization, with a keyset cursor over recorded time (microsecond precision), sequence and event ID. It retains historical drivers and original GPS fields; earlier backfill requires restarting traversal. Worker event-ID deduplication and all GPS transaction/projection rules remain unchanged.
 
-Tracking uses the existing `readLiveShipmentEtas()` helper after authorization for REST, initial SSE, GPS push and polling. Refreshes coalesce per stream and discard results superseded by a new point. Errors close an opened SSE stream. Subscriber emit/ACK, expiry, heartbeat and completion remain under their existing lifecycle. No ETA or business data is persisted.
+Tracking uses the existing `readLiveShipmentEtas()` helper after authorization for REST, initial SSE and five-second polls. Each accepted GPS point is pushed immediately with the last evaluated ETA. Active polls preserve newer positions for the same assignment. Terminal polls always send the frozen snapshot and complete event before closing. Errors close an opened SSE stream. Subscriber emit/ACK, expiry, heartbeat and completion remain under their existing lifecycle. No ETA or business data is persisted.
 
 Integration verification: `test/journey-tracking.integration.ts` for production HTTP routes, permissions, cursor/backfill and shared ETA; `test/gps.integration.ts` for real Worker deduplication, ordering and SSE lifecycle.

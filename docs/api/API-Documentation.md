@@ -685,12 +685,12 @@ backfilled points before the cursor require restarting the journey; they do not 
 GPS Processing's global eventId deduplication remains the source of duplicate prevention. Distinct events
 at the same coordinates remain distinct. Recorded and received times remain unchanged.
 
-Tracking REST and all SSE snapshots use readLiveShipmentEtas(), as Shipment GET does. ETA is ISO UTC or
+Tracking REST, initial SSE and five-second polls use readLiveShipmentEtas(), as Shipment GET does. ETA is ISO UTC or
 null, only for IN_TRANSIT with matching committed driver/shipment GPS aged 0–30 seconds, measured speed
 5–120 km/h, and valid destination/distance. No stored ETA fallback. Calculation uses the response evaluation
 time, so separate requests can have different timestamps. SSE retains snapshot/complete, heartbeat,
-polling, expiry and RabbitMQ transport. Location pushes coalesce asynchronous refreshes; superseded results
-are discarded. Subscriber ACK remains after synchronous emit and does not wait for ETA queries/browser.
+polling, expiry and RabbitMQ transport. Location pushes immediately reuse the last evaluated ETA. Active polls retain newer positions for the same driver.
+Terminal polls send the frozen snapshot, complete event and close the stream even during GPS traffic. Subscriber ACK remains after synchronous emit and does not wait for ETA queries/browser.
 No writes, migration, new event type or lateRisk/isOverdue fields are introduced by this integration.
 
-Integration fixtures accept `CORE_TEST_POSTGRES_PORT` for an alternative loopback test PostgreSQL port (default 55433). Core tests still create and drop only uniquely named disposable databases.
+Integration fixtures accept `CORE_TEST_POSTGRES_PORT` for an alternative loopback test PostgreSQL port (decimal integer 1–65535, default 55433). Core tests still create and drop only uniquely named disposable databases.

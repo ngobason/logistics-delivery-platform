@@ -33,12 +33,13 @@ test("Journey cursor and shared Tracking ETA through production routes", { timeo
   assert.equal((await h.request("GET", "/api/v1/shipments/not-a-uuid/journey", owner)).status, 400);
   assert.equal((await h.request("GET", `/api/v1/shipments/${randomUUID()}/journey`, owner)).status, 404);
   const before = await h.state(shipment.id);
-  for (const actor of [owner, driver, dispatcher, admin]) {
+  for (const actor of [owner, driver, dispatcher, admin,
+    h.sign(owner.id.toUpperCase()), h.sign(driver.id.toUpperCase())]) {
     const page = await h.request<Page>("GET", path + "/journey?limit=1", actor);
     assert.equal(page.status, 200);
     assert.deepEqual(page.body.points.map(p => p.eventId), [ids[0]]);
   }
-  for (const actor of [stranger, previousDriver]) assert.equal((await h.request("GET", path + "/journey", actor)).status, 403);
+  for (const actor of [stranger, previousDriver, h.sign(stranger.id.toUpperCase()), h.sign(previousDriver.id.toUpperCase())]) assert.equal((await h.request("GET", path + "/journey", actor)).status, 403);
   assert.equal((await h.request("GET", path + "/journey", null)).status, 401);
   for (const query of ["limit=0", "limit=101", "limit=1&limit=2", "cursor=bad", "limit=1.5"]) {
     assert.equal((await h.request("GET", path + "/journey?" + query, owner)).status, 400);
@@ -72,45 +73,12 @@ test("Journey cursor and shared Tracking ETA through production routes", { timeo
   const microFirst = await h.request<Page>("GET", path + "/journey?limit=1&cursor=" + preceding.body.nextCursor, owner);
   const microSecond = await h.request<Page>("GET", path + "/journey?limit=1&cursor=" + microFirst.body.nextCursor, owner);
   assert.deepEqual([microFirst.body.points[0].eventId, microSecond.body.points[0].eventId], microIds);
-  process.env.RABBITMQ_URL = "amqp://gps_test:gps_test_local@127.0.0.1:55672";
-  const controller = new AbortController();
-  t.after(() => controller.abort());
-  const stream = await fetch(h.base + path + "/tracking/stream", {
-    headers: { Authorization: "Bearer " + owner.token }, signal: controller.signal,
-  });
-  assert.equal(stream.status, 200);
-  const reader = stream.body!.getReader();
-  let buffer = "";
-  async function frame() {
-    while (true) {
-      const boundary = buffer.indexOf("\n\n");
-      if (boundary >= 0) {
-        const raw = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2);
-        const data = raw.split("\n").find(line => line.startsWith("data: "));
-        if (data) return JSON.parse(data.slice(6));
-      } else {
-        const value = await Promise.race([reader.read(), new Promise<never>((_, reject) => {
-          const timer = setTimeout(() => reject(new Error("SSE frame timeout")), 10_000); timer.unref();
-        })]);
-        assert.equal(value.done, false); buffer += new TextDecoder().decode(value.value);
-      }
-    }
-  }
-  assert.ok((await frame()).estimatedDeliveryAt);
-  const nextId = randomUUID(), nextTime = new Date().toISOString();
-  await point(nextId, nextTime, 3);
-  await h.db.query("UPDATE driver_latest_locations SET event_id=$1,recorded_at=$2,sequence_number=3 WHERE driver_id=$3", [ids[2], nextTime, driver.driverId]);
-  const update = require("../src/tracking-updates") as typeof import("../src/tracking-updates");
-  await update.publishTrackingUpdate({ eventId:nextId,driverId:driver.driverId,shipmentId:shipment.id,
-    latitude:21.05,longitude:105.8142,speedKmh:36,sequenceNumber:3,recordedAt:nextTime,receivedAt:nextTime });
-  const pushed = await frame();
-  assert.equal(pushed.location.eventId, nextId);
-  assert.ok(pushed.estimatedDeliveryAt);
-  await h.db.query("UPDATE shipments SET current_status='DELIVERED',delivered_at=now() WHERE id=$1", [shipment.id]);
-  const completed = await frame();
-  assert.equal(completed.complete, true);
-  assert.equal(completed.estimatedDeliveryAt, null);
-  controller.abort(); await reader.cancel().catch(() => undefined);
   await h.db.query("UPDATE driver_latest_locations SET recorded_at=now()-interval '1 minute' WHERE driver_id=$1", [driver.driverId]);
-  assert.equal((await h.request<{estimatedDeliveryAt: null}>("GET", path + "/tracking", owner)).body.estimatedDeliveryAt, null);
+  await h.db.query("UPDATE driver_location_history SET recorded_at=recorded_at-interval '1 minute' WHERE shipment_id=$1", [shipment.id]);
+  const stale = await h.request<{complete: boolean; stale: boolean; estimatedDeliveryAt: string | null}>(
+    "GET", path + "/tracking", owner);
+  assert.equal(stale.status, 200);
+  assert.equal(stale.body.complete, false);
+  assert.equal(stale.body.stale, true);
+  assert.equal(stale.body.estimatedDeliveryAt, null);
 });

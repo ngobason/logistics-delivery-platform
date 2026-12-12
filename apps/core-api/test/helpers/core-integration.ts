@@ -1,3 +1,4 @@
+import { testPostgresPort } from "./test-postgres-port";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -38,7 +39,7 @@ const testSecret = "core-http-integration-local-fixture-only";
 // Deliberately no overrides from .env, DATABASE_URL or production DB variables.
 // These are the same isolated server coordinates as test/compose.yaml on GPS.
 const testServer = {
-  host: "127.0.0.1", port: Number(process.env.CORE_TEST_POSTGRES_PORT ?? 55433), user: "gps_test", password: "gps_test_local",
+  host: "127.0.0.1", port: testPostgresPort(process.env.CORE_TEST_POSTGRES_PORT), user: "gps_test", password: "gps_test_local",
   connectionTimeoutMillis: 2000, query_timeout: 10_000,
 };
 

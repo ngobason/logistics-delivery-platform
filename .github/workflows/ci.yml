@@ -26,6 +26,12 @@ jobs:
       - name: Test
         run: npm test
 
+      - run: npm run typecheck:integration:core
+      - run: docker compose -f test/compose.core.yaml up -d --wait
+      - run: npm run test:integration:core
+      - if: always()
+        run: docker compose -f test/compose.core.yaml down
+
   frontend:
     name: Frontend build and lint
     runs-on: ubuntu-latest

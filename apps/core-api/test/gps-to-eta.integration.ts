@@ -1,3 +1,4 @@
+import { testPostgresPort } from "./helpers/test-postgres-port";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -94,7 +95,7 @@ test("a GPS point accepted over HTTP produces live Shipment ETA through the real
       TMP: process.env.TMP,
       NODE_ENV: "test",
       DB_HOST: "127.0.0.1",
-      DB_PORT: "55433",
+      DB_PORT: String(testPostgresPort(process.env.CORE_TEST_POSTGRES_PORT)),
       POSTGRES_USER: "gps_test",
       POSTGRES_PASSWORD: "gps_test_local",
       POSTGRES_DB: database,

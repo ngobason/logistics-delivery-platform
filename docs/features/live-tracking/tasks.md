@@ -61,7 +61,7 @@ flowchart LR
 
 **Thực hiện:**
 
-1. Đối chiếu schema snapshot với `API-Documentation.md`: mã vận đơn, status, version, driver, ETA đã lưu, location, stale, complete.
+1. Đối chiếu schema snapshot với `API-Documentation.md`: mã vận đơn, status, version, driver, ETA động, location, stale, complete.
 2. Kiểm tra Redis payload chỉ dùng khi khớp shipment hiện tại, không lấy tọa độ của nhiệm vụ khác.
 3. Kiểm tra fallback PostGIS khi cache thiếu/lỗi; trạng thái terminal phải lọc vị trí theo thời điểm kết thúc.
 4. Bổ sung kiểm thử cho GPS chưa có, quá 30 giây và lỗi cache nếu còn thiếu; không giả tạo dữ liệu mới.

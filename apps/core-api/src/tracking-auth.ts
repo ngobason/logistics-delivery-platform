@@ -22,7 +22,7 @@ export async function authenticate(req: Request): Promise<Actor> {
   } catch { throw new ApiError(401, "UNAUTHORIZED", "Invalid or expired token"); }
   const result = await pool.query("SELECT role FROM users WHERE id = $1 AND is_active = TRUE", [claims.sub]);
   if (!result.rowCount) throw new ApiError(401, "UNAUTHORIZED", "User inactive or not found");
-  return { id: claims.sub!, role: result.rows[0].role,
+  return { id: claims.sub!.toLowerCase(), role: result.rows[0].role,
     expiresAt: Math.min((claims.exp ?? Infinity) * 1000, Date.now() + 15 * 60_000) };
 }
 
