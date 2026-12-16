@@ -30,7 +30,34 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
   await page.route("https://*.tile.openstreetmap.org/**", route => route.fulfill({ contentType: "image/png",
     body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6FZQAAAAASUVORK5CYII=", "base64") }));
   await page.route("**/api/v1/**", route => {
-    const path = new URL(route.request().url()).pathname;
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+
+    if (path.endsWith("/history")) {
+      return route.fulfill({
+        json: {
+          shipmentId: shipment.id,
+          events: [],
+          total: 0,
+          limit: Number(url.searchParams.get("limit") ?? 20),
+          offset,
+        },
+      });
+    }
+
+    if (path.endsWith("/tracking/journey")) {
+      return route.fulfill({
+        json: {
+          shipmentId: shipment.id,
+          points: [],
+          total: 0,
+          limit: Number(url.searchParams.get("limit") ?? 1000),
+          offset,
+        },
+      });
+    }
+
     return route.fulfill({ json: path.endsWith("/health") ? { status: "ok" }
       : path.endsWith("/shipments") ? { data: [detail], total: 1, limit: 10, offset: 0 } : detail });
   });
