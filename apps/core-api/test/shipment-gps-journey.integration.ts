@@ -146,8 +146,14 @@ test("GPS Journey read API", { timeout: 120_000 }, async t => {
           ...(status === "FAILED_DELIVERY" ? { reason: "Recipient unavailable" } : {}) });
       assert.equal(terminalResponse.status, 200);
 
-      const terminalAt = Date.parse(status === "DELIVERED"
-        ? terminalResponse.body.deliveredAt : terminalResponse.body.updatedAt);
+      const terminalTimestamp = status === "DELIVERED"
+  ? terminalResponse.body.deliveredAt
+  : terminalResponse.body.updatedAt;
+
+assert.ok(terminalTimestamp, "Terminal timestamp must be present");
+
+const terminalAt = Date.parse(terminalTimestamp);
+assert.ok(Number.isFinite(terminalAt), "Terminal timestamp must be valid");
       await insertPoint({ eventId: randomUUID(), shipmentId: terminalShipment.id,
         driverId: terminalDriver.driverId, latitude: 22.25, longitude: 106.25,
         sequenceNumber: 2, recordedAt: new Date(terminalAt + 1000) });
