@@ -310,8 +310,12 @@ if (pending && !skipTailRefresh) {
       }
     }
 
-    void load();
+    // React StrictMode runs an extra setup/cleanup cycle in development. Defer
+    // the network request one task so that the probe setup is cleaned up before
+    // it can issue a request that is immediately aborted but still observable.
+    const requestTimer = setTimeout(() => void load(), 0);
     return () => {
+      clearTimeout(requestTimer);
       controller.abort();
       if (journeyControllerRef.current === controller) {
         journeyControllerRef.current = null;
