@@ -230,6 +230,7 @@ td { font-size: 14px; }
 .gps-journey-heading, .gps-journey-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .gps-journey-heading h4 { margin: 0; color: #1e293b; font-size: 15px; }
 .gps-journey-heading span { color: #64748b; }
+.gps-journey-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .gps-journey-error { color: #991b1b; }
 .gps-journey-legend { display: flex; flex-wrap: wrap; gap: 10px 20px; margin-top: 12px; }
 .gps-journey-legend span { display: inline-flex; align-items: center; gap: 7px; }

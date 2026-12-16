@@ -8,9 +8,11 @@
     "src",
     "test/helpers/core-integration.ts",
     "test/delivery-history.integration.ts",
+    "test/journey-tracking.integration.ts",
     "test/shipments.integration.ts",
     "test/dispatch.integration.ts",
     "test/geocoding.integration.ts",
-    "test/status.integration.ts"
+    "test/status.integration.ts",
+    "test/notification*.integration.ts"
   ]
 }

@@ -78,7 +78,7 @@ Mỗi endpoint áp dụng tập mã lỗi phù hợp; không phải endpoint nà
 | `PATCH` | `/api/v1/shipments/{shipmentId}/status` | Cập nhật trạng thái/giao thất bại (UC03, UC07) | Tài xế được gán, ADMIN |
 | `POST` | `/api/v1/drivers/me/locations` | Gửi một lô điểm GPS (UC04) | DRIVER |
 | `GET` | `/api/v1/shipments/{shipmentId}/tracking` | Snapshot theo dõi vận đơn (UC05) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
-| `GET` | `/api/v1/shipments/{shipmentId}/tracking/journey` | Lịch sử hành trình GPS đã lưu | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
+| `GET` | `/api/v1/shipments/{shipmentId}/journey` | GPS Journey History với cursor pagination | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
 | `GET` | `/api/v1/shipments/{shipmentId}/tracking/stream` | Luồng cập nhật SSE (UC05) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
 | `GET` | `/api/v1/drivers/nearby` | Tra cứu tài xế khả dụng quanh tọa độ | DISPATCHER, ADMIN |
 
@@ -252,7 +252,7 @@ Authorization: Bearer <access_token>
 | `lateRisk` | Boolean. Với vận đơn chưa kết thúc có hạn cam kết, cờ bật khi ETA trả trong cùng phản hồi sau hạn. |
 | `isOverdue` | Boolean. Với vận đơn chưa kết thúc có hạn cam kết, cờ bật khi thời điểm đánh giá của server sau hạn, kể cả khi ETA là `null`. Hai cờ có thể cùng bằng `true`. |
 
-Phản hồi lệnh tạo, phân công và cập nhật trạng thái giữ ngữ nghĩa các trường đã lưu. Tracking REST/SSE tiếp tục trả ETA đã lưu trong khi chờ tích hợp riêng.
+Phản hồi lệnh tạo, phân công và cập nhật trạng thái giữ ngữ nghĩa các trường đã lưu. Tracking REST/SSE dùng cùng helper ETA động; xem hợp đồng tích hợp GPS Journey và Tracking bên dưới.
 
 ### 4.3. Chi tiết vận đơn – `GET /api/v1/shipments/{shipmentId}`
 
@@ -523,49 +523,6 @@ Các trường còn lại của `snapshot` giữ cùng cấu trúc với phản 
 
 Khi gọi bằng trình duyệt, client cần gửi được `Authorization: Bearer ...`; sử dụng `fetch()` với streaming reader là một cách đáp ứng yêu cầu này. Không giả định `EventSource` mặc định của trình duyệt có thể tùy ý thêm Authorization header.
 
-### 5.4. Lịch sử hành trình GPS – `GET /api/v1/shipments/{shipmentId}/tracking/journey`
-
-**Quyền:** Chủ vận đơn, tài xế đang được phân công, `DISPATCHER`, `ADMIN`. Yêu cầu Bearer JWT; response có `Cache-Control: private, no-store`.
-
-Endpoint này chỉ đọc các điểm đã lưu trong `driver_location_history`; không đọc vị trí Redis, không thay thế Tracking Snapshot/SSE và không trả tuyến đường đề xuất. Mỗi điểm gồm tọa độ lấy từ PostGIS, `recordedAt` gốc của thiết bị và `sequenceNumber`. Các điểm được sắp tăng dần theo `recordedAt`, `sequenceNumber`, rồi `gps_event_id` để ổn định thứ tự khi hai điểm trùng thời gian và sequence.
-
-| Query parameter | Bắt buộc | Giới hạn |
-|---|---|---|
-| `limit` | Không | Mặc định `500`; số nguyên từ `1` đến `1000` |
-| `offset` | Không | Mặc định `0`; số nguyên từ `0` đến `2147483647` |
-
-Ví dụ:
-
-```http
-GET /api/v1/shipments/1fa85f64-5717-4562-b3fc-2c963f66afa6/tracking/journey?limit=500&offset=0
-Authorization: Bearer <access_token>
-```
-
-Response `200 OK`:
-
-```json
-{
-  "shipmentId": "1fa85f64-5717-4562-b3fc-2c963f66afa6",
-  "points": [
-    {
-      "latitude": 21.0285,
-      "longitude": 105.8542,
-      "recordedAt": "2026-12-16T06:00:00.000Z",
-      "sequenceNumber": 1
-    }
-  ],
-  "total": 60,
-  "limit": 500,
-  "offset": 0
-}
-```
-
-`total` là tổng số điểm GPS hợp lệ của vận đơn và tài xế đang được phân công, không phụ thuộc trang. Điểm phải nằm trong vòng đời vận đơn. Với `DELIVERED` hoặc `FAILED_DELIVERY`, điểm sau thời điểm kết thúc không được trả về. GPS gửi bù hợp lệ vẫn xuất hiện vì hành trình dùng `recordedAt`, không dùng thời điểm Worker nhận điểm. Vận đơn chưa có GPS trả `points: []`, `total: 0`.
-
-`limit`/`offset` tạo trang trên dữ liệu tại thời điểm từng request, không tạo snapshot dùng chung giữa nhiều trang. Nếu GPS mới hoặc GPS gửi bù được thêm giữa các request, offset ở trang sau có thể dịch chuyển và làm lặp/bỏ qua điểm; client có thể tải lại từ offset 0 để lấy thứ tự hiện tại. Trong cùng một response, `total` và trang điểm được đọc bằng một truy vấn PostgreSQL.
-
-Tham số sai hoặc `shipmentId` không hợp lệ trả `400 INVALID_REQUEST`; thiếu/sai JWT hoặc tài khoản inactive trả `401 UNAUTHORIZED`; shipment không thuộc phạm vi quyền trả `403 FORBIDDEN`; shipment không tồn tại trả `404 NOT_FOUND`; lỗi tracking dependency trả `503 SERVICE_UNAVAILABLE`.
-
 ### 5.5. Tìm tài xế gần vị trí – `GET /api/v1/drivers/nearby`
 
 **Quyền:** `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`.
@@ -710,3 +667,31 @@ Giá trị `database` là tên database thực tế được máy chủ trả v�
   "service": "postgres"
 }
 ```
+
+
+### GPS Journey and live Tracking ETA integration
+
+`GET /api/v1/shipments/{shipmentId}/journey` returns `{ shipmentId, points, limit, nextCursor }`.
+Bearer authentication and shipment object authorization apply before returning GPS. Customer owners,
+currently assigned Drivers, Dispatchers and Admins may read the shipment journey, including points from
+previous assigned drivers. `points` contains existing LiveLocation fields. Empty history returns an empty
+array and `nextCursor: null`. Responses use `Cache-Control: private, no-store`.
+
+`limit` defaults to 20, accepts scalar integers 1–100. Optional opaque base64url `cursor` is bound to the
+shipment and encodes the last `(recorded_at, sequence_number, gps_event_id)` tuple. Invalid inputs return
+400 INVALID_REQUEST; authentication/authorization/not-found errors use 401/403/404; dependency failures
+return 503 SERVICE_UNAVAILABLE. Ordering is ascending by that tuple. Cursor timestamps preserve PostgreSQL
+microseconds. No offset or total is provided. Pagination is a live traversal, not a frozen snapshot:
+backfilled points before the cursor require restarting the journey; they do not shift subsequent pages.
+GPS Processing's global eventId deduplication remains the source of duplicate prevention. Distinct events
+at the same coordinates remain distinct. Recorded and received times remain unchanged.
+
+Tracking REST, initial SSE and five-second polls use readLiveShipmentEtas(), as Shipment GET does. ETA is ISO UTC or
+null, only for IN_TRANSIT with matching committed driver/shipment GPS aged 0–30 seconds, measured speed
+5–120 km/h, and valid destination/distance. No stored ETA fallback. Calculation uses the response evaluation
+time, so separate requests can have different timestamps. SSE retains snapshot/complete, heartbeat,
+polling, expiry and RabbitMQ transport. Location pushes immediately reuse the last evaluated ETA. Active polls retain newer positions for the same driver.
+Terminal polls send the frozen snapshot, complete event and close the stream even during GPS traffic. Subscriber ACK remains after synchronous emit and does not wait for ETA queries/browser.
+No writes, migration, new event type or lateRisk/isOverdue fields are introduced by this integration.
+
+Integration fixtures accept `CORE_TEST_POSTGRES_PORT` for an alternative loopback test PostgreSQL port (decimal integer 1–65535, default 55433). Core tests still create and drop only uniquely named disposable databases.

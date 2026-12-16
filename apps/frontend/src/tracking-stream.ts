@@ -3,7 +3,7 @@ import type { ShipmentStatus } from "./shipment-status.js";
 export type LocationPoint = {
   eventId: string; driverId: string; shipmentId: string | null;
   latitude: number; longitude: number; recordedAt: string;
-  receivedAt: string; sequenceNumber: number; speedKmh?: number | null;
+  receivedAt: string; sequenceNumber: number; speedKmh?: number | null; heading?: number | null;
 };
 export type TrackingSnapshot = {
   shipmentId: string; trackingCode: string; currentStatus: ShipmentStatus;

@@ -6,6 +6,7 @@ import { connectRedis, redis } from "./tracking-cache";
 import { subscribeUpdates, updates } from "./tracking-updates";
 import { isNewer, type LiveLocation } from "./gps-contract";
 import { sendTrackingError } from "./gps-routes";
+import { readLiveShipmentEtas } from "./shipment-eta";
 
 export const trackingRouter = Router();
 trackingRouter.use((_req, res, next) => {
@@ -13,78 +14,10 @@ trackingRouter.use((_req, res, next) => {
   next();
 });
 
-function parseJourneyInteger(value: unknown, defaultValue: number, min: number, max: number): number | null {
-  if (value === undefined) return defaultValue;
-  if (typeof value !== "string" || !/^(0|[1-9]\d*)$/.test(value)) return null;
-  const number = Number(value);
-  return Number.isSafeInteger(number) && number >= min && number <= max ? number : null;
-}
-
-trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/journey", async (req, res) => {
-  try {
-    const actor = await authenticate(req);
-    const limit = parseJourneyInteger(req.query.limit, 500, 1, 1000);
-    const offset = parseJourneyInteger(req.query.offset, 0, 0, 2_147_483_647);
-    if (limit === null || offset === null) {
-      throw new ApiError(400, "INVALID_REQUEST", "Invalid limit or offset");
-    }
-
-    const shipment = await authorizedShipment(actor, String(req.params.shipmentId));
-    const terminal = ["DELIVERED", "FAILED_DELIVERY"].includes(shipment.current_status);
-    const terminalAt = terminal ? (shipment.delivered_at ?? shipment.updated_at) : null;
-    const result = await pool.query<{
-      total: string;
-      eventId: string | null;
-      latitude: number | null;
-      longitude: number | null;
-      recordedAt: Date | null;
-      sequenceNumber: string | null;
-    }>(
-      `WITH total AS (
-         SELECT COUNT(*) AS total
-         FROM driver_location_history history
-         WHERE history.shipment_id = $1 AND history.driver_id = $2
-           AND history.recorded_at >= $3::timestamptz
-           AND ($4::timestamptz IS NULL OR history.recorded_at <= $4::timestamptz)
-       ), page AS (
-         SELECT history.gps_event_id, history.location, history.recorded_at,
-                history.sequence_number
-         FROM driver_location_history history
-         WHERE history.shipment_id = $1 AND history.driver_id = $2
-           AND history.recorded_at >= $3::timestamptz
-           AND ($4::timestamptz IS NULL OR history.recorded_at <= $4::timestamptz)
-         ORDER BY history.recorded_at ASC, history.sequence_number ASC, history.gps_event_id ASC
-         LIMIT $5 OFFSET $6
-       )
-       SELECT total.total::text AS total, page.gps_event_id AS "eventId",
-              ST_Y(page.location::geometry) AS latitude,
-              ST_X(page.location::geometry) AS longitude,
-              page.recorded_at AS "recordedAt",
-              page.sequence_number::text AS "sequenceNumber"
-       FROM total LEFT JOIN page ON TRUE
-       ORDER BY page.recorded_at ASC, page.sequence_number ASC, page.gps_event_id ASC`,
-      [shipment.id, shipment.driver_id, shipment.created_at, terminalAt, limit, offset],
-    );
-
-    const first = result.rows[0];
-    const points = result.rows.filter(row => row.eventId !== null).map(row => ({
-      latitude: row.latitude!,
-      longitude: row.longitude!,
-      recordedAt: row.recordedAt!.toISOString(),
-      sequenceNumber: Number(row.sequenceNumber),
-    }));
-    res.status(200).json({
-      shipmentId: shipment.id,
-      points,
-      total: Number(first?.total ?? 0),
-      limit,
-      offset,
-    });
-  } catch (error) { sendTrackingError(res, error); }
-});
-
 export async function trackingSnapshot(actor: Actor, shipmentId: string) {
   const s = await authorizedShipment(actor, shipmentId);
+  // PostgreSQL UUIDs are canonical; URL casing must not change cache or ETA keys.
+  shipmentId = s.id;
   let location: LiveLocation | null = null;
   const terminal = ["DELIVERED", "FAILED_DELIVERY"].includes(s.current_status);
   if (s.driver_id && !terminal) {
@@ -112,10 +45,12 @@ export async function trackingSnapshot(actor: Actor, shipmentId: string) {
       location = { ...row, recordedAt: row.recordedAt.toISOString(), receivedAt: row.receivedAt.toISOString() };
     }
   }
+  const now = new Date();
+  const etas = await readLiveShipmentEtas(pool, [{ id: shipmentId, driverId: s.driver_id, currentStatus: s.current_status }], now);
   return {
     shipmentId, trackingCode: s.tracking_code, currentStatus: s.current_status,
-    version: s.version, driverId: s.driver_id, estimatedDeliveryAt: s.estimated_delivery_at,
-    location, stale: !location || Date.now() - Date.parse(location.recordedAt) > 30_000,
+    version: s.version, driverId: s.driver_id, estimatedDeliveryAt: etas.get(shipmentId)?.toISOString() ?? null,
+    location, stale: !location || now.getTime() - Date.parse(location.recordedAt) > 30_000,
     complete: terminal,
   };
 }
@@ -130,8 +65,8 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking", async (req, res) =>
 trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, res) => {
   try {
     const actor = await authenticate(req);
-    const id = String(req.params.shipmentId);
-    let snapshot = await trackingSnapshot(actor, id);
+    let snapshot = await trackingSnapshot(actor, String(req.params.shipmentId));
+    const id = snapshot.shipmentId;
     if (!snapshot.complete) await subscribeUpdates();
     if (res.destroyed) return;
     res.status(200).set({ "Content-Type": "text/event-stream", "Cache-Control": "private, no-store, no-transform",
@@ -147,8 +82,10 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
     send("snapshot", snapshot);
     if (snapshot.complete) { send("complete", snapshot); res.end(); return; }
     const onPoint = (point: LiveLocation) => {
+      if (snapshot.complete || res.writableEnded || res.destroyed) return;
       if (Date.now() >= actor.expiresAt) { res.end(); return; }
       if (point.driverId !== snapshot.driverId || (snapshot.location && !isNewer(point, snapshot.location))) return;
+      // GPS pushes keep the last scheduled ETA and never wait for a database read.
       snapshot = { ...snapshot, location: point, stale: Date.now() - Date.parse(point.recordedAt) > 30_000 };
       send("snapshot", snapshot);
     };
@@ -160,7 +97,18 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
       void (async () => {
         // Recheck account/ownership and recover missed RabbitMQ tracking updates.
         const freshActor = await authenticate(req);
-        snapshot = await trackingSnapshot(freshActor, id);
+        const fresh = await trackingSnapshot(freshActor, id);
+        if (res.destroyed || res.writableEnded) return;
+        if (Date.now() >= actor.expiresAt) { res.end(); return; }
+        // A push can overtake the poll. Preserve only the newer position for the
+        // same assignment. Terminal snapshots always own the frozen location.
+        const current = snapshot.location;
+        if (!fresh.complete && fresh.driverId === snapshot.driverId && current &&
+            (!fresh.location || isNewer(current, fresh.location))) {
+          fresh.location = current;
+          fresh.stale = Date.now() - Date.parse(current.recordedAt) > 30_000;
+        }
+        snapshot = fresh;
         send("snapshot", snapshot);
         if (snapshot.complete) { send("complete", snapshot); res.end(); }
       })().catch(() => res.end()).finally(() => { polling = false; });

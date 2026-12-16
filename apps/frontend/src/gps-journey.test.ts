@@ -1,66 +1,111 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fetchGpsJourney, fetchGpsJourneyPage, gpsJourneyPositions, JOURNEY_PAGE_SIZE, JOURNEY_REFRESH_INTERVAL_MS } from "./gps-journey";
+import { fetchGpsJourney, fetchGpsJourneyPage, gpsJourneyPositions, isEarlierJourneyPoint, JOURNEY_PAGE_SIZE } from "./gps-journey";
 
-const point = (sequenceNumber: number) => ({ latitude: 10, longitude: 106, recordedAt: "2026-12-16T04:00:00Z", sequenceNumber });
-function page(shipmentId: string, points: unknown[], total: number, offset: number) {
-  return new Response(JSON.stringify({ shipmentId, points, total, limit: JOURNEY_PAGE_SIZE, offset }), { status: 200 });
+const shipmentId = "shipment-1";
+function point(sequenceNumber: number, overrides: Record<string, unknown> = {}) {
+  return {
+    eventId: `event-${sequenceNumber}`,
+    driverId: `driver-${sequenceNumber < 3 ? "previous" : "current"}`,
+    shipmentId,
+    latitude: 10,
+    longitude: 106,
+    speedKmh: 25,
+    heading: 90,
+    sequenceNumber,
+    recordedAt: "2026-12-16T04:00:00.000Z",
+    receivedAt: "2026-12-16T04:01:00.000Z",
+    ...overrides,
+  };
+}
+function page(points: unknown[], nextCursor: string | null, id = shipmentId) {
+  return new Response(JSON.stringify({ shipmentId: id, points, limit: JOURNEY_PAGE_SIZE, nextCursor }), { status: 200 });
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("GPS journey API", () => {
-  it("refreshes on the GPS simulator's default three-second cadence", () => {
-    expect(JOURNEY_REFRESH_INTERVAL_MS).toBe(3000);
-  });
-
-  it("maps history coordinates to Leaflet latitude/longitude order without reordering", () => {
-    expect(gpsJourneyPositions([
-      { latitude: 10, longitude: 106, recordedAt: "2026-12-16T04:00:00Z", sequenceNumber: 1 },
-      { latitude: 11, longitude: 107, recordedAt: "2026-12-16T04:01:00Z", sequenceNumber: 2 },
-    ])).toEqual([[10, 106], [11, 107]]);
-  });
-
-  it("calls the contracted endpoint with bearer token and validates points", async () => {
-    const fetch = vi.fn().mockResolvedValue(page("sh/1", [point(1), { ...point(2), latitude: 91 }], 2, 0));
+describe("GPS journey cursor API", () => {
+  it("calls the PR16 endpoint with limit 100, bearer token and an opaque cursor", async () => {
+    const opaqueCursor = "cursor+/=";
+    const fetch = vi.fn().mockResolvedValue(page([point(1, { shipmentId: "sh/1" })], opaqueCursor, "sh/1"));
     vi.stubGlobal("fetch", fetch);
-    const result = await fetchGpsJourneyPage("sh/1", " token ", 0, new AbortController().signal);
-    expect(fetch).toHaveBeenCalledWith("/api/v1/shipments/sh%2F1/tracking/journey?limit=1000&offset=0", expect.objectContaining({
-      headers: { Authorization: "Bearer token", Accept: "application/json" },
-    }));
-    expect(result.points).toEqual([point(1)]);
-    expect(result.receivedCount).toBe(2);
+
+    const result = await fetchGpsJourneyPage("sh/1", " token ", null, new AbortController().signal);
+    const [requestUrl, options] = fetch.mock.calls[0] as [string, RequestInit];
+    const parsed = new URL(requestUrl, "http://local.test");
+    expect(parsed.pathname).toBe("/api/v1/shipments/sh%2F1/journey");
+    expect(parsed.searchParams.get("limit")).toBe("100");
+    expect(parsed.searchParams.has("offset")).toBe(false);
+    expect(options.headers).toEqual({ Authorization: "Bearer token", Accept: "application/json" });
+    expect(result.nextCursor).toBe(opaqueCursor);
   });
 
-  it("loads sequential pages without deduplicating repeated coordinates", async () => {
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(page("s1", Array.from({ length: 1000 }, (_, i) => point(i)), 1001, 0))
-      .mockResolvedValueOnce(page("s1", [point(1000)], 1001, 1000));
+  it("URL-encodes and passes the exact nextCursor value without interpreting it", async () => {
+    const opaqueCursor = "a+/b==opaque";
+    const fetch = vi.fn().mockResolvedValue(page([point(1)], null));
     vi.stubGlobal("fetch", fetch);
-    const result = await fetchGpsJourney("s1", "t", 5000, new AbortController().signal);
-    expect(fetch).toHaveBeenCalledTimes(2);
-    expect(result.points).toHaveLength(1001);
-    expect(result.points[0].latitude).toBe(result.points[1000].latitude);
-    expect(result.unstable).toBe(false);
+
+    await fetchGpsJourneyPage(shipmentId, "t", opaqueCursor, new AbortController().signal);
+    const parsed = new URL(fetch.mock.calls[0][0] as string, "http://local.test");
+    expect(parsed.searchParams.get("cursor")).toBe(opaqueCursor);
+    expect(parsed.searchParams.get("limit")).toBe("100");
   });
 
-  it("restarts once when total changes between pages and then reports instability", async () => {
-    const full = Array.from({ length: 1000 }, (_, i) => point(i));
-    const fetch = vi.fn()
-      .mockResolvedValueOnce(page("s1", full, 1001, 0))
-      .mockResolvedValueOnce(page("s1", [point(1000)], 1002, 1000))
-      .mockResolvedValueOnce(page("s1", full, 1001, 0))
-      .mockResolvedValueOnce(page("s1", [point(1000)], 1002, 1000));
+  it("validates LiveLocation fields, skips invalid GPS points and does not reorder server points", async () => {
+    const first = point(1, { driverId: "previous-driver" });
+    const second = point(2, { driverId: "current-driver", latitude: 91 });
+    const third = point(3, { driverId: "current-driver", longitude: 107 });
+    const fetch = vi.fn().mockResolvedValue(page([first, second, third], null));
     vi.stubGlobal("fetch", fetch);
-    const result = await fetchGpsJourney("s1", "t", 5000, new AbortController().signal);
-    expect(fetch).toHaveBeenCalledTimes(4);
-    expect(result.unstable).toBe(true);
+
+    const result = await fetchGpsJourneyPage(shipmentId, "t", null, new AbortController().signal);
+    expect(result.points).toEqual([first, third]);
+    expect(result.receivedCount).toBe(3);
+    expect(result.points.map(item => item.driverId)).toEqual(["previous-driver", "current-driver"]);
+    expect(gpsJourneyPositions(result.points)).toEqual([[10, 106], [10, 107]]);
   });
 
-  it("surfaces HTTP errors and aborts", async () => {
+  it("follows every cursor past the old 5000-point cap and preserves page order", async () => {
+    const totalPoints = 5101;
+    const fetch = vi.fn();
+    for (let start = 0; start < totalPoints; start += JOURNEY_PAGE_SIZE) {
+      const points = Array.from({ length: Math.min(JOURNEY_PAGE_SIZE, totalPoints - start) }, (_, index) => point(start + index + 1));
+      const nextCursor = start + points.length < totalPoints ? `cursor-${start + points.length}` : null;
+      fetch.mockResolvedValueOnce(page(points, nextCursor));
+    }
+    vi.stubGlobal("fetch", fetch);
+
+    const result = await fetchGpsJourney(shipmentId, "t", new AbortController().signal);
+    expect(fetch).toHaveBeenCalledTimes(52);
+    expect(result.points.map(item => item.sequenceNumber)).toEqual(Array.from({ length: totalPoints }, (_, index) => index + 1));
+    expect(result.loadedCount).toBe(totalPoints);
+    expect(result.tailCursor).toBe("cursor-5100");
+    expect(result.tailStartIndex).toBe(5100);
+    const passedCursors = fetch.mock.calls.map(([url]) => new URL(url as string, "http://local.test").searchParams.get("cursor"));
+    expect(passedCursors[0]).toBe(null);
+    expect(passedCursors[1]).toBe("cursor-100");
+    expect(passedCursors.at(-1)).toBe("cursor-5100");
+  });
+
+  it("stops after an empty page with nextCursor null", async () => {
+    const fetch = vi.fn().mockResolvedValue(page([], null));
+    vi.stubGlobal("fetch", fetch);
+    const result = await fetchGpsJourney(shipmentId, "t", new AbortController().signal);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(result.points).toEqual([]);
+    expect(result.loadedCount).toBe(0);
+  });
+
+  it("detects out-of-order live GPS so a caller can restart traversal for backfills", () => {
+    expect(isEarlierJourneyPoint(point(1), point(2))).toBe(true);
+    expect(isEarlierJourneyPoint(point(3), point(2))).toBe(false);
+  });
+
+  it("surfaces API failures and aborts", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ message: "Forbidden" }), { status: 403 })));
-    await expect(fetchGpsJourneyPage("s1", "t", 0, new AbortController().signal)).rejects.toThrow("Forbidden");
-    const controller = new AbortController(); controller.abort();
+    await expect(fetchGpsJourneyPage(shipmentId, "t", null, new AbortController().signal)).rejects.toThrow("Forbidden");
+    const controller = new AbortController();
+    controller.abort();
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new DOMException("Aborted", "AbortError")));
-    await expect(fetchGpsJourneyPage("s1", "t", 0, controller.signal)).rejects.toThrow();
+    await expect(fetchGpsJourneyPage(shipmentId, "t", null, controller.signal)).rejects.toThrow();
   });
 });
