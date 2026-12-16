@@ -39,15 +39,23 @@ function isEncodedField(field: string, bytes: number): boolean {
   return decoded.length === bytes && decoded.toString("base64").replace(/=+$/, "") === field;
 }
 
-export async function verifyPassword(password: string, encoded: string | null): Promise<boolean> {
+export function isLoginPassword(password: string): boolean {
   const length = passwordLength(password);
-  if (length === 0 || length > MAX_PASSWORD_LENGTH || !encoded || encoded.length > 128) return false;
+  return length > 0 && length <= MAX_PASSWORD_LENGTH;
+}
+
+export function isSupportedPasswordHash(encoded: string | null): encoded is string {
+  if (!encoded || encoded.length > 128) return false;
 
   const fields = encoded.split("$");
   // Admit only hashes this milestone issues so stored data cannot select unbounded costs.
-  if (fields.length !== 6 || fields[0] !== "" || fields[1] !== "argon2id" ||
-      fields[2] !== "v=19" || fields[3] !== PARAMETERS ||
-      !isEncodedField(fields[4], SALT_LENGTH) || !isEncodedField(fields[5], HASH_LENGTH)) return false;
+  return fields.length === 6 && fields[0] === "" && fields[1] === "argon2id" &&
+      fields[2] === "v=19" && fields[3] === PARAMETERS &&
+      isEncodedField(fields[4], SALT_LENGTH) && isEncodedField(fields[5], HASH_LENGTH);
+}
+
+export async function verifyPassword(password: string, encoded: string | null): Promise<boolean> {
+  if (!isLoginPassword(password) || !isSupportedPasswordHash(encoded)) return false;
 
   // A normal mismatch returns false. Unexpected native errors reach the caller.
   return verify(encoded, password);

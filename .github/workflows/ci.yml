@@ -7,6 +7,12 @@ jobs:
   core-api:
     name: Core API build and test
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7.4-alpine
+        ports: ['127.0.0.1:56379:6379']
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s --health-timeout 3s --health-retries 30
     defaults:
       run:
         working-directory: apps/core-api
@@ -29,6 +35,7 @@ jobs:
       - run: npm run typecheck:integration:core
       - run: docker compose -f test/compose.core.yaml up -d --wait
       - run: npm run test:integration:core
+      - run: npm run test:integration:auth
       - if: always()
         run: docker compose -f test/compose.core.yaml down
 

@@ -14,12 +14,18 @@ import { trackingRouter } from "./tracking-routes";
 import { closeGpsPublisher } from "./gps-broker";
 import { closeTrackingCache } from "./tracking-cache";
 import { closeTrackingUpdates } from "./tracking-updates";
+import { createLoginRouter } from "./login";
+import { createLoginLimiter } from "./login-limiter";
 
 export const app = express();
 const geocoding = createGeocodingRuntime();
+const loginLimiter = createLoginLimiter(process.env.REDIS_URL);
 
 const PORT = Number(process.env.PORT ?? 3000);
 
+app.use(createLoginRouter({ db: pool, admit: loginLimiter.admit,
+  readSecret: () => process.env.JWT_SECRET, concurrency: process.env.LOGIN_HASH_CONCURRENCY,
+  trustedProxy: process.env.LOGIN_TRUSTED_PROXY_IP }));
 app.use(express.json());
 app.use(shipmentsRouter);
 app.use(dispatchRouter);
@@ -96,6 +102,7 @@ if (require.main === module) {
     void startCleanup("gps-publisher", closeGpsPublisher);
     void startCleanup("tracking-cache", closeTrackingCache);
     void startCleanup("tracking-updates", closeTrackingUpdates);
+    void startCleanup("login-redis", loginLimiter.close);
     void startCleanup("core-pool", () => pool.end());
   }
 

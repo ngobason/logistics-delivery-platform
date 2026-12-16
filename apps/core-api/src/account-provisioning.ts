@@ -1,11 +1,6 @@
 import type { Pool } from "pg";
-import { z } from "zod";
 import { hashPassword, isProvisioningPassword } from "./password";
-
-const emailSchema = z.email().max(255);
-const roleSchema = z.enum(["CUSTOMER", "DRIVER", "DISPATCHER", "ADMIN"]);
-// Use the same whitespace set as String.trim() for legacy rows in PostgreSQL.
-const EMAIL_WHITESPACE = "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
+import { accountEmail, accountRole, EMAIL_WHITESPACE, MATCH_ACCOUNT_EMAIL } from "./account-identity";
 
 type AccountOperation =
   | { operation: "create"; email: string; fullName: string; role: string }
@@ -15,13 +10,13 @@ export class ProvisioningError extends Error {}
 
 export async function provisionAccount(pool: Pool, input: AccountOperation, password: string): Promise<void> {
   const email = input.email.trim();
-  if (!emailSchema.safeParse(email).success) throw new ProvisioningError("Provide a valid email address.");
+  if (!accountEmail.safeParse(email).success) throw new ProvisioningError("Provide a valid email address.");
   if (!isProvisioningPassword(password)) throw new ProvisioningError("Password must contain 12 to 128 Unicode characters.");
 
-  let account: { fullName: string; role: z.infer<typeof roleSchema> } | undefined;
+  let account: { fullName: string; role: string } | undefined;
   if (input.operation === "create") {
     const fullName = input.fullName.trim();
-    const role = roleSchema.safeParse(input.role);
+    const role = accountRole.safeParse(input.role);
     if (!role.success) throw new ProvisioningError("Role must be CUSTOMER, DRIVER, DISPATCHER, or ADMIN.");
     if (!fullName || [...fullName].length > 150 || fullName.includes("\0")) {
       throw new ProvisioningError("Full name must contain 1 to 150 Unicode characters.");
@@ -39,7 +34,7 @@ export async function provisionAccount(pool: Pool, input: AccountOperation, pass
     await client.query("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE");
     const matches = await client.query<{ id: string; has_password: boolean; padded: boolean }>(
       `SELECT id, password_hash IS NOT NULL AS has_password, email <> btrim(email, $2) AS padded
-       FROM users WHERE lower(btrim(email, $2)) = lower($1) LIMIT 2`,
+       FROM users WHERE ${MATCH_ACCOUNT_EMAIL} LIMIT 2`,
       [email, EMAIL_WHITESPACE],
     );
     const existing = matches.rows[0];
