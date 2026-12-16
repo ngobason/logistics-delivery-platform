@@ -15,6 +15,8 @@ trackingRouter.use((_req, res, next) => {
 });
 export async function trackingSnapshot(actor: Actor, shipmentId: string) {
   const s = await authorizedShipment(actor, shipmentId);
+  // PostgreSQL UUIDs are canonical; URL casing must not change cache or ETA keys.
+  shipmentId = s.id;
   let location: LiveLocation | null = null;
   const terminal = ["DELIVERED", "FAILED_DELIVERY"].includes(s.current_status);
   if (s.driver_id && !terminal) {
@@ -62,8 +64,8 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking", async (req, res) =>
 trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, res) => {
   try {
     const actor = await authenticate(req);
-    const id = String(req.params.shipmentId);
-    let snapshot = await trackingSnapshot(actor, id);
+    let snapshot = await trackingSnapshot(actor, String(req.params.shipmentId));
+    const id = snapshot.shipmentId;
     if (!snapshot.complete) await subscribeUpdates();
     if (res.destroyed) return;
     res.status(200).set({ "Content-Type": "text/event-stream", "Cache-Control": "private, no-store, no-transform",

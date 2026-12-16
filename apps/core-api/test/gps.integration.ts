@@ -189,16 +189,18 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     assert.equal(journey.nextCursor, null);
 
   });
-  await t.test("SSE pushes updates and reconnect starts from the current durable snapshot", async () => {
+  await t.test("uppercase shipmentId SSE pushes immediately and reconnect starts from the current durable snapshot", async () => {
     const controller = new AbortController(); controllers.push(controller);
     const seen: TrackingSnapshot[] = [];
-    const response = await fetch(base + path + "/stream", { headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal });
+    const response = await fetch(base + `/api/v1/shipments/${shipmentId.toUpperCase()}/tracking/stream`, { headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal });
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type")!, /text\/event-stream/);
     assert.match(response.headers.get("cache-control")!, /private, no-store, no-transform/);
     assert.equal(response.headers.get("x-accel-buffering"), "no");
     const reading = readTrackingStream(response, (_, value) => { seen.push(value); }).catch(() => false);
     await eventually(() => seen.length > 0);
+    assert.equal(seen[0].shipmentId, shipmentId);
+    assert.ok(seen[0].estimatedDeliveryAt);
     latest = point(3);
     await request(submitPath, driverUserId, { events: [latest] });
     // Must arrive over the broker, before the five-second snapshot repair poll.
@@ -211,6 +213,42 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await eventually(() => restored.length > 0);
     assert.equal(restored[0].location?.eventId, latest.eventId);
     reconnect.abort(); await readingAgain;
+  });
+  await t.test("SSE poll clears the previous ETA when GPS becomes stale", async () => {
+    const controller = new AbortController(); controllers.push(controller);
+    const seen: TrackingSnapshot[] = [];
+    let reading: Promise<boolean> | undefined;
+    let historyAged = false, latestAged = false;
+    const cacheKey = `tracking:driver:${driverId}`;
+    const cached = await redis.hGet(cacheKey, "payload");
+    assert.ok(cached);
+    // Start just inside the freshness window so the real five-second poll
+    // observes expiry without replacing the point already held by the stream.
+    const ageByMs = Date.now() - 27_000 - Date.parse(JSON.parse(cached).recordedAt);
+    try {
+      await pool.query("UPDATE driver_location_history SET recorded_at=recorded_at+$2::double precision*interval '1 millisecond' WHERE shipment_id=$1", [shipmentId, ageByMs]);
+      historyAged = true;
+      await pool.query("UPDATE driver_latest_locations SET recorded_at=recorded_at+$2::double precision*interval '1 millisecond' WHERE driver_id=$1", [driverId, ageByMs]);
+      latestAged = true;
+      const stalePoint = JSON.parse(cached);
+      stalePoint.recordedAt = new Date(Date.parse(stalePoint.recordedAt) + ageByMs).toISOString();
+      await redis.hSet(cacheKey, "payload", JSON.stringify(stalePoint));
+      const response = await fetch(base + path + "/stream", {
+        headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal,
+      });
+      assert.equal(response.status, 200);
+      reading = readTrackingStream(response, (_, value) => { seen.push(value); }).catch(() => false);
+      await eventually(() => seen.length > 0);
+      assert.ok(seen[0].estimatedDeliveryAt);
+      assert.equal(seen[0].stale, false);
+      await eventually(() => seen.some(s => s.stale && s.estimatedDeliveryAt === null), 7000);
+      assert.equal(seen.at(-1)!.complete, false);
+    } finally {
+      controller.abort(); await reading;
+      if (historyAged) await pool.query("UPDATE driver_location_history SET recorded_at=recorded_at-$2::double precision*interval '1 millisecond' WHERE shipment_id=$1", [shipmentId, ageByMs]);
+      if (latestAged) await pool.query("UPDATE driver_latest_locations SET recorded_at=recorded_at-$2::double precision*interval '1 millisecond' WHERE driver_id=$1", [driverId, ageByMs]);
+      await redis.hSet(cacheKey, "payload", cached);
+    }
   });
   await t.test("cache eviction falls back to PostGIS; replay repairs cache without duplicating history", async () => {
     await redis.del(`tracking:driver:${driverId}`);

@@ -64,6 +64,12 @@ test("Journey cursor and shared Tracking ETA through production routes", { timeo
   assert.equal(tracking.status, 200);
   assert.ok(detail.body.estimatedDeliveryAt && tracking.body.estimatedDeliveryAt);
   assert.ok(Math.abs(Date.parse(detail.body.estimatedDeliveryAt) - Date.parse(tracking.body.estimatedDeliveryAt)) < 2000);
+  const uppercaseTracking = await h.request<{ shipmentId: string; estimatedDeliveryAt: string }>(
+    "GET", `/api/v1/shipments/${shipment.id.toUpperCase()}/tracking`, owner);
+  assert.equal(uppercaseTracking.status, 200);
+  assert.equal(uppercaseTracking.body.shipmentId, shipment.id);
+  assert.ok(uppercaseTracking.body.estimatedDeliveryAt);
+  assert.ok(Math.abs(Date.parse(tracking.body.estimatedDeliveryAt) - Date.parse(uppercaseTracking.body.estimatedDeliveryAt)) < 2000);
   // Preserve sub-millisecond continuation even when event-ID order is reversed.
   const microBase = new Date(start + 1000).toISOString().slice(0, -1);
   const microIds = [randomUUID(), randomUUID()].sort().reverse();
