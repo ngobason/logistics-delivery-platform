@@ -140,7 +140,18 @@ Compose khởi động Core API, Outbox Publisher, Frontend và các dịch vụ
 
 ### 4.2. Cấu hình có GPS Worker
 
-Áp dụng cả hai migration trước khi khởi động ứng dụng với cấu hình GPS.
+Áp dụng migration `001` đến `005` trước khi khởi động GPS Worker. Với database đã có `001` và `002`, áp dụng các migration Notification còn thiếu theo thứ tự:
+
+```powershell
+foreach ($migration in @("003_notification_delivery.sql", "004_notification_handoff.sql", "005_notification_triggers.sql")) {
+    docker compose cp ".\database\migrations\$migration" "postgres:/tmp/$migration"
+    if ($LASTEXITCODE -ne 0) { throw "Không thể sao chép $migration" }
+    docker compose exec postgres psql -v ON_ERROR_STOP=1 -U logistics_user -d logistics_db -f "/tmp/$migration"
+    if ($LASTEXITCODE -ne 0) { throw "Không thể áp dụng $migration" }
+}
+```
+
+GPS Worker kiểm tra index của migration `005` trước khi nhận GPS. Để demo tới Mock Provider, dùng thêm `-f compose.notification.yaml` cùng cấu hình Notification, hai HMAC key và RabbitMQ vhost `/`. Dùng Outbox Publisher và Notification Worker cùng phiên bản rồi gửi điểm GPS. Với browser E2E dùng container worker, chạy `npx tsx test/helpers/prepare-gps-schema.ts` từ `apps/core-api` sau khi PostgreSQL fixture sẵn sàng và trước khi khởi động container worker.
 
 ```powershell
 docker compose -f compose.yaml -f compose.gps.yaml up -d --build --wait

@@ -12,7 +12,7 @@ Tài liệu quy định hợp đồng giao tiếp bất đồng bộ giữa **Co
 - Exchange, routing key, queue/binding liên quan đến sự kiện vận đơn.
 - Quy tắc bảo đảm tính nhất quán, phát lại, chống xử lý trùng và tương thích phiên bản.
 
-**Giới hạn phạm vi:** Hợp đồng này định nghĩa **ba loại sự kiện nghiệp vụ của Core**: `SHIPMENT_CREATED`, `DRIVER_ASSIGNED` và `SHIPMENT_STATUS_CHANGED`. Các sự kiện tọa độ GPS, tracking update hoặc yêu cầu gửi thông báo chuyên biệt có vòng đời và trường dữ liệu khác; cần được định nghĩa trong **hợp đồng của luồng tương ứng**, không tự động áp dụng toàn bộ envelope vận đơn ở đây.
+**Giới hạn phạm vi:** Hợp đồng này định nghĩa **ba loại sự kiện nghiệp vụ của Core**: `SHIPMENT_CREATED`, `DRIVER_ASSIGNED` và `SHIPMENT_STATUS_CHANGED`. Các sự kiện tọa độ GPS và tracking update tuân theo hợp đồng riêng. Hai yêu cầu thông báo nội bộ UC08 dùng hợp đồng tại Mục 7.1.
 
 ## 2. RabbitMQ topology và routing
 
@@ -209,6 +209,21 @@ Hợp đồng được thiết kế để hỗ trợ xử lý **at-least-once**:
 | **Late-risk notification** | Điều kiện phát cảnh báo, event/payload hoặc cách tiêu thụ sự kiện nguồn | `LATE_RISK` không phải `current_status` của vận đơn |
 
 Các bảng trên xác định **phạm vi cần đặc tả**, không tự đặt tên exchange, routing key hay schema mới khi chưa có contract tương ứng.
+
+### 7.1. Yêu cầu thông báo nội bộ UC08 v1
+
+Outbox Publisher dùng exchange `logistics.events` và khai báo các binding chính xác dưới đây cho queue durable `logistics.notifications`. Ba routing key nghiệp vụ và binding `shipment.#` giữ nguyên.
+
+| `eventType` | Routing key | Điều kiện ghi Outbox |
+|---|---|---|
+| `NOTIFICATION_NEAR_DESTINATION` | `notification.trigger.near_destination` | Vận đơn `IN_TRANSIT`, tài xế đang được phân công, điểm GPS hiện tại khớp định danh và lịch sử bền vững, tuổi điểm từ 0 đến 30 giây, khoảng cách địa lý đến điểm giao dưới 1.000 m |
+| `NOTIFICATION_LATE_RISK` | `notification.trigger.late_risk` | ETA hợp lệ từ giao diện UC07 cho phiên bản vận đơn được đánh giá. Vận đơn chưa kết thúc, có hạn cam kết và `evaluateLateDelivery()` trả `lateRisk=true` |
+
+Envelope gồm UUID `eventId`, `eventType`, `schemaVersion: 1`, UUID `shipmentId`, `shipmentVersion` nguyên không âm của snapshot quan sát, `occurredAt` là thời điểm đánh giá UTC và `data: {}`. Consumer từ chối trường ngoài envelope hoặc ngoài object `data`; thông tin liên hệ, lý do tự do và tọa độ không đi qua message. `shipmentVersion` phục vụ truy vết và không phải điều kiện so sánh ở lúc giao message.
+
+Mỗi loại có tối đa một yêu cầu và một delivery trên một vận đơn. Helper ghi Outbox trong transaction của caller; ràng buộc duy nhất chặn đánh giá đồng thời hoặc đánh giá lại. Giữ các Outbox row của trigger trong suốt vòng đời chống trùng của vận đơn. Publisher phát lại cùng payload và `eventId`; Worker tái sử dụng xác định Customer, retry/DLQ, đối soát kết quả không chắc chắn và manual ACK. Worker ghi `SUPPRESSED` trước khi ACK khi trạng thái vận đơn không còn đủ điều kiện ngay trước lượt gọi provider, kể cả lượt retry. GPS/ETA chỉ là bằng chứng tại thời điểm đánh giá, không được tính lại lúc gửi.
+
+Triển khai migration và consumer hỗ trợ v1 trước khi nối producer. Giao diện này dành cho caller nội bộ; các luồng đọc Shipment và Tracking không ghi Outbox.
 
 ## 8. Kiểm chứng hợp đồng
 

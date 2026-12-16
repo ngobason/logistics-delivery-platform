@@ -43,7 +43,9 @@ test("a GPS point accepted over HTTP produces live Shipment ETA through the real
   const h = await createCoreHarness(t);
   const database = h.db.options.database;
   assert.ok(database && /^logistics_core_test_[a-f0-9]{32}$/.test(database));
-  await h.db.query(await readFile(resolve(__dirname, "../../../database/migrations/002_gps_tracking.sql"), "utf8"));
+  for (const name of ["002_gps_tracking.sql", "003_notification_delivery.sql", "004_notification_handoff.sql", "005_notification_triggers.sql"]) {
+    await h.db.query(await readFile(resolve(__dirname, "../../../database/migrations", name), "utf8"));
+  }
 
   const previousRabbitUrl = process.env.RABBITMQ_URL;
   process.env.RABBITMQ_URL = rabbitUrl.href;

@@ -2,7 +2,7 @@ import { testPostgresPort } from "./helpers/test-postgres-port";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { prepareGpsSchema } from "./helpers/prepare-gps-schema";
 import { resolve } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -35,10 +35,7 @@ async function eventually(check: () => Promise<boolean> | boolean, timeout = 15_
 }
 
 test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, async t => {
-  const initial = await pool.query("SELECT to_regclass('public.users') AS name");
-  if (!initial.rows[0].name) await pool.query(await readFile(resolve(__dirname, "../../../database/migrations/001_initial_schema.sql"), "utf8"));
-  const gps = await pool.query("SELECT to_regclass('public.gps_processed_events') AS name");
-  if (!gps.rows[0].name) await pool.query(await readFile(resolve(__dirname, "../../../database/migrations/002_gps_tracking.sql"), "utf8"));
+  await prepareGpsSchema(pool);
   await connectRedis();
   const broker = await connectGpsBroker();
   const customerId = randomUUID(), driverUserId = randomUUID(), dispatcherId = randomUUID(), otherId = randomUUID();
@@ -98,6 +95,7 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await pool.query("DELETE FROM driver_latest_locations WHERE driver_id = $1", [driverId]);
     await pool.query("DELETE FROM driver_location_history WHERE driver_id = $1", [driverId]);
     await pool.query("DELETE FROM gps_processed_events WHERE driver_id = $1", [driverId]);
+    await pool.query("DELETE FROM outbox_messages WHERE shipment_id = $1", [shipmentId]);
     await pool.query("DELETE FROM shipments WHERE id = $1", [shipmentId]);
     await pool.query("DELETE FROM drivers WHERE id = $1", [driverId]);
     await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [userIds]);

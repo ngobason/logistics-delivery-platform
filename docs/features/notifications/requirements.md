@@ -4,7 +4,7 @@
 
 Notifications gửi thông tin tới Customer khi vận đơn đạt những mốc nghiệp vụ hoặc điều kiện ngoại lệ được quy định trong UC08. Việc tạo và xử lý yêu cầu thông báo diễn ra bất đồng bộ, tách khỏi giao dịch cập nhật vận đơn. Phạm vi MVP cho phép sử dụng Mock Notification Provider; việc tích hợp email hoặc webhook thực phải tuân theo cấu hình và chính sách đã thống nhất.
 
-Feature bao gồm nhận sự kiện nghiệp vụ từ RabbitMQ, xác định trường hợp cần thông báo, truy xuất người nhận, tạo nội dung, gửi qua provider, chống gửi trùng, retry có giới hạn, Dead-Letter Queue (DLQ), truy vết và xử lý khi provider gặp sự cố. Hai nguồn cảnh báo bổ sung gồm nguy cơ giao trễ (UC07/ETA) và tài xế ở cách điểm giao **dưới 1 km** (GPS/Tracking). Chúng phải có giao diện kích hoạt được phê duyệt trước khi triển khai, vì hợp đồng business event hiện hành chưa định nghĩa event/routing riêng cho hai loại này.
+Feature bao gồm nhận sự kiện nghiệp vụ từ RabbitMQ, xác định trường hợp cần thông báo, truy xuất người nhận, tạo nội dung, gửi qua provider, chống gửi trùng, retry có giới hạn, Dead-Letter Queue (DLQ), truy vết và xử lý khi provider gặp sự cố. Hai nguồn cảnh báo bổ sung gồm nguy cơ giao trễ (UC07/ETA) và tài xế ở cách điểm giao **dưới 1 km** (GPS/Tracking). Hai yêu cầu thông báo nội bộ có hợp đồng riêng tại [Event Contract Mục 7.1](../../api/event-contract.md#71-yêu-cầu-thông-báo-nội-bộ-uc08-v1). Việc nối nguồn sống vào các helper phải thống nhất với nhóm UC07 và GPS/Tracking.
 
 Thông báo không thay đổi Shipment State Machine, không thay thế Outbox Publisher, không xử lý bản tin GPS thay GPS Worker và không tạo REST API gửi/quản lý thông báo nếu chưa có hợp đồng API.
 

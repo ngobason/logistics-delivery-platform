@@ -1,5 +1,18 @@
 import { z } from "zod";
 
+export const NOTIFICATION_TRIGGER_ROUTES = {
+  NOTIFICATION_NEAR_DESTINATION: "notification.trigger.near_destination",
+  NOTIFICATION_LATE_RISK: "notification.trigger.late_risk",
+} as const;
+
+export type NotificationTrigger = keyof typeof NOTIFICATION_TRIGGER_ROUTES;
+export function isNotificationTrigger(value: string): value is NotificationTrigger {
+  return Object.hasOwn(NOTIFICATION_TRIGGER_ROUTES, value);
+}
+
+const statusMilestone = z.enum(["PICKED_UP", "DELIVERED", "FAILED_DELIVERY"]);
+export type NotificationMilestone = "DRIVER_ASSIGNED" | z.infer<typeof statusMilestone> | NotificationTrigger;
+
 const shipmentStatus = z.enum([
   "CREATED", "ASSIGNED", "PICKED_UP", "IN_TRANSIT", "DELIVERED", "FAILED_DELIVERY",
 ]);
@@ -15,9 +28,8 @@ const envelope = {
   ),
 };
 
-// Objects intentionally allow additive fields (Event Contract section 7).
-// Parsed results contain only fields understood by this consumer.
-const businessEvent = z.discriminatedUnion("eventType", [
+// Business events allow additive fields under section 7. Internal trigger envelopes are strict.
+const notificationEvent = z.discriminatedUnion("eventType", [
   z.object({
     ...envelope,
     eventType: z.literal("SHIPMENT_CREATED"),
@@ -38,11 +50,21 @@ const businessEvent = z.discriminatedUnion("eventType", [
       reason: z.string().nullable(),
     }),
   }),
+  z.strictObject({
+    ...envelope,
+    eventType: z.literal("NOTIFICATION_NEAR_DESTINATION"),
+    data: z.strictObject({}),
+  }),
+  z.strictObject({
+    ...envelope,
+    eventType: z.literal("NOTIFICATION_LATE_RISK"),
+    data: z.strictObject({}),
+  }),
 ]);
 
-export type NotificationEvent = z.infer<typeof businessEvent>;
+export type NotificationEvent = z.infer<typeof notificationEvent>;
 export type NotificationDecision =
-  | { action: "SEND"; event: NotificationEvent }
+  | { action: "SEND"; event: NotificationEvent; milestone: NotificationMilestone }
   | { action: "SKIP"; event: NotificationEvent; reason: "NOT_NOTIFICATION_MILESTONE" }
   | { action: "INVALID"; reason: "INVALID_JSON" | "INVALID_EVENT"; issues: Array<{ field: string; code: string }> };
 
@@ -60,7 +82,7 @@ export function evaluateNotificationPolicy(input: unknown): NotificationDecision
     }
   }
 
-  const parsed = businessEvent.safeParse(value);
+  const parsed = notificationEvent.safeParse(value);
   if (!parsed.success) {
     return {
       action: "INVALID",
@@ -71,10 +93,12 @@ export function evaluateNotificationPolicy(input: unknown): NotificationDecision
   }
 
   const event = parsed.data;
-  if (event.eventType === "DRIVER_ASSIGNED" ||
-      (event.eventType === "SHIPMENT_STATUS_CHANGED" &&
-       ["PICKED_UP", "DELIVERED", "FAILED_DELIVERY"].includes(event.data.toStatus))) {
-    return { action: "SEND", event };
+  if (event.eventType === "DRIVER_ASSIGNED" || isNotificationTrigger(event.eventType)) {
+    return { action: "SEND", event, milestone: event.eventType };
+  }
+  if (event.eventType === "SHIPMENT_STATUS_CHANGED") {
+    const milestone = statusMilestone.safeParse(event.data.toStatus);
+    if (milestone.success) return { action: "SEND", event, milestone: milestone.data };
   }
   return { action: "SKIP", event, reason: "NOT_NOTIFICATION_MILESTONE" };
 }

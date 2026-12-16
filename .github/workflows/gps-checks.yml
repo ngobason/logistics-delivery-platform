@@ -51,6 +51,8 @@ jobs:
             sleep 15
           done
       - run: npm run test:e2e:gps
+      - name: Prepare GPS producer schema
+        run: npx tsx test/helpers/prepare-gps-schema.ts
       - name: Build and start production API and GPS worker containers
         run: docker compose -f test/compose.yaml -f test/compose.containers.yaml up -d --build --wait
       - name: Run browser E2E against production containers
