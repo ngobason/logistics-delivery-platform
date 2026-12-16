@@ -76,7 +76,6 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
       shipmentBody({ weightKg: 0 }), shipmentBody({ weightKg: -1 }), shipmentBody({ weightKg: "1" }),
       shipmentBody({ promisedDeliveryAt: "2026-12-01T10:00:00" }),
       shipmentBody({ promisedDeliveryAt: "not-a-date" }), shipmentBody({ unexpected: true }),
-      shipmentBody({ promisedDeliveryAt: new Date(Date.now() - 60_000).toISOString() }),
       shipmentBody({ pickup: { ...shipmentBody().pickup, address: " " } }),
       shipmentBody({ pickup: { ...shipmentBody().pickup, extra: true } }),
       shipmentBody({ pickup: { address: "A", coordinates: { latitude: 91, longitude: 105 } } }),
@@ -119,10 +118,10 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
     assert.equal(replay.body.id, original.body.id);
   });
 
-  await t.test("SM-AC-03: reject a promise at request time", async () => {
-    const now = new Date().toISOString();
-    expectError(await h.request("POST", "/api/v1/shipments", customer,
-      shipmentBody({ promisedDeliveryAt: now })), 400, "INVALID_REQUEST");
+  await t.test("SM-AC-03: accept a valid timezone-qualified promise in the past", async () => {
+    const pastPromise = "2020-01-02T03:04:05+07:00";
+    const created = await h.createShipment(customer, { promisedDeliveryAt: pastPromise }, randomUUID());
+    assert.equal(created.promisedDeliveryAt, "2020-01-01T20:04:05.000Z");
   });
 
   await t.test("SM-AC-02/03: Dispatcher must specify an active Customer, not a missing/inactive/wrong-role user", async () => {

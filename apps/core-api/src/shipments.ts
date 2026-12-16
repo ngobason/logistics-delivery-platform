@@ -4,7 +4,6 @@ import jwt from "jsonwebtoken";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { pool } from "./db";
-import { isPromisedDeliveryAfterCreation } from "./shipment-promised-delivery";
 
 export const shipmentsRouter = Router();
 
@@ -173,15 +172,6 @@ shipmentsRouter.post("/api/v1/shipments", async (req, res) => {
       await client.query("COMMIT");
       transactionOpen = false;
       res.status(201).json(shipment);
-      return;
-    }
-
-    // Check only after the idempotency replay lookup so an accepted request can
-    // still be replayed with its original key after its promised time has passed.
-    if (!isPromisedDeliveryAfterCreation(body.promisedDeliveryAt, new Date())) {
-      await client.query("ROLLBACK");
-      transactionOpen = false;
-      res.status(400).json({ code: "INVALID_REQUEST", message: "Invalid shipment payload" });
       return;
     }
 

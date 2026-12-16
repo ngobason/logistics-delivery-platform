@@ -160,6 +160,15 @@ describe("CreateShipmentForm", () => {
     fireEvent.change(screen.getByLabelText(/Số điện thoại/), {
       target: { value: "0987654321" },
     });
+    const promisedAt = new Date(Date.now() + 60 * 60 * 1000);
+    const dateTimeLocal = [
+      promisedAt.getFullYear(),
+      String(promisedAt.getMonth() + 1).padStart(2, "0"),
+      String(promisedAt.getDate()).padStart(2, "0"),
+    ].join("-") + `T${String(promisedAt.getHours()).padStart(2, "0")}:${String(promisedAt.getMinutes()).padStart(2, "0")}`;
+    fireEvent.change(screen.getByLabelText(/Thời gian giao cam kết/), {
+      target: { value: dateTimeLocal },
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Tạo vận đơn" }));
 
@@ -167,7 +176,10 @@ describe("CreateShipmentForm", () => {
       await screen.findByRole("button", { name: "Gửi lại vận đơn" }),
     ).toBeInTheDocument();
 
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(new Date(dateTimeLocal).getTime() + 60_000));
     fireEvent.click(screen.getByRole("button", { name: "Gửi lại vận đơn" }));
+    vi.useRealTimers();
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -181,6 +193,7 @@ describe("CreateShipmentForm", () => {
     );
     expect(secondRequest.body).toBe(firstRequest.body);
     expect(JSON.parse(secondRequest.body).recipientName).toBe("Nguyen Van B");
+    expect(JSON.parse(secondRequest.body).promisedDeliveryAt).toBe(new Date(dateTimeLocal).toISOString());
     expect(onCreated).toHaveBeenCalledTimes(1);
   });
   it("giữ nguyên payload và Idempotency-Key khi retry sau lỗi HTTP 5xx", async () => {
@@ -231,9 +244,12 @@ describe("CreateShipmentForm", () => {
 
   const firstRequest = fetchMock.mock.calls[0][1];
 
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(new Date(dateTimeLocal).getTime() + 60_000));
   fireEvent.click(
     screen.getByRole("button", { name: "Gửi lại vận đơn" }),
   );
+  vi.useRealTimers();
 
   await waitFor(() => {
     expect(fetchMock).toHaveBeenCalledTimes(2);

@@ -177,10 +177,11 @@ if (!Number.isFinite(weight) || weight <= 0)
 async function submit(e: React.FormEvent) {
   e.preventDefault();
 
+  const isRetry = retryPending && pendingRequestRef.current !== null;
   const createdAt = new Date();
-  const validation = validate(createdAt);
+  const validation = isRetry ? {} : validate(createdAt);
 
-  if (role === "DISPATCHER" && !customerId.trim()) {
+  if (!isRetry && role === "DISPATCHER" && !customerId.trim()) {
     setMessage({
       ok: false,
       text: "Vui lòng nhập Customer ID của khách hàng.",
@@ -197,9 +198,9 @@ async function submit(e: React.FormEvent) {
     });
     return;
   }
-
     setSubmitting(true);
     setMessage(null);
+    if (!pendingRequestRef.current) {
     const requestPayload = {
   promisedDeliveryAt: normalizePromisedDeliveryAt(promisedDeliveryAt, createdAt).value,
   ...(role === "DISPATCHER"
@@ -224,7 +225,6 @@ async function submit(e: React.FormEvent) {
   },
 };
 
-if (!pendingRequestRef.current) {
   pendingRequestRef.current = {
     key,
     body: JSON.stringify(requestPayload),
