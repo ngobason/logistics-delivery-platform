@@ -46,7 +46,7 @@ export async function processNotification(input: unknown, deps: ConsumerDependen
       const stored = await deps.findDelivery(h.delivery_id!);
       if (!stored) return await reject("INVALID_EVENT");
       if (latest?.id !== h.id) {
-        return stored.status === "SENT" || await deps.handoff.ensure(latest)
+        return stored.status === "SENT" || stored.status === "SUPPRESSED" || await deps.handoff.ensure(latest)
           ? { action: "ACK", reason: "STALE_RETRY_SIGNAL" } : defer("HANDOFF_PENDING");
       }
       delivery = stored;
@@ -57,7 +57,7 @@ export async function processNotification(input: unknown, deps: ConsumerDependen
       delivery = await deps.store.createOrFind(decision.event);
       prepared = () => prepareNotification(decision.event, deps.db);
     }
-    if (delivery.status === "SENT") return { action: "ACK", reason: "SENT" };
+    if (delivery.status === "SENT" || delivery.status === "SUPPRESSED") return { action: "ACK", reason: delivery.status };
     if (delivery.status === "PROCESSING") return defer("PROCESSING");
     if (delivery.status !== "PENDING" && !(ready && delivery.status === "RETRY_WAIT")) {
       return deps.handoff && await deps.handoff.settle(delivery.id) ? { action: "ACK", reason: delivery.status } : defer(delivery.status);
@@ -79,7 +79,8 @@ export async function processNotification(input: unknown, deps: ConsumerDependen
     const claim = await deps.store.claim(delivery.id, retryIdentity);
     if (!claim) return defer("CONCURRENT_CLAIM");
     if (!canCall()) return defer("SESSION_ENDED");
-    await deps.store.markCallStarted(delivery.id, claim.token);
+    const started = await deps.store.markCallStarted(delivery.id, claim.token);
+    if (started === "SUPPRESSED") return { action: "ACK", reason: started };
     if (!canCall()) return defer("SESSION_ENDED"); // recovery will classify the uncertain attempt
 
     let heartbeat: Promise<void> = Promise.resolve();
@@ -102,6 +103,9 @@ export async function processNotification(input: unknown, deps: ConsumerDependen
     if (outcome.status === "SUCCESS") return { action: "ACK", reason: "SENT" };
     return deps.handoff && await deps.handoff.settle(delivery.id) ? { action: "ACK", reason: outcome.status } : defer(outcome.status);
   } catch (error) {
+    if (error instanceof NotificationStoreError && error.code === "DUPLICATE_TRIGGER") {
+      return { action: "ACK", reason: error.code };
+    }
     if (error instanceof NotificationStoreError && ["EVENT_ID_CONFLICT","RECIPIENT_ERROR"].includes(error.code)) {
       try { return await reject(error.code as "EVENT_ID_CONFLICT" | "RECIPIENT_ERROR"); } catch { return defer("STORE_UNAVAILABLE"); }
     }

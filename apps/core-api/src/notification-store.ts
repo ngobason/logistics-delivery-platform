@@ -1,18 +1,17 @@
 import { createHmac, randomUUID } from "node:crypto";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
-import { evaluateNotificationPolicy } from "./notification-policy";
+import { evaluateNotificationPolicy, isNotificationTrigger, type NotificationMilestone } from "./notification-policy";
 import { lookupNotificationRecipient } from "./notification-recipient";
-import type { NotificationMilestone } from "./notification-composer";
 
 export class NotificationStoreError extends Error {
-  constructor(public readonly code: "INVALID_EVENT" | "NOT_SEND" | "EVENT_ID_CONFLICT" | "RECIPIENT_ERROR" | "STALE_CLAIM" | "INVALID_ARGUMENT" | "STORE_UNAVAILABLE") {
+  constructor(public readonly code: "INVALID_EVENT" | "NOT_SEND" | "EVENT_ID_CONFLICT" | "RECIPIENT_ERROR" | "DUPLICATE_TRIGGER" | "STALE_CLAIM" | "INVALID_ARGUMENT" | "STORE_UNAVAILABLE") {
     super(code); this.name = "NotificationStoreError";
   }
 }
 export type Delivery = {
   id: string; event_id: string; customer_id: string; event_digest: string;
-  status: "PENDING" | "PROCESSING" | "SENT" | "RETRY_WAIT" | "DEAD" | "UNKNOWN";
+  status: "PENDING" | "PROCESSING" | "SENT" | "RETRY_WAIT" | "DEAD" | "UNKNOWN" | "SUPPRESSED";
   attempt_count: number; claim_token: string | null; lease_until: Date | null;
 };
 export type StoreOutcome = "SUCCESS" | "TRANSIENT_FAILURE" | "PERMANENT_FAILURE" | "UNKNOWN";
@@ -78,13 +77,19 @@ export class NotificationStore {
       if (existing.rows[0]) return this.match(existing.rows[0], digest);
       const recipient = await lookupNotificationRecipient(client, event.shipmentId);
       if (recipient.status !== "FOUND") throw new NotificationStoreError(recipient.status === "LOOKUP_ERROR" ? "STORE_UNAVAILABLE" : "RECIPIENT_ERROR");
-      const milestone = event.eventType === "DRIVER_ASSIGNED" ? "DRIVER_ASSIGNED" :
-        event.eventType === "SHIPMENT_STATUS_CHANGED" ? event.data.toStatus : "";
       await client.query(`INSERT INTO notification_deliveries(event_id, shipment_id, customer_id, shipment_version, milestone, event_digest)
-        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(event_id) DO NOTHING`,
-      [event.eventId, event.shipmentId, recipient.recipient.customerId, event.shipmentVersion, milestone, digest]);
+        VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,
+      [event.eventId, event.shipmentId, recipient.recipient.customerId, event.shipmentVersion, decision.milestone, digest]);
       const found = await client.query<Delivery>("SELECT * FROM notification_deliveries WHERE event_id=$1", [event.eventId]);
-      return this.match(found.rows[0], digest);
+      if (found.rows[0]) return this.match(found.rows[0], digest);
+      if (isNotificationTrigger(decision.milestone)) {
+        const duplicate = await client.query(
+          "SELECT 1 FROM notification_deliveries WHERE shipment_id=$1 AND milestone=$2",
+          [event.shipmentId, decision.milestone],
+        );
+        if (duplicate.rowCount) throw new NotificationStoreError("DUPLICATE_TRIGGER");
+      }
+      throw new NotificationStoreError("STORE_UNAVAILABLE");
     });
   }
 
@@ -130,10 +135,11 @@ export class NotificationStore {
     // Check the clock AFTER acquiring the lock: waiting for another transaction
     // must not allow a lease that expired during that wait to be used.
     await client.query("SELECT id FROM notification_deliveries WHERE id=$1 FOR UPDATE", [id]);
-    const result = await client.query<{ attempt_count: number }>(`SELECT attempt_count FROM notification_deliveries WHERE id=$1 AND claim_token=$2
+    const result = await client.query<{ attempt_count: number; shipment_id: string; milestone: NotificationMilestone }>(`
+      SELECT attempt_count, shipment_id, milestone FROM notification_deliveries WHERE id=$1 AND claim_token=$2
       AND status='PROCESSING' AND lease_until>clock_timestamp()`, [id, token]);
     if (!result.rowCount) throw new NotificationStoreError("STALE_CLAIM");
-    return result.rows[0].attempt_count;
+    return result.rows[0];
   }
 
   async heartbeat(id: string, token: string): Promise<void> {
@@ -144,11 +150,29 @@ export class NotificationStore {
     });
   }
 
-  async markCallStarted(id: string, token: string): Promise<void> {
+  async markCallStarted(id: string, token: string): Promise<"SUPPRESSED" | void> {
     this.ids(id, token);
-    await this.transaction(async client => {
-      const attemptCount = await this.owned(client, id, token);
-      if (attemptCount >= NOTIFICATION_MAX_PROVIDER_ATTEMPTS) throw new NotificationStoreError("STALE_CLAIM");
+    return this.transaction<"SUPPRESSED" | void>(async client => {
+      const { attempt_count, milestone, shipment_id } = await this.owned(client, id, token);
+      if (attempt_count >= NOTIFICATION_MAX_PROVIDER_ATTEMPTS) throw new NotificationStoreError("STALE_CLAIM");
+      if (isNotificationTrigger(milestone)) {
+        const shipment = await client.query<{ current_status: string }>(
+          "SELECT current_status FROM shipments WHERE id=$1 FOR SHARE", [shipment_id],
+        );
+        // A concurrent shipment command can hold the lock long enough for the lease to expire.
+        await this.owned(client, id, token);
+        const status = shipment.rows[0].current_status;
+        const eligible = milestone === "NOTIFICATION_NEAR_DESTINATION" ? status === "IN_TRANSIT" :
+          status !== "DELIVERED" && status !== "FAILED_DELIVERY";
+        if (!eligible) {
+          const attempt = await client.query(`UPDATE notification_attempts SET phase='ABANDONED', finished_at=clock_timestamp()
+            WHERE delivery_id=$1 AND claim_token=$2 AND phase='CLAIMED'`, [id, token]);
+          if (!attempt.rowCount) throw new NotificationStoreError("STALE_CLAIM");
+          await client.query(`UPDATE notification_deliveries SET status='SUPPRESSED', claim_token=NULL,
+            lease_until=NULL, updated_at=clock_timestamp() WHERE id=$1`, [id]);
+          return "SUPPRESSED";
+        }
+      }
       const result = await client.query(`UPDATE notification_attempts SET phase='CALL_STARTED', call_started_at=clock_timestamp()
         WHERE delivery_id=$1 AND claim_token=$2 AND phase='CLAIMED'`, [id, token]);
       if (!result.rowCount) throw new NotificationStoreError("STALE_CLAIM");
@@ -163,8 +187,8 @@ export class NotificationStore {
       throw new NotificationStoreError("INVALID_ARGUMENT");
     }
     await this.transaction(async client => {
-      const attemptCount = await this.owned(client, id, token);
-      const retryAllowed = outcome === "TRANSIENT_FAILURE" && attemptCount < NOTIFICATION_MAX_PROVIDER_ATTEMPTS;
+      const { attempt_count } = await this.owned(client, id, token);
+      const retryAllowed = outcome === "TRANSIENT_FAILURE" && attempt_count < NOTIFICATION_MAX_PROVIDER_ATTEMPTS;
       const code = outcome === "SUCCESS" ? null : outcome === "TRANSIENT_FAILURE" ? "PROVIDER_TRANSIENT" : outcome === "PERMANENT_FAILURE" ? "PROVIDER_PERMANENT" : "PROVIDER_UNKNOWN";
       const attempt = await client.query(`UPDATE notification_attempts SET phase='FINISHED', outcome=$3, error_code=$4, finished_at=clock_timestamp()
         WHERE delivery_id=$1 AND claim_token=$2 AND phase='CALL_STARTED' RETURNING id`, [id, token, outcome, code]);

@@ -1,7 +1,6 @@
-import { evaluateNotificationPolicy, type NotificationDecision } from "./notification-policy";
+import { evaluateNotificationPolicy, type NotificationDecision, type NotificationMilestone } from "./notification-policy";
 import { lookupNotificationRecipient, type RecipientDatabase, type RecipientLookup, type NotificationRecipient } from "./notification-recipient";
 
-export type NotificationMilestone = "DRIVER_ASSIGNED" | "PICKED_UP" | "DELIVERED" | "FAILED_DELIVERY";
 export type NotificationMessage = {
   eventId: string;
   shipmentId: string;
@@ -21,6 +20,8 @@ const templates: Record<NotificationMilestone, { subject: string; text: string }
   PICKED_UP: { subject: "Đã lấy hàng", text: "Hàng của vận đơn đã được lấy." },
   DELIVERED: { subject: "Giao hàng thành công", text: "Vận đơn đã được giao thành công." },
   FAILED_DELIVERY: { subject: "Giao hàng không thành công", text: "Vận đơn chưa được giao thành công." },
+  NOTIFICATION_NEAR_DESTINATION: { subject: "Tài xế đang đến gần", text: "Tài xế đang ở gần điểm giao hàng." },
+  NOTIFICATION_LATE_RISK: { subject: "Vận đơn có nguy cơ giao trễ", text: "Vận đơn có thể được giao sau thời hạn cam kết." },
 };
 
 /** Prepare only: no provider call, persistence, ACK or retry. */
@@ -28,10 +29,7 @@ export async function prepareNotification(input: unknown, db: RecipientDatabase)
   const decision = evaluateNotificationPolicy(input);
   if (decision.action !== "SEND") return decision;
   const event = decision.event;
-  // SEND is determined exclusively by the existing policy, not a second trigger policy.
-  const milestone = (event.eventType === "DRIVER_ASSIGNED" ? event.eventType :
-    event.eventType === "SHIPMENT_STATUS_CHANGED" ? event.data.toStatus : neverSend()) as NotificationMilestone;
-  return composeStoredNotification({ eventId: event.eventId, shipmentId: event.shipmentId, milestone }, db);
+  return composeStoredNotification({ eventId: event.eventId, shipmentId: event.shipmentId, milestone: decision.milestone }, db);
 }
 
 /** Retry uses stored identity/milestone, never a reconstructed business event. */
@@ -49,8 +47,4 @@ export async function composeStoredNotification(meta: { eventId: string; shipmen
       text: `${template.text} Mã vận đơn: ${meta.shipmentId}.`,
     },
   };
-}
-
-function neverSend(): never {
-  throw new Error("Unsupported notification milestone");
 }

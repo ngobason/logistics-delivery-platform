@@ -19,7 +19,7 @@ Notifications là consumer của business events do Core API ghi trong Transacti
 
 ### Ranh giới hợp đồng và các thành phần triển khai
 
-Broker sử dụng exchange `logistics.events` (topic), queue durable `logistics.notifications` và binding `shipment.#` được khai báo bởi `Broker.connect()` của Outbox Publisher. Các producer phát ba business event; trạng thái phát sự kiện được lưu trong `outbox_messages`. Notification Worker, provider adapter, deduplication bền vững và retry/DLQ là các thành phần cần được triển khai theo hợp đồng được phê duyệt. Mốc gần điểm giao và cảnh báo trễ cần giao diện kích hoạt riêng; `evaluateLateDelivery()` chỉ tính `lateRisk`/`isOverdue`, không tự phát thông báo.
+Outbox Publisher và Notification Worker dùng exchange `logistics.events` và queue durable `logistics.notifications`. Queue nhận ba business event qua `shipment.#` và hai yêu cầu nội bộ qua các binding chính xác tại [Event Contract Mục 7.1](../../api/event-contract.md#71-yêu-cầu-thông-báo-nội-bộ-uc08-v1). Worker tái sử dụng provider giả lập, lưu kết quả bền vững và cơ chế retry/DLQ cho cả hai nhóm.
 
 ## 2. Hợp đồng giao tiếp
 
@@ -150,8 +150,9 @@ Các tên queue retry, lịch backoff và cơ chế lưu dedupe **chưa được
 
 ### 4.3. Cảnh báo nguy cơ trễ và gần điểm giao
 
-- **Late risk:** `evaluateLateDelivery()` hiện xác định `lateRisk` nếu vận đơn chưa ở terminal, có `promisedDeliveryAt` và `estimatedDeliveryAt > promisedDeliveryAt`. `isOverdue` là thông tin khác. Cần nguồn kích hoạt tự động được xác định và sự kiện/đường trao đổi được chốt, tránh gửi lại cùng một mốc khi tính toán nhiều lần.
-- **Near destination:** GPS Processing đã ghi vị trí đã kiểm tra và cập nhật Redis. Cần sử dụng dữ liệu hợp lệ, `shipments.dropoff_geom`, xác minh tài xế thuộc vận đơn đang `IN_TRANSIT`, tính khoảng cách địa lý theo đơn vị mét và kích hoạt khi **distance < 1000 m**. Các điểm sau trong cùng mốc không tạo một thông báo nữa, kể cả khi Worker restart. Việc chọn thành phần đánh giá và đường truyền tới Notifications phải thống nhất với nhóm phụ trách GPS/Tracking; không để notification consumer tự đọc `tracking.locations` như một queue broadcast độc lập.
+- **Nguy cơ giao trễ.** `enqueueLateRisk()` nhận ETA trực tiếp từ caller UC07, khóa vận đơn theo phiên bản đã đánh giá và dùng `evaluateLateDelivery()` trên trạng thái và hạn cam kết hiện tại. Giá trị `isOverdue` không tạo yêu cầu thông báo. Việc nối nguồn ETA còn phụ thuộc giao diện UC07 đã thống nhất.
+- **Gần điểm giao.** `enqueueNearDestination()` khóa điểm chuẩn trong `driver_latest_locations`, đối chiếu lịch sử theo event, tài xế, vận đơn và thời điểm, rồi khóa vận đơn `IN_TRANSIT` của đúng tài xế. Tính `ST_Distance` theo geography. Cửa sổ GPS là 0–30 giây theo `recordedAt`, với ngưỡng nghiêm ngặt dưới 1.000 m. GPS Worker sẽ gọi helper trong transaction ghi điểm chuẩn khi nhóm GPS/Tracking đồng ý nối nguồn.
+- **Transaction và giao trễ.** Caller giữ quyền commit/rollback. Migration `005_notification_triggers.sql` thêm hai mốc, kết quả `SUPPRESSED` và unique index cho cả Outbox lẫn delivery. Worker kiểm tra trạng thái ngay trước khi ghi nhận bắt đầu gọi provider, kể cả khi retry. Nếu không còn đủ điều kiện, Worker lưu kết quả bỏ qua và ACK mà không dùng thêm lượt gửi. Thay đổi vị trí, tài xế hoặc ETA sau khi enqueue không được đánh giá lại ở bước này. Vẫn có khoảng thời gian sau commit kiểm tra trạng thái và trước tác động từ provider.
 
 ## 5. Ngoại lệ, bảo mật và phục hồi
 

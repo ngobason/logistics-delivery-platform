@@ -3,6 +3,7 @@ import type { ChannelModel, ConfirmChannel, Message } from "amqplib";
 import amqp from "amqplib";
 import type { Pool, PoolClient } from "pg";
 import { pool } from "./db";
+import { NOTIFICATION_TRIGGER_ROUTES } from "./notification-policy";
 
 export const EXCHANGE_NAME = "logistics.events";
 export const NOTIFICATION_QUEUE = "logistics.notifications";
@@ -332,6 +333,9 @@ export class Broker {
       await channel.assertExchange(EXCHANGE_NAME, "topic", { durable: true });
       await channel.assertQueue(NOTIFICATION_QUEUE, { durable: true });
       await channel.bindQueue(NOTIFICATION_QUEUE, EXCHANGE_NAME, "shipment.#");
+      for (const route of Object.values(NOTIFICATION_TRIGGER_ROUTES)) {
+        await channel.bindQueue(NOTIFICATION_QUEUE, EXCHANGE_NAME, route);
+      }
       return channel;
     } catch (error) {
       this.channel = undefined;
