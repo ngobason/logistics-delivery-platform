@@ -1,0 +1,45 @@
+# Local/test overlay only; configuration validation does not start containers:
+# docker compose -f compose.yaml -f compose.notification.yaml config --quiet
+# Database schema and RabbitMQ vhost/permissions must already be prepared.
+# Base Outbox uses the root vhost; use RABBITMQ_VHOST=/ for that pipeline.
+# A non-root vhost requires separately aligned Outbox configuration.
+services:
+  rabbitmq:
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  notification-runner:
+    image: logistics-core-api:${NOTIFICATION_IMAGE_TAG:-local}
+    build:
+      context: .
+      dockerfile: apps/core-api/Dockerfile
+    command: ["node", "dist/notification-runner.js"]
+    init: true
+    restart: "no"
+    # Runner bounds four shutdown phases at 15s each; allow cleanup before SIGKILL.
+    stop_grace_period: 75s
+    environment:
+      NODE_ENV: test
+      NOTIFICATION_RUNNER_ENABLED: "true"
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:?Set POSTGRES_DB}
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: ${RABBITMQ_USER:?Set RABBITMQ_USER}
+      RABBITMQ_PASSWORD: ${RABBITMQ_PASSWORD:?Set RABBITMQ_PASSWORD}
+      RABBITMQ_VHOST: ${RABBITMQ_VHOST:?Set RABBITMQ_VHOST explicitly; use / for root}
+      NOTIFICATION_STORE_HMAC_KEY_B64: ${NOTIFICATION_STORE_HMAC_KEY_B64:?Set stable NOTIFICATION_STORE_HMAC_KEY_B64}
+      NOTIFICATION_HANDOFF_HMAC_KEY_B64: ${NOTIFICATION_HANDOFF_HMAC_KEY_B64:?Set stable NOTIFICATION_HANDOFF_HMAC_KEY_B64}
+    healthcheck:
+      disable: true
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
