@@ -9,7 +9,7 @@ import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import jwt from "jsonwebtoken";
 import { readTrackingStream, type TrackingSnapshot } from "../../frontend/src/tracking-stream";
-import type { GpsEvent } from "../src/gps-contract";
+import type { GpsEvent, LiveLocation } from "../src/gps-contract";
 
 // These tests only use the isolated test/compose.yaml services. Never inherit a
 // developer's production/local .env database or broker for integration fixtures.
@@ -184,8 +184,20 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await delay(600);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM driver_location_history WHERE driver_id=$1", [driverId])).rows[0].n, 2);
     assert.equal((await (await request(path, customerId)).json()).location.eventId, latest.eventId);
-    const journey = await (await request(`/api/v1/shipments/${shipmentId}/journey`, customerId)).json();
-    assert.deepEqual(journey.points.map((p: { eventId: string }) => p.eventId), [old.eventId, latest.eventId]);
+    const journeyResponse = await request(`/api/v1/shipments/${shipmentId}/journey?limit=100`, customerId);
+    assert.equal(journeyResponse.status, 200);
+    const journey = await journeyResponse.json() as {
+      shipmentId: string; points: LiveLocation[]; limit: number; nextCursor: string | null;
+    };
+    assert.equal(journey.shipmentId, shipmentId);
+    assert.equal(journey.limit, 100);
+    assert.deepEqual(journey.points.map(point => point.eventId), [old.eventId, latest.eventId]);
+    assert.deepEqual(journey.points.map(point => point.driverId), [driverId, driverId]);
+    assert.deepEqual(journey.points.map(point => point.shipmentId), [shipmentId, shipmentId]);
+    assert.ok(journey.points.every(point => Number.isFinite(Date.parse(point.recordedAt)) &&
+      Number.isFinite(Date.parse(point.receivedAt)) && Number.isFinite(point.latitude) &&
+      Number.isFinite(point.longitude) && Number.isFinite(point.speedKmh) &&
+      Number.isInteger(point.heading) && Number.isInteger(point.sequenceNumber)));
     assert.equal(journey.nextCursor, null);
 
   });

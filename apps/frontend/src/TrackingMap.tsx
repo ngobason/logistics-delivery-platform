@@ -1,11 +1,13 @@
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { divIcon } from "leaflet";
-import { MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
+import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
 import driverMarkerSvg from "./assets/driver-marker.svg?raw";
 import { readTrackingStream, type TrackingSnapshot } from "./tracking-stream";
 import { statusLabels } from "./shipment-status";
 import { isCoordinates, type Coordinates } from "./delivery-route";
 import { useDeliveryRoute } from "./use-delivery-route";
+import { fetchGpsJourney, fetchGpsJourneyPage, gpsJourneyPositions, isEarlierJourneyPoint, type GpsJourneyPoint } from "./gps-journey";
+import { GpsJourneyPanel } from "./GpsJourneyPanel";
 import "leaflet/dist/leaflet.css";
 
 const driverIcons = {
@@ -31,30 +33,47 @@ const destinationIcon = divIcon({
   iconSize: [36, 44], iconAnchor: [18, 42], popupAnchor: [0, -36],
 });
 
-function TrackingViewport({ latitude, longitude, positions, destination }: {
-  latitude: number; longitude: number; positions?: [number, number][]; destination?: Coordinates;
-}) {
+function TrackingViewport({ coordinates, ready }: { coordinates: [number, number][]; ready: boolean }) {
   const map = useMap();
-  const fittedPositions = useRef<[number, number][] | undefined>(undefined);
+  const didInitialFit = useRef(false);
+
   useEffect(() => {
-    if (positions && destination && fittedPositions.current !== positions) {
-      map.fitBounds([...positions, [latitude, longitude], [destination.latitude, destination.longitude]], {
-        padding: [40, 40], maxZoom: 16, animate: false,
-      });
-      fittedPositions.current = positions;
-    } else if (!map.getBounds().pad(-0.15).contains([latitude, longitude])) {
-      map.panTo([latitude, longitude]);
+    if (!ready || didInitialFit.current || coordinates.length === 0) return;
+
+    if (coordinates.length > 1) {
+      map.fitBounds(coordinates, { padding: [40, 40], maxZoom: 16, animate: false });
+    } else {
+      map.setView(coordinates[0], 15, { animate: false });
     }
-  }, [map, latitude, longitude, positions, destination]);
+
+    didInitialFit.current = true;
+  }, [map, coordinates, ready]);
+
   useEffect(() => {
-    if (!positions || !destination) return;
-    const fitOnResize = () => map.fitBounds([
-      ...positions, [latitude, longitude], [destination.latitude, destination.longitude],
-    ], { padding: [40, 40], maxZoom: 16, animate: false });
+    const fitOnResize = () => {
+      if (coordinates.length === 0) return;
+
+      if (coordinates.length > 1) {
+        map.fitBounds(coordinates, { padding: [40, 40], maxZoom: 16, animate: false });
+      } else {
+        map.setView(coordinates[0], 15, { animate: false });
+      }
+    };
+
     map.on("resize", fitOnResize);
-    return () => { map.off("resize", fitOnResize); };
-  }, [map, latitude, longitude, positions, destination]);
+    return () => {
+      map.off("resize", fitOnResize);
+    };
+  }, [map, coordinates]);
+
   return null;
+}
+function JourneyLayer({ points }: { points: GpsJourneyPoint[] }) {
+  const positions = gpsJourneyPositions(points);
+  return <>
+    {positions.length > 1 && <Polyline positions={positions} className="gps-journey-line" pathOptions={{ color: "#ea580c", weight: 5, opacity: 0.95 }} />}
+    {positions.length === 1 && <CircleMarker center={positions[0]} radius={7} pathOptions={{ color: "#9a3412", fillColor: "#f97316", fillOpacity: 1 }}><Popup>Điểm GPS trong hành trình</Popup></CircleMarker>}
+  </>;
 }
 
 export function TrackingMap({ shipmentId, token, destination, onVersionChange }: {
@@ -65,6 +84,56 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
   const [connection, setConnection] = useState("Đang kết nối");
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now);
+  const [journeyPoints, setJourneyPoints] = useState<GpsJourneyPoint[]>([]);
+  const [journeyLoaded, setJourneyLoaded] = useState(0);
+  const [journeyHasMore, setJourneyHasMore] = useState(false);
+  const [journeyLoading, setJourneyLoading] = useState(true);
+  const [journeyError, setJourneyError] = useState("");
+  const [journeyLivePoint, setJourneyLivePoint] = useState<GpsJourneyPoint | null>(null);
+  const journeyActionRef = useRef<{ type: "initial" | "more" | "refresh" | "refresh-tail" }>({ type: "initial" });
+  const journeyNextCursorRef = useRef<string | null>(null);
+  const journeyTailCursorRef = useRef<string | null>(null);
+  const journeyTailStartIndexRef = useRef(0);
+  const journeyTailStartLoadedRef = useRef(0);
+  const journeyPointsRef = useRef<GpsJourneyPoint[]>([]);
+  const journeyLoadedRef = useRef(0);
+  const journeyHasMoreRef = useRef(false);
+  const journeyLivePointRef = useRef<GpsJourneyPoint | null>(null);
+  const journeyInFlightRef = useRef(false);
+  const pendingJourneyActionRef = useRef<{ type: "initial" | "more" | "refresh" | "refresh-tail" } | null>(null);
+  const journeyControllerRef = useRef<AbortController | null>(null);
+  const [journeyControllerKey, setJourneyControllerKey] = useState(0);
+  const startJourneyAction = (action: { type: "initial" | "more" | "refresh" | "refresh-tail" }) => {
+    setJourneyLoading(true);
+    setJourneyError("");
+    if (journeyInFlightRef.current) {
+      if (action.type === "refresh" || pendingJourneyActionRef.current?.type !== "refresh") {
+        pendingJourneyActionRef.current = action;
+      }
+      return;
+    }
+    journeyActionRef.current = action;
+    setJourneyControllerKey(value => value + 1);
+  };
+  const onJourneyLive = useEffectEvent((location: TrackingSnapshot["location"]) => {
+    if (!location) return;
+    const point = location as GpsJourneyPoint;
+    if (journeyPointsRef.current.some(existing => existing.eventId === point.eventId)) {
+      journeyLivePointRef.current = null;
+      setJourneyLivePoint(null);
+      return;
+    }
+    const last = journeyPointsRef.current.at(-1);
+    if (last && isEarlierJourneyPoint(point, last)) {
+      journeyLivePointRef.current = null;
+      setJourneyLivePoint(null);
+      startJourneyAction({ type: "refresh" });
+      return;
+    }
+    journeyLivePointRef.current = point;
+    setJourneyLivePoint(point);
+    if (!journeyHasMoreRef.current) startJourneyAction({ type: "refresh-tail" });
+  });
   const notifyVersionChange = useEffectEvent((version: number) => onVersionChange(version));
   const version = snapshot?.version;
   useEffect(() => { if (version !== undefined) notifyVersionChange(version); }, [version]);
@@ -91,6 +160,7 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
           attempts = 0;
           setError("");
           setConnection(event === "complete" ? "Đã kết thúc giao hàng" : "Đang nhận trực tiếp");
+          onJourneyLive(data.location);
           setSnapshot(previous => {
             if (previous && data.version < previous.version) return previous;
             if (previous?.location && data.location && data.version === previous.version) {
@@ -115,10 +185,153 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
     return () => { controller.abort(); clearTimeout(retryTimer); clearInterval(clock); };
   }, [shipmentId, token]);
 
+  const journeySessionRef = useRef(`${shipmentId}\u0000${token}`);
+  useEffect(() => {
+    const session = `${shipmentId}\u0000${token}`;
+    if (journeySessionRef.current === session) return;
+    journeySessionRef.current = session;
+    journeyControllerRef.current?.abort();
+    journeyPointsRef.current = [];
+    journeyLoadedRef.current = 0;
+    journeyHasMoreRef.current = false;
+    journeyNextCursorRef.current = null;
+    journeyTailCursorRef.current = null;
+    journeyTailStartIndexRef.current = 0;
+    journeyTailStartLoadedRef.current = 0;
+    journeyLivePointRef.current = null;
+    pendingJourneyActionRef.current = null;
+    journeyActionRef.current = { type: "initial" };
+    setJourneyPoints([]);
+    setJourneyLoaded(0);
+    setJourneyHasMore(false);
+    setJourneyLivePoint(null);
+    setJourneyError("");
+    setJourneyLoading(true);
+  }, [shipmentId, token]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    journeyInFlightRef.current = true;
+    journeyControllerRef.current = controller;
+    const action = journeyActionRef.current;
+    async function load() {
+      try {
+        if (action.type === "initial" || action.type === "more") {
+          const cursor = action.type === "initial" ? null : journeyNextCursorRef.current;
+          if (action.type === "more" && cursor === null) return;
+          const page = await fetchGpsJourneyPage(shipmentId, token, cursor, controller.signal);
+          if (controller.signal.aborted) return;
+          const prior = action.type === "initial" ? [] : journeyPointsRef.current;
+          const known = new Set(prior.map(point => point.eventId));
+          const additions = page.points.filter(point => !known.has(point.eventId));
+          const merged = [...prior, ...additions];
+          journeyPointsRef.current = merged;
+          journeyNextCursorRef.current = page.nextCursor;
+          journeyTailCursorRef.current = cursor;
+          journeyTailStartIndexRef.current = prior.length;
+          journeyTailStartLoadedRef.current = action.type === "initial" ? 0 : journeyLoadedRef.current;
+          journeyHasMoreRef.current = page.nextCursor !== null;
+          setJourneyPoints(merged);
+          const loaded = (action.type === "initial" ? 0 : journeyLoadedRef.current) + page.receivedCount;
+          journeyLoadedRef.current = loaded;
+          setJourneyLoaded(loaded);
+          setJourneyHasMore(journeyHasMoreRef.current);
+          if (journeyLivePointRef.current && merged.some(point => point.eventId === journeyLivePointRef.current?.eventId)) {
+            journeyLivePointRef.current = null;
+            setJourneyLivePoint(null);
+          }
+          return;
+        }
+
+        if (action.type === "refresh-tail") {
+          const startCursor = journeyTailCursorRef.current;
+          const startIndex = journeyTailStartIndexRef.current;
+          const startLoaded = journeyTailStartLoadedRef.current;
+          const traversal = await fetchGpsJourney(shipmentId, token, controller.signal, startCursor);
+          if (controller.signal.aborted) return;
+          const prefix = journeyPointsRef.current.slice(0, startIndex);
+          const known = new Set(prefix.map(point => point.eventId));
+          const suffix = traversal.points.filter(point => !known.has(point.eventId));
+          const merged = [...prefix, ...suffix];
+          journeyPointsRef.current = merged;
+          journeyTailCursorRef.current = traversal.tailCursor;
+          journeyTailStartIndexRef.current = prefix.length + traversal.tailStartIndex;
+          journeyTailStartLoadedRef.current = startLoaded + traversal.tailStartIndex;
+          journeyNextCursorRef.current = null;
+          journeyHasMoreRef.current = false;
+          setJourneyPoints(merged);
+          journeyLoadedRef.current = startLoaded + traversal.loadedCount;
+          setJourneyLoaded(journeyLoadedRef.current);
+          setJourneyHasMore(false);
+          if (journeyLivePointRef.current && merged.some(point => point.eventId === journeyLivePointRef.current?.eventId)) {
+            journeyLivePointRef.current = null;
+            setJourneyLivePoint(null);
+          }
+          return;
+        }
+
+        const traversal = await fetchGpsJourney(shipmentId, token, controller.signal);
+        if (controller.signal.aborted) return;
+        journeyPointsRef.current = traversal.points;
+        journeyLoadedRef.current = traversal.loadedCount;
+        journeyNextCursorRef.current = null;
+        journeyTailCursorRef.current = traversal.tailCursor;
+        journeyTailStartIndexRef.current = traversal.tailStartIndex;
+        journeyTailStartLoadedRef.current = traversal.tailStartIndex;
+        journeyHasMoreRef.current = false;
+        setJourneyPoints(traversal.points);
+        setJourneyLoaded(traversal.loadedCount);
+        setJourneyHasMore(false);
+        if (journeyLivePointRef.current && traversal.points.some(point => point.eventId === journeyLivePointRef.current?.eventId)) {
+          journeyLivePointRef.current = null;
+          setJourneyLivePoint(null);
+        }
+      } catch (caught) {
+        if (!controller.signal.aborted) {
+          setJourneyError(caught instanceof Error ? caught.message : "GPS journey could not be loaded.");
+        }
+      } finally {
+        if (!controller.signal.aborted) setJourneyLoading(false);
+        if (journeyControllerRef.current === controller) {
+          journeyInFlightRef.current = false;
+          const pending = pendingJourneyActionRef.current;
+          pendingJourneyActionRef.current = null;
+          const livePoint = journeyLivePointRef.current;
+
+const skipTailRefresh =
+  pending?.type === "refresh-tail" &&
+  (journeyHasMoreRef.current ||
+    (action.type === "initial" && livePoint === null));
+
+if (pending && !skipTailRefresh) {
+  startJourneyAction(pending);
+}
+        }
+      }
+    }
+
+    // React StrictMode runs an extra setup/cleanup cycle in development. Defer
+    // the network request one task so that the probe setup is cleaned up before
+    // it can issue a request that is immediately aborted but still observable.
+    const requestTimer = setTimeout(() => void load(), 0);
+    return () => {
+      clearTimeout(requestTimer);
+      controller.abort();
+      if (journeyControllerRef.current === controller) {
+        journeyControllerRef.current = null;
+        journeyInFlightRef.current = false;
+      }
+    };
+  }, [shipmentId, token, journeyControllerKey]);
+
   const point = snapshot?.location;
   const stale = !point || now - Date.parse(point.recordedAt) > 30_000;
   const destinationPoint = isCoordinates(destination.coordinates) ? destination.coordinates : undefined;
   const planned = useDeliveryRoute(point, destinationPoint, snapshot?.complete ?? false);
+  const journeyPointIds = new Set(journeyPoints.map(item => item.eventId));
+  const showLiveJourneyPoint = journeyLivePoint && !journeyHasMore && !journeyPointIds.has(journeyLivePoint.eventId) &&
+    (!journeyPoints.length || !isEarlierJourneyPoint(journeyLivePoint, journeyPoints[journeyPoints.length - 1]));
+  const displayedJourneyPoints = showLiveJourneyPoint ? [...journeyPoints, journeyLivePoint] : journeyPoints;
   return <section className="tracking-panel" aria-label="Theo dõi vị trí tài xế">
     <div className="panel-heading panel-heading-flex">
       <div><h3>Theo dõi tài xế</h3><p aria-live="polite">{connection}</p></div>
@@ -139,20 +352,25 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
         {!destinationPoint && <p>Chưa có tọa độ điểm giao để tính đường đi.</p>}
       </div>}
     </div>
-    {point && <MapContainer center={[point.latitude, point.longitude]} zoom={15} className="tracking-map" scrollWheelZoom={false}>
+    <GpsJourneyPanel points={displayedJourneyPoints} loadedCount={journeyLoaded} hasMore={journeyHasMore} loading={journeyLoading} error={journeyError}
+      onRetry={() => startJourneyAction({ type: "refresh" })}
+      onRefresh={() => startJourneyAction({ type: "refresh" })}
+      onLoadMore={() => startJourneyAction({ type: "more" })} />
+    {(point || displayedJourneyPoints.length > 0) && <MapContainer center={[point?.latitude ?? displayedJourneyPoints[0].latitude, point?.longitude ?? displayedJourneyPoints[0].longitude]} zoom={15} className="tracking-map" scrollWheelZoom={false}>
       <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
       {planned.route && <>
         <Polyline positions={planned.route.positions} pathOptions={{ color: "#fff", weight: 9, opacity: 0.9 }} interactive={false} />
         {/* Leaflet reads className when creating the SVG path, before pathOptions applies. */}
-        <Polyline positions={planned.route.positions} className="planned-route" pathOptions={{ color: "#2563eb", weight: 5, opacity: 0.9 }} interactive={false} />
+        <Polyline positions={planned.route.positions} className="planned-route" pathOptions={{ color: "#2563eb", weight: 5, opacity: 0.9, dashArray: "8 8" }} interactive={false} />
       </>}
+      <JourneyLayer points={displayedJourneyPoints} />
       {destinationPoint && <Marker position={[destinationPoint.latitude, destinationPoint.longitude]} icon={destinationIcon} title="Điểm giao hàng" alt="Điểm giao hàng">
         <Popup>Điểm giao hàng · {destination.address}</Popup>
       </Marker>}
-      <Marker position={[point.latitude, point.longitude]} icon={stale ? driverIcons.stale : driverIcons.live} title="Vị trí tài xế" alt="Vị trí tài xế" zIndexOffset={1000}>
+      {point && <Marker position={[point.latitude, point.longitude]} icon={stale ? driverIcons.stale : driverIcons.live} title="Vị trí tài xế" alt="Vị trí tài xế" zIndexOffset={1000}>
         <Popup>Tài xế · {point.speedKmh ?? "—"} km/h</Popup>
-      </Marker>
-      <TrackingViewport latitude={point.latitude} longitude={point.longitude} positions={planned.route?.positions} destination={destinationPoint} />
+      </Marker>}
+      <TrackingViewport ready={!journeyLoading} coordinates={[...displayedJourneyPoints.map(p => [p.latitude, p.longitude] as [number, number]), ...(planned.route?.positions ?? []), ...(point ? [[point.latitude, point.longitude] as [number, number]] : []), ...(destinationPoint ? [[destinationPoint.latitude, destinationPoint.longitude] as [number, number]] : [])]} />
     </MapContainer>}
   </section>;
 }

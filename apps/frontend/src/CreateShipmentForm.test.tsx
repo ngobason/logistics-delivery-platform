@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CreateShipmentForm } from "./CreateShipmentForm";
+import { normalizePromisedDeliveryAt } from "./shipment-date";
 
 vi.mock("react-leaflet", async () => {
   const React = await import("react");
@@ -25,6 +26,63 @@ describe("CreateShipmentForm", () => {
     vi.stubGlobal("crypto", {
       randomUUID: () => `test-key-${++keyCount}`,
     });
+  });
+
+  it("requires promised delivery time to be after creation time", () => {
+    const createdAt = new Date("2026-12-20T15:30:00Z");
+    expect(normalizePromisedDeliveryAt("2026-12-20T15:31:00Z", createdAt)).toEqual({
+      valid: true,
+      value: "2026-12-20T15:31:00.000Z",
+    });
+    expect(normalizePromisedDeliveryAt("2026-12-20T15:30:00Z", createdAt)).toMatchObject({
+      valid: false,
+      error: "not-after-creation",
+    });
+    expect(normalizePromisedDeliveryAt("2026-12-20T15:29:59Z", createdAt)).toMatchObject({
+      valid: false,
+      error: "not-after-creation",
+    });
+    expect(normalizePromisedDeliveryAt("not-a-date", createdAt)).toEqual({
+      valid: false,
+      value: null,
+      error: "invalid",
+    });
+    expect(normalizePromisedDeliveryAt("", createdAt)).toEqual({ valid: true, value: null });
+  });
+
+  it("blocks shipment creation when promised delivery is in the past", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({}),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <CreateShipmentForm token="test-token" role="CUSTOMER" onCreated={onCreated} />,
+    );
+    fireEvent.change(screen.getByLabelText(/T\u00ean ng\u01b0\u1eddi nh\u1eadn/), {
+      target: { value: "Nguyen Van E" },
+    });
+    fireEvent.change(screen.getByLabelText(/S\u1ed1 \u0111i\u1ec7n tho\u1ea1i/), {
+      target: { value: "0912345678" },
+    });
+
+    const past = new Date(Date.now() - 60 * 60 * 1000);
+    const pastDateTimeLocal = [
+      past.getFullYear(),
+      String(past.getMonth() + 1).padStart(2, "0"),
+      String(past.getDate()).padStart(2, "0"),
+    ].join("-") + `T${String(past.getHours()).padStart(2, "0")}:${String(past.getMinutes()).padStart(2, "0")}`;
+    fireEvent.change(screen.getByLabelText(/Th\u1eddi gian giao cam k\u1ebft/), {
+      target: { value: pastDateTimeLocal },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "T\u1ea1o v\u1eadn \u0111\u01a1n" }));
+
+    expect(await screen.findByText(
+      "Th\u1eddi gian cam k\u1ebft ph\u1ea3i sau th\u1eddi \u0111i\u1ec3m t\u1ea1o \u0111\u01a1n.",
+    )).toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([url]) => url === "/api/v1/shipments")).toBe(false);
   });
 
   it("gửi vận đơn với payload và Idempotency-Key hợp lệ", async () => {
@@ -102,6 +160,15 @@ describe("CreateShipmentForm", () => {
     fireEvent.change(screen.getByLabelText(/Số điện thoại/), {
       target: { value: "0987654321" },
     });
+    const promisedAt = new Date(Date.now() + 60 * 60 * 1000);
+    const dateTimeLocal = [
+      promisedAt.getFullYear(),
+      String(promisedAt.getMonth() + 1).padStart(2, "0"),
+      String(promisedAt.getDate()).padStart(2, "0"),
+    ].join("-") + `T${String(promisedAt.getHours()).padStart(2, "0")}:${String(promisedAt.getMinutes()).padStart(2, "0")}`;
+    fireEvent.change(screen.getByLabelText(/Thời gian giao cam kết/), {
+      target: { value: dateTimeLocal },
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Tạo vận đơn" }));
 
@@ -109,7 +176,10 @@ describe("CreateShipmentForm", () => {
       await screen.findByRole("button", { name: "Gửi lại vận đơn" }),
     ).toBeInTheDocument();
 
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(new Date(dateTimeLocal).getTime() + 60_000));
     fireEvent.click(screen.getByRole("button", { name: "Gửi lại vận đơn" }));
+    vi.useRealTimers();
 
     await waitFor(() => {
       expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -123,6 +193,7 @@ describe("CreateShipmentForm", () => {
     );
     expect(secondRequest.body).toBe(firstRequest.body);
     expect(JSON.parse(secondRequest.body).recipientName).toBe("Nguyen Van B");
+    expect(JSON.parse(secondRequest.body).promisedDeliveryAt).toBe(new Date(dateTimeLocal).toISOString());
     expect(onCreated).toHaveBeenCalledTimes(1);
   });
   it("giữ nguyên payload và Idempotency-Key khi retry sau lỗi HTTP 5xx", async () => {
@@ -155,6 +226,15 @@ describe("CreateShipmentForm", () => {
   fireEvent.change(screen.getByLabelText(/Số điện thoại/), {
     target: { value: "0909123456" },
   });
+  const futureTime = new Date(Date.now() + 60 * 60 * 1000);
+  const dateTimeLocal = [
+    futureTime.getFullYear(),
+    String(futureTime.getMonth() + 1).padStart(2, "0"),
+    String(futureTime.getDate()).padStart(2, "0"),
+  ].join("-") + `T${String(futureTime.getHours()).padStart(2, "0")}:${String(futureTime.getMinutes()).padStart(2, "0")}`;
+  fireEvent.change(screen.getByLabelText(/Th\u1eddi gian giao cam k\u1ebft/), {
+    target: { value: dateTimeLocal },
+  });
 
   fireEvent.click(screen.getByRole("button", { name: "Tạo vận đơn" }));
 
@@ -164,9 +244,12 @@ describe("CreateShipmentForm", () => {
 
   const firstRequest = fetchMock.mock.calls[0][1];
 
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date(new Date(dateTimeLocal).getTime() + 60_000));
   fireEvent.click(
     screen.getByRole("button", { name: "Gửi lại vận đơn" }),
   );
+  vi.useRealTimers();
 
   await waitFor(() => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -179,6 +262,9 @@ describe("CreateShipmentForm", () => {
   );
   expect(secondRequest.body).toBe(firstRequest.body);
   expect(JSON.parse(secondRequest.body).recipientName).toBe("Nguyen Van C");
+  expect(JSON.parse(secondRequest.body).promisedDeliveryAt).toBe(
+    new Date(dateTimeLocal).toISOString(),
+  );
 
   await waitFor(() => {
     expect(onCreated).toHaveBeenCalledTimes(1);

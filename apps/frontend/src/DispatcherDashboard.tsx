@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { ShipmentDeliveryAssessment } from "./ShipmentDeliveryAssessment";
 
 type ShipmentStatus =
   | "CREATED"
@@ -23,6 +24,10 @@ type DispatchShipment = {
   currentStatus: ShipmentStatus;
   driverId: string | null;
   version: number;
+  promisedDeliveryAt: string | null;
+  estimatedDeliveryAt: string | null;
+  lateRisk: boolean;
+  isOverdue: boolean;
 };
 
 type Driver = {
@@ -495,6 +500,13 @@ return (
                     {shipment.dropoff.address}
                   </p>
                 </div>
+
+                <ShipmentDeliveryAssessment
+                  promisedDeliveryAt={shipment.promisedDeliveryAt}
+                  estimatedDeliveryAt={shipment.estimatedDeliveryAt}
+                  lateRisk={shipment.lateRisk}
+                  isOverdue={shipment.isOverdue}
+                />
 
                 <div className="dispatcher-assignment">
                   <label htmlFor={`driver-${shipment.id}`}>
