@@ -6,6 +6,7 @@ import { connectRedis, redis } from "./tracking-cache";
 import { subscribeUpdates, updates } from "./tracking-updates";
 import { isNewer, type LiveLocation } from "./gps-contract";
 import { sendTrackingError } from "./gps-routes";
+import { readLiveShipmentEtas } from "./shipment-eta";
 
 export const trackingRouter = Router();
 trackingRouter.use((_req, res, next) => {
@@ -14,6 +15,8 @@ trackingRouter.use((_req, res, next) => {
 });
 export async function trackingSnapshot(actor: Actor, shipmentId: string) {
   const s = await authorizedShipment(actor, shipmentId);
+  // PostgreSQL UUIDs are canonical; URL casing must not change cache or ETA keys.
+  shipmentId = s.id;
   let location: LiveLocation | null = null;
   const terminal = ["DELIVERED", "FAILED_DELIVERY"].includes(s.current_status);
   if (s.driver_id && !terminal) {
@@ -41,10 +44,12 @@ export async function trackingSnapshot(actor: Actor, shipmentId: string) {
       location = { ...row, recordedAt: row.recordedAt.toISOString(), receivedAt: row.receivedAt.toISOString() };
     }
   }
+  const now = new Date();
+  const etas = await readLiveShipmentEtas(pool, [{ id: shipmentId, driverId: s.driver_id, currentStatus: s.current_status }], now);
   return {
     shipmentId, trackingCode: s.tracking_code, currentStatus: s.current_status,
-    version: s.version, driverId: s.driver_id, estimatedDeliveryAt: s.estimated_delivery_at,
-    location, stale: !location || Date.now() - Date.parse(location.recordedAt) > 30_000,
+    version: s.version, driverId: s.driver_id, estimatedDeliveryAt: etas.get(shipmentId)?.toISOString() ?? null,
+    location, stale: !location || now.getTime() - Date.parse(location.recordedAt) > 30_000,
     complete: terminal,
   };
 }
@@ -59,8 +64,8 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking", async (req, res) =>
 trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, res) => {
   try {
     const actor = await authenticate(req);
-    const id = String(req.params.shipmentId);
-    let snapshot = await trackingSnapshot(actor, id);
+    let snapshot = await trackingSnapshot(actor, String(req.params.shipmentId));
+    const id = snapshot.shipmentId;
     if (!snapshot.complete) await subscribeUpdates();
     if (res.destroyed) return;
     res.status(200).set({ "Content-Type": "text/event-stream", "Cache-Control": "private, no-store, no-transform",
@@ -76,8 +81,10 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
     send("snapshot", snapshot);
     if (snapshot.complete) { send("complete", snapshot); res.end(); return; }
     const onPoint = (point: LiveLocation) => {
+      if (snapshot.complete || res.writableEnded || res.destroyed) return;
       if (Date.now() >= actor.expiresAt) { res.end(); return; }
       if (point.driverId !== snapshot.driverId || (snapshot.location && !isNewer(point, snapshot.location))) return;
+      // GPS pushes keep the last scheduled ETA and never wait for a database read.
       snapshot = { ...snapshot, location: point, stale: Date.now() - Date.parse(point.recordedAt) > 30_000 };
       send("snapshot", snapshot);
     };
@@ -89,7 +96,18 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
       void (async () => {
         // Recheck account/ownership and recover missed RabbitMQ tracking updates.
         const freshActor = await authenticate(req);
-        snapshot = await trackingSnapshot(freshActor, id);
+        const fresh = await trackingSnapshot(freshActor, id);
+        if (res.destroyed || res.writableEnded) return;
+        if (Date.now() >= actor.expiresAt) { res.end(); return; }
+        // A push can overtake the poll. Preserve only the newer position for the
+        // same assignment. Terminal snapshots always own the frozen location.
+        const current = snapshot.location;
+        if (!fresh.complete && fresh.driverId === snapshot.driverId && current &&
+            (!fresh.location || isNewer(current, fresh.location))) {
+          fresh.location = current;
+          fresh.stale = Date.now() - Date.parse(current.recordedAt) > 30_000;
+        }
+        snapshot = fresh;
         send("snapshot", snapshot);
         if (snapshot.complete) { send("complete", snapshot); res.end(); }
       })().catch(() => res.end()).finally(() => { polling = false; });

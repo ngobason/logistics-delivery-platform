@@ -128,3 +128,11 @@ Dữ liệu GPS phải gắn với đúng vận đơn/tài xế và không đư�
 | `DH-AC-11` | S1 có điểm GPS online và gửi bù sau offline | Đọc dữ liệu GPS lịch sử theo S1/D1 | Các điểm hợp lệ tồn tại với tọa độ, `recorded_at` gốc, không làm thay đổi bản ghi GPS | `DH-REQ-09` | `TC-UC06-05` |
 | `DH-AC-12` | Có S1, S2 và GPS của nhiều tài xế | Truy cập lịch sử hành trình qua giao diện được phê duyệt | Không trộn GPS của S2/D2 vào S1; người không đủ quyền không xem được tọa độ | `DH-REQ-09`, `DH-REQ-10` | `DH-TC-GPS-AUTH-01`, `TC-UC06-05` |
 | `DH-AC-13` | PostgreSQL không kết nối được hoặc truy vấn thất bại | Gọi `/history` | Lỗi 503/500 đúng trường hợp, không lộ dữ liệu nhạy cảm | `DH-REQ-11` | `DH-TC-DB-01` |
+
+## Journey / Tracking integration acceptance
+
+- `DH-AC-INTEGRATION-01` (FR-UC06-01/05/06): Given committed online and offline GPS, when an authorized actor reads Journey, then points retain their measured time and are ordered by recordedAt/sequenceNumber/eventId, with no page shifting from earlier backfill.
+- `DH-AC-INTEGRATION-02` (FR-ETA-03/05, FR-UC05-02/04): Given the same eligible committed GPS and evaluation time, when Shipment and Tracking are read, then estimatedDeliveryAt uses the same calculator; missing/stale GPS returns null.
+- `DH-AC-INTEGRATION-03` (FR-UC05-03/06/07): Given an open SSE stream, when GPS refreshes overlap or shipment becomes terminal, then older refreshes cannot replace newer snapshots and terminal handling remains effective.
+
+The approved Journey/live ETA integration in design.md supersedes earlier statements restricting GPS to internal reads or Tracking ETA to stored values.

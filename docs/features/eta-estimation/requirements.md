@@ -110,3 +110,11 @@ ETA không đưa ra API ghi mới cho các actor ở trên. Thời điểm giao 
 | `ETA-AC-18` | Tác vụ ETA kích hoạt UC07/Notifications | Tích hợp theo hợp đồng đã duyệt | Không tự tạo event/routing key/schema, không thông báo lặp do cùng một kết quả được đánh giá nhiều lần | `ETA-REQ-10`, `11`, `15` | `ETA-TC-INTEGRATION-01` |
 
 Các mã `ETA-TC-*` chỉ các kịch bản bổ sung. `TC-ETA-01`–`TC-ETA-04` thuộc bộ Test Cases toàn hệ thống. Phạm vi kiểm chứng hiện có và các phụ thuộc còn mở được ghi trong phần thiết kế kiểm thử.
+
+## Journey / Tracking integration acceptance
+
+- `ETA-AC-INTEGRATION-01` (FR-UC06-01/05/06): Given committed online and offline GPS, when an authorized actor reads Journey, then points retain their measured time and are ordered by recordedAt/sequenceNumber/eventId, with no page shifting from earlier backfill.
+- `ETA-AC-INTEGRATION-02` (FR-ETA-03/05, FR-UC05-02/04): Given the same eligible committed GPS and evaluation time, when Shipment and Tracking are read, then estimatedDeliveryAt uses the same calculator; missing/stale GPS returns null.
+- `ETA-AC-INTEGRATION-03` (FR-UC05-03/06/07): Given an open SSE stream, when GPS refreshes overlap or shipment becomes terminal, then older refreshes cannot replace newer snapshots and terminal handling remains effective.
+
+The approved Journey/live ETA integration in design.md supersedes earlier statements restricting GPS to internal reads or Tracking ETA to stored values.
