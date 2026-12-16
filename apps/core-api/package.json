@@ -14,7 +14,7 @@
     "demo:seed": "tsx scripts/seed-tracking-demo.ts",
     "account:provision": "tsx scripts/provision-account.ts",
     "test:integration:core": "tsx --test --test-concurrency=1 test/shipments.integration.ts test/dispatch.integration.ts test/status.integration.ts test/geocoding.integration.ts test/delivery-history.integration.ts test/journey-tracking.integration.ts",
-    "test:integration:auth": "tsx --test test/login.integration.ts",
+    "test:integration:auth": "tsx --test --test-concurrency=1 test/login.integration.ts test/account-provisioning.integration.ts",
     "test:integration:notification": "tsx --test --test-concurrency=1 test/notifications.integration.ts test/notification-store.integration.ts test/notification-handoff-schema.integration.ts test/notification-consumer.integration.ts test/notification-handoff.integration.ts test/notification-retry-recovery.integration.ts test/notification-http-e2e.integration.ts test/notification-triggers.integration.ts",
     "typecheck:integration:core": "tsc -p tsconfig.integration.json",
     "dev": "tsx watch src/server.ts",

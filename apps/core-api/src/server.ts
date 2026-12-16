@@ -1,7 +1,7 @@
 import { createGeocodingRuntime, observeGeocodingCleanup } from "./geocoding-runtime";
 import express from "express";
 import "dotenv/config";
-import { pool } from "./db";
+import { createLoginAuthPool, pool } from "./db";
 import { shipmentsRouter } from "./shipments";
 import { dispatchRouter } from "./dispatch";
 import { statusRouter } from "./status";
@@ -20,10 +20,11 @@ import { createLoginLimiter } from "./login-limiter";
 export const app = express();
 const geocoding = createGeocodingRuntime();
 const loginLimiter = createLoginLimiter(process.env.REDIS_URL);
+const loginPool = createLoginAuthPool();
 
 const PORT = Number(process.env.PORT ?? 3000);
 
-app.use(createLoginRouter({ db: pool, admit: loginLimiter.admit,
+app.use(createLoginRouter({ db: loginPool, admit: loginLimiter.admit,
   readSecret: () => process.env.JWT_SECRET, concurrency: process.env.LOGIN_HASH_CONCURRENCY,
   trustedProxy: process.env.LOGIN_TRUSTED_PROXY_IP }));
 app.use(express.json());
@@ -103,6 +104,7 @@ if (require.main === module) {
     void startCleanup("tracking-cache", closeTrackingCache);
     void startCleanup("tracking-updates", closeTrackingUpdates);
     void startCleanup("login-redis", loginLimiter.close);
+    void startCleanup("login-pool", () => loginPool.end());
     void startCleanup("core-pool", () => pool.end());
   }
 

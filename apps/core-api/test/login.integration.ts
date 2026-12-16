@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
 import { setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import jwt from "jsonwebtoken";
@@ -7,6 +8,7 @@ import { createClient } from "redis";
 import { provisionAccount } from "../src/account-provisioning";
 import { createLoginLimiter } from "../src/login-limiter";
 import { createLoginRouter } from "../src/login";
+import { verifyPassword } from "../src/password";
 import { createCoreHarness } from "./helpers/core-integration";
 import { serveLogin } from "./helpers/login-http";
 
@@ -14,9 +16,13 @@ const redisUrl = "redis://127.0.0.1:56379";
 
 test("PostgreSQL login issues compatible JWTs and protects credentials", async (t) => {
   const h = await createCoreHarness(t);
+  // Import after the harness configures the disposable database and loads db.ts.
+  const { createLoginAuthPool } = await import("../src/db.js");
+  const loginDb = createLoginAuthPool();
+  h.onClose(() => loginDb.end());
   const limiter = createLoginLimiter(redisUrl, `auth:test:{${randomUUID()}}`);
   t.after(limiter.close);
-  const api = await serveLogin(t, createLoginRouter({ db: h.db, admit: limiter.admit, readSecret: h.readSecret }), h.app);
+  const api = await serveLogin(t, createLoginRouter({ db: loginDb, admit: limiter.admit, readSecret: h.readSecret }), h.app);
   const password = "  Test e\u0301 credential 🧪\n";
   await provisionAccount(h.db, { operation: "create", email: "Customer@accounts.invalid", fullName: "Test Customer", role: "CUSTOMER" }, password);
   const result = await api.post({ email: " CUSTOMER@accounts.invalid ", password });
@@ -30,6 +36,58 @@ test("PostgreSQL login issues compatible JWTs and protects credentials", async (
   assert.equal(decoded.header.alg, "HS256");
   assert.ok(typeof decoded.payload === "object" && decoded.payload.iat && decoded.payload.exp);
   assert.deepEqual(decoded.payload, { sub: account.id, iat: decoded.payload.iat, exp: decoded.payload.iat + 1800 });
+
+  await t.test("checkout and blocked SELECT deadlines recover the verification slot and clean up clients", async (test) => {
+    let verifications = 0;
+    const timeoutApi = await serveLogin(test, createLoginRouter({
+      db: loginDb, admit: async () => 0, readSecret: h.readSecret, concurrency: "1",
+      verify: (...args) => { verifications++; return verifyPassword(...args); },
+    }));
+    const logs = [test.mock.method(console, "error", () => {}), test.mock.method(console, "warn", () => {}),
+      test.mock.method(console, "log", () => {})];
+    const credentials = { email: "customer@accounts.invalid", password };
+    async function expectTimeout() {
+      // Keep the lock or checked-out clients held until login fails. The outer deadline
+      // is only a test guard so cleanup still runs if the application deadline breaks.
+      const response = await fetch(`${timeoutApi.base}/api/v1/auth/login`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(credentials), signal: AbortSignal.timeout(3000),
+      });
+      assert.equal(response.status, 503);
+      assert.deepEqual(await response.json(), { code: "AUTH_UNAVAILABLE", message: "Authentication temporarily unavailable" });
+      assert.equal(verifications, 0);
+    }
+
+    const held = [];
+    try {
+      for (let index = 0; index < 4; index++) held.push(await loginDb.connect());
+      await expectTimeout();
+      assert.equal(loginDb.waitingCount, 0);
+      assert.equal(loginDb.idleCount, 0);
+    } finally {
+      for (const client of held) client.release();
+    }
+
+    const lock = await h.db.connect();
+    try {
+      await lock.query("BEGIN");
+      await lock.query("LOCK TABLE users IN ACCESS EXCLUSIVE MODE");
+      await Promise.all([once(loginDb, "remove", { signal: AbortSignal.timeout(3000) }), expectTimeout()]);
+      assert.equal(loginDb.waitingCount, 0);
+      assert.equal(loginDb.totalCount, 3);
+      assert.equal(loginDb.idleCount, 3);
+    } finally {
+      try { await lock.query("ROLLBACK"); } finally { lock.release(); }
+    }
+
+    const recovered = await timeoutApi.post(credentials);
+    assert.equal(recovered.status, 200);
+    assert.equal(recovered.body.user.id, account.id);
+    assert.equal(verifications, 1);
+    assert.equal(loginDb.waitingCount, 0);
+    assert.equal(loginDb.idleCount, loginDb.totalCount);
+    for (const log of logs) assert.equal(log.mock.callCount(), 0);
+  });
   const bearer = { Authorization: `Bearer ${result.body.accessToken}` };
   for (const [path, status] of [["/shipments", 200], ["/drivers/available", 403]] as const) {
     const response = await fetch(`${api.base}/api/v1${path}`, { headers: bearer });
