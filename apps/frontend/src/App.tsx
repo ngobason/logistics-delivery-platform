@@ -6,6 +6,8 @@ import { CreateShipmentForm } from "./CreateShipmentForm";
 import { useCallback, useEffect, useRef, useState } from "react";
 import "./App.css";
 import { TrackingMap } from "./TrackingMap";
+import { ShipmentHistory } from "./ShipmentHistory";
+import { ShipmentDeliveryAssessment } from "./ShipmentDeliveryAssessment";
 import type { Coordinates } from "./delivery-route";
 import { statuses, statusLabels, type ShipmentStatus } from "./shipment-status";
 
@@ -23,6 +25,10 @@ type Shipment = {
   version: number;
   createdAt: string;
   deliveredAt: string | null;
+  promisedDeliveryAt: string | null;
+  estimatedDeliveryAt: string | null;
+  lateRisk: boolean;
+  isOverdue: boolean;
 };
 
 type ShipmentPage = {
@@ -350,7 +356,7 @@ onChange={(event) => {
        {token.trim() &&
   (userRole === "CUSTOMER" || userRole === "DISPATCHER") && (
     <CreateShipmentForm
-      key={`${token.trim()}:${currentSession}`}
+      key={`create-shipment:${token.trim()}:${currentSession}`}
       token={token}
       role={userRole}
       onCreated={() => {
@@ -495,14 +501,25 @@ onChange={(event) => {
               <div><dt>Ngày giao thành công</dt><dd>{formatDate(detail.deliveredAt)}</dd></div>
               <div><dt>Phiên bản</dt><dd>{detail.version}</dd></div>
             </dl>
-            <TrackingMap key={`${detail.id}:${token}`} shipmentId={detail.id} token={token} destination={detail.dropoff} onVersionChange={setTrackingVersion} />
+            <ShipmentDeliveryAssessment
+              promisedDeliveryAt={detail.promisedDeliveryAt}
+              estimatedDeliveryAt={detail.estimatedDeliveryAt}
+              lateRisk={detail.lateRisk}
+              isOverdue={detail.isOverdue}
+            />
+            <ShipmentHistory
+              key={`${detail.id}:${currentSession}:${token.trim()}`}
+              shipmentId={detail.id}
+              token={token}
+            />
+            <TrackingMap key={`${detail.id}:${currentSession}:${token.trim()}`} shipmentId={detail.id} token={token} destination={detail.dropoff} onVersionChange={setTrackingVersion} />
           </section>
         )}
 
-<DriverDashboard key={`${token.trim()}:${currentSession}`} token={token} />
+<DriverDashboard key={`driver-dashboard:${token.trim()}:${currentSession}`} token={token} />
 
 <DispatcherDashboard
-  key={`${token.trim()}:${currentSession}:${userRole ?? ""}`}
+  key={`dispatcher-dashboard:${token.trim()}:${currentSession}:${userRole ?? ""}`}
   token={token}
   role={userRole}
   onRefresh={() => {

@@ -482,6 +482,47 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/TrackingServerConfigError'}
         '503': {$ref: '#/components/responses/TrackingUnavailable'}
+  /api/v1/shipments/{shipmentId}/tracking/journey:
+    parameters:
+    - $ref: '#/components/parameters/ShipmentId'
+    get:
+      tags: [Tracking]
+      operationId: getShipmentGpsJourney
+      summary: Get the persisted GPS journey for a shipment
+      description: >-
+        Returns recorded GPS points for the shipment and its currently assigned
+        driver, ordered by recordedAt, sequenceNumber and GPS event ID. Valid
+        backfilled points remain part of the journey. For delivered or failed
+        shipments, points after the shipment's terminal time are excluded.
+        CUSTOMER may view owned shipments; DRIVER may view assigned shipments;
+        DISPATCHER and ADMIN may view all. This endpoint is read-only and does
+        not provide the suggested road route or live tracking stream.
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema: {type: integer, minimum: 1, maximum: 1000, default: 500}
+      - name: offset
+        in: query
+        required: false
+        schema: {type: integer, minimum: 0, maximum: 2147483647, default: 0}
+      responses:
+        '200':
+          description: A page of persisted GPS points for the shipment
+          headers:
+            Cache-Control:
+              description: Private response; do not store
+              schema: {type: string, example: 'private, no-store'}
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ShipmentGpsJourney'
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '500': {$ref: '#/components/responses/TrackingServerConfigError'}
+        '503': {$ref: '#/components/responses/TrackingUnavailable'}
   /api/v1/shipments/{shipmentId}/tracking/stream:
     parameters:
     - $ref: '#/components/parameters/ShipmentId'
@@ -1156,6 +1197,24 @@ components:
             enum: [null]
         stale: {type: boolean}
         complete: {type: boolean}
+    ShipmentGpsJourney:
+      type: object
+      required: [shipmentId, points, total, limit, offset]
+      properties:
+        shipmentId: {type: string, format: uuid}
+        points:
+          type: array
+          items:
+            type: object
+            required: [latitude, longitude, recordedAt, sequenceNumber]
+            properties:
+              latitude: {type: number, minimum: -90, maximum: 90}
+              longitude: {type: number, minimum: -180, maximum: 180}
+              recordedAt: {type: string, format: date-time}
+              sequenceNumber: {type: integer, minimum: 0, maximum: 9007199254740991}
+        total: {type: integer, minimum: 0}
+        limit: {type: integer, minimum: 1, maximum: 1000}
+        offset: {type: integer, minimum: 0, maximum: 2147483647}
     NearbyDriver:
       type: object
       required: [id, fullName, vehicleType, location]

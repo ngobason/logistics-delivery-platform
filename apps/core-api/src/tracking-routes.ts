@@ -12,6 +12,77 @@ trackingRouter.use((_req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   next();
 });
+
+function parseJourneyInteger(value: unknown, defaultValue: number, min: number, max: number): number | null {
+  if (value === undefined) return defaultValue;
+  if (typeof value !== "string" || !/^(0|[1-9]\d*)$/.test(value)) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= min && number <= max ? number : null;
+}
+
+trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/journey", async (req, res) => {
+  try {
+    const actor = await authenticate(req);
+    const limit = parseJourneyInteger(req.query.limit, 500, 1, 1000);
+    const offset = parseJourneyInteger(req.query.offset, 0, 0, 2_147_483_647);
+    if (limit === null || offset === null) {
+      throw new ApiError(400, "INVALID_REQUEST", "Invalid limit or offset");
+    }
+
+    const shipment = await authorizedShipment(actor, String(req.params.shipmentId));
+    const terminal = ["DELIVERED", "FAILED_DELIVERY"].includes(shipment.current_status);
+    const terminalAt = terminal ? (shipment.delivered_at ?? shipment.updated_at) : null;
+    const result = await pool.query<{
+      total: string;
+      eventId: string | null;
+      latitude: number | null;
+      longitude: number | null;
+      recordedAt: Date | null;
+      sequenceNumber: string | null;
+    }>(
+      `WITH total AS (
+         SELECT COUNT(*) AS total
+         FROM driver_location_history history
+         WHERE history.shipment_id = $1 AND history.driver_id = $2
+           AND history.recorded_at >= $3::timestamptz
+           AND ($4::timestamptz IS NULL OR history.recorded_at <= $4::timestamptz)
+       ), page AS (
+         SELECT history.gps_event_id, history.location, history.recorded_at,
+                history.sequence_number
+         FROM driver_location_history history
+         WHERE history.shipment_id = $1 AND history.driver_id = $2
+           AND history.recorded_at >= $3::timestamptz
+           AND ($4::timestamptz IS NULL OR history.recorded_at <= $4::timestamptz)
+         ORDER BY history.recorded_at ASC, history.sequence_number ASC, history.gps_event_id ASC
+         LIMIT $5 OFFSET $6
+       )
+       SELECT total.total::text AS total, page.gps_event_id AS "eventId",
+              ST_Y(page.location::geometry) AS latitude,
+              ST_X(page.location::geometry) AS longitude,
+              page.recorded_at AS "recordedAt",
+              page.sequence_number::text AS "sequenceNumber"
+       FROM total LEFT JOIN page ON TRUE
+       ORDER BY page.recorded_at ASC, page.sequence_number ASC, page.gps_event_id ASC`,
+      [shipment.id, shipment.driver_id, shipment.created_at, terminalAt, limit, offset],
+    );
+
+    const first = result.rows[0];
+    const points = result.rows.filter(row => row.eventId !== null).map(row => ({
+      latitude: row.latitude!,
+      longitude: row.longitude!,
+      recordedAt: row.recordedAt!.toISOString(),
+      sequenceNumber: Number(row.sequenceNumber),
+    }));
+    res.status(200).json({
+      shipmentId: shipment.id,
+      points,
+      total: Number(first?.total ?? 0),
+      limit,
+      offset,
+    });
+  } catch (error) { sendTrackingError(res, error); }
+});
+
 export async function trackingSnapshot(actor: Actor, shipmentId: string) {
   const s = await authorizedShipment(actor, shipmentId);
   let location: LiveLocation | null = null;

@@ -183,6 +183,15 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await delay(600);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM driver_location_history WHERE driver_id=$1", [driverId])).rows[0].n, 2);
     assert.equal((await (await request(path, customerId)).json()).location.eventId, latest.eventId);
+    const journey = await request(`${path}/journey`, customerId);
+    assert.equal(journey.status, 200);
+    const journeyBody = await journey.json() as {
+      total: number;
+      points: { latitude: number; sequenceNumber: number }[];
+    };
+    assert.equal(journeyBody.total, 2, "duplicate retries must not duplicate journey points");
+    assert.deepEqual(journeyBody.points.map(point => point.sequenceNumber), [1, 2]);
+    assert.deepEqual(journeyBody.points.map(point => point.latitude), [old.latitude, latest.latitude]);
   });
   await t.test("SSE pushes updates and reconnect starts from the current durable snapshot", async () => {
     const controller = new AbortController(); controllers.push(controller);

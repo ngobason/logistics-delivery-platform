@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import LocationPicker from "./LocationPicker";
+import { normalizePromisedDeliveryAt } from "./shipment-date";
 type Props = {
   token: string;
   role: "CUSTOMER" | "DISPATCHER";
@@ -19,7 +20,7 @@ const initial = {
 };
 
 type FieldName = keyof typeof initial;
-type Errors = Partial<Record<FieldName, string>>;
+type Errors = Partial<Record<FieldName | "promisedDeliveryAt", string>>;
 
 export function CreateShipmentForm({ token, role, onCreated }: Props) {
   const [form, setForm] = useState(initial);
@@ -40,6 +41,7 @@ export function CreateShipmentForm({ token, role, onCreated }: Props) {
     ok: boolean;
     text: string;
   } | null>(null);
+  const [promisedDeliveryAt, setPromisedDeliveryAt] = useState("");
 
 const set = (name: FieldName) =>
   (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -119,7 +121,7 @@ const updateDropoffAddress = useCallback(
   (address: string) => updateAddress("dropoff", address),
   [updateAddress],
 );
-  function validate(): Errors {
+  function validate(createdAt: Date): Errors {
     const result: Errors = {};
     const name = form.recipientName.trim();
     const phone = form.recipientPhone.replace(/[\s.-]/g, "");
@@ -162,13 +164,21 @@ if (!Number.isFinite(weight) || weight <= 0)
       }
     }
 
+    const promisedDelivery = normalizePromisedDeliveryAt(promisedDeliveryAt, createdAt);
+    if (!promisedDelivery.valid) {
+      result.promisedDeliveryAt = promisedDelivery.error === "not-after-creation"
+        ? "Th\u1eddi gian cam k\u1ebft ph\u1ea3i sau th\u1eddi \u0111i\u1ec3m t\u1ea1o \u0111\u01a1n."
+        : "Th\u1eddi gian cam k\u1ebft kh\u00f4ng h\u1ee3p l\u1ec7.";
+    }
+
     return result;
   }
 
 async function submit(e: React.FormEvent) {
   e.preventDefault();
 
-  const validation = validate();
+  const createdAt = new Date();
+  const validation = validate(createdAt);
 
   if (role === "DISPATCHER" && !customerId.trim()) {
     setMessage({
@@ -191,6 +201,7 @@ async function submit(e: React.FormEvent) {
     setSubmitting(true);
     setMessage(null);
     const requestPayload = {
+  promisedDeliveryAt: normalizePromisedDeliveryAt(promisedDeliveryAt, createdAt).value,
   ...(role === "DISPATCHER"
     ? { customerId: customerId.trim() }
     : {}),
@@ -261,6 +272,7 @@ if (!response.ok) {
         text: `Đã tạo vận đơn ${data.trackingCode ?? ""}`,
       });
       setForm(initial);
+      setPromisedDeliveryAt("");
       setErrors({});
       setKey(crypto.randomUUID());
       pendingRequestRef.current = null;
@@ -341,6 +353,26 @@ if (!response.ok) {
                {field("Địa chỉ lấy hàng", "pickupAddress", "text", {
           maxLength: 255,
         })}
+
+        <label className="form-field" htmlFor="promised-delivery-at">
+          Th&#7901;i gian giao cam k&#7871;t (kh&#244;ng b&#7855;t bu&#7897;c)
+          <input
+            id="promised-delivery-at"
+            type="datetime-local"
+            value={promisedDeliveryAt}
+            onChange={(event) => {
+              setPromisedDeliveryAt(event.target.value);
+              setKey(crypto.randomUUID());
+              setErrors((previous) => ({ ...previous, promisedDeliveryAt: undefined }));
+              setMessage(null);
+            }}
+            disabled={submitting || retryPending}
+            aria-invalid={Boolean(errors.promisedDeliveryAt)}
+          />
+          {errors.promisedDeliveryAt && (
+            <small className="field-error">{errors.promisedDeliveryAt}</small>
+          )}
+        </label>
 
         <div className="location-picker-field">
           <strong>Chọn vị trí lấy hàng</strong>

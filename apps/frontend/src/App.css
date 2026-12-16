@@ -193,3 +193,53 @@ td { font-size: 14px; }
   background: #f1f5f9;
   cursor: default;
 }
+
+.shipment-history {
+  margin: 0 24px 24px;
+  padding: 20px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.shipment-history-heading,
+.shipment-history-pagination,
+.shipment-history-pagination > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.shipment-history-heading h4 { margin: 0; color: #1e293b; }
+.shipment-history-heading span,
+.shipment-history-pagination > span { color: #64748b; font-size: 13px; }
+.shipment-history-empty { margin-bottom: 0; color: #64748b; }
+.shipment-history-timeline { margin: 20px 0; padding: 0 0 0 20px; }
+.shipment-history-timeline li { padding: 0 0 20px 8px; color: #334155; }
+.shipment-history-timeline li:last-child { padding-bottom: 0; }
+.shipment-history-timeline time { color: #64748b; font-size: 13px; }
+.shipment-history-transition { margin: 6px 0 0; font-weight: 600; }
+.shipment-history-reason { margin: 6px 0 0; color: #b45309; }
+.shipment-history-pagination { border-top: 1px solid #e2e8f0; padding-top: 14px; }
+
+.planned-route { stroke-dasharray: 8 8; }
+.gps-journey-line { stroke-linecap: round; stroke-linejoin: round; }
+.gps-journey { margin: 0 24px 16px; padding: 16px; border: 1px solid #e2e8f0; border-radius: 8px; color: #475569; font-size: 13px; }
+.gps-journey > p { margin: 8px 0; }
+.gps-journey-heading, .gps-journey-error { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.gps-journey-heading h4 { margin: 0; color: #1e293b; font-size: 15px; }
+.gps-journey-heading span { color: #64748b; }
+.gps-journey-error { color: #991b1b; }
+.gps-journey-legend { display: flex; flex-wrap: wrap; gap: 10px 20px; margin-top: 12px; }
+.gps-journey-legend span { display: inline-flex; align-items: center; gap: 7px; }
+.gps-journey-legend i { display: inline-block; width: 24px; height: 4px; border-radius: 4px; }
+.journey-legend-actual { background: #ea580c; }
+.journey-legend-planned { background: repeating-linear-gradient(90deg, #2563eb 0 7px, transparent 7px 12px); }
+.journey-legend-current { width: 12px !important; height: 12px !important; border-radius: 50% !important; background: #2563eb; }
+.journey-legend-destination { width: 12px !important; height: 12px !important; border-radius: 50% !important; background: #15803d; }
+
+@media (max-width: 600px) {
+  .shipment-history { margin-right: 18px; margin-left: 18px; padding: 16px; }
+  .shipment-history-pagination { align-items: flex-start; flex-direction: column; }
+}
