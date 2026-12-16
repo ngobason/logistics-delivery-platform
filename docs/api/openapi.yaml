@@ -138,7 +138,10 @@ paths:
                   data:
                     type: array
                     items:
-                      $ref: '#/components/schemas/ShipmentCreateOrListResult'
+                      allOf:
+                      - $ref: '#/components/schemas/ShipmentRead'
+                      - type: object
+                        required: [driverId, promisedDeliveryAt, deliveredAt]
                   total: {type: integer, minimum: 0}
                   limit: {type: integer, minimum: 1, maximum: 100}
                   offset: {type: integer, minimum: 0, maximum: 2147483647}
@@ -166,6 +169,7 @@ paths:
                   estimatedDeliveryAt:
                   promisedDeliveryAt: '2026-10-23T10:00:00Z'
                   lateRisk: false
+                  isOverdue: false
                   version: 0
                   createdAt: '2026-10-22T11:00:00Z'
                   updatedAt: '2026-10-22T11:00:00Z'
@@ -193,7 +197,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Shipment'
+                $ref: '#/components/schemas/ShipmentRead'
               example:
                 id: 1fa85f64-5717-4562-b3fc-2c963f66afa6
                 trackingCode: LGS-20261022-0001
@@ -216,6 +220,7 @@ paths:
                 estimatedDeliveryAt:
                 promisedDeliveryAt: '2026-10-23T10:00:00Z'
                 lateRisk: false
+                isOverdue: false
                 version: 0
                 createdAt: '2026-10-22T11:00:00Z'
                 updatedAt: '2026-10-22T11:00:00Z'
@@ -223,6 +228,47 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+  /api/v1/shipments/{shipmentId}/journey:
+    parameters:
+    - $ref: '#/components/parameters/ShipmentId'
+    get:
+      tags: [Tracking]
+      operationId: getShipmentJourney
+      summary: Read authorized GPS journey (UC06)
+      description: >-
+        Same shipment object permissions as History. Includes all historical drivers.
+        Ascending recordedAt, sequenceNumber, eventId; GPS event IDs are deduplicated by ingestion.
+        Earlier offline backfill requires restarting traversal. Cursor is not a frozen snapshot.
+      parameters:
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      - name: cursor
+        in: query
+        description: Opaque shipment-bound continuation cursor returned by the previous page.
+        schema: {type: string, maxLength: 1024}
+      responses:
+        '200':
+          description: GPS journey page
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [shipmentId, points, limit, nextCursor]
+                additionalProperties: false
+                properties:
+                  shipmentId: {type: string, format: uuid}
+                  points:
+                    type: array
+                    items: {$ref: '#/components/schemas/LiveLocation'}
+                  limit: {type: integer, minimum: 1, maximum: 100}
+                  nextCursor: {type: string, nullable: true}
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '503':
+          description: GPS history dependency unavailable
   /api/v1/shipments/{shipmentId}/history:
     parameters:
     - $ref: '#/components/parameters/ShipmentId'
@@ -1037,9 +1083,21 @@ components:
       - $ref: '#/components/schemas/Shipment'
       - type: object
         required: [driverId, estimatedDeliveryAt, promisedDeliveryAt, deliveredAt]
+    ShipmentRead:
+      description: >
+        Authorized Shipment read result. estimatedDeliveryAt is the current computed live ETA
+        for eligible IN_TRANSIT shipments with usable GPS inputs, or null when unavailable.
+        lateRisk compares that same ETA with promisedDeliveryAt. isOverdue compares the server
+        evaluation time with promisedDeliveryAt independently of ETA availability.
+      allOf:
+      - $ref: '#/components/schemas/Shipment'
+      - type: object
+        required: [estimatedDeliveryAt, isOverdue]
+        properties:
+          isOverdue: {type: boolean}
     ShipmentHistoryEvent:
       type: object
-      required: [eventId, eventType, fromStatus, toStatus, occurredAt]
+      required: [eventId, eventType, fromStatus, toStatus, occurredAt, reason]
       additionalProperties: false
       properties:
         eventId: {type: string, format: uuid}
@@ -1120,6 +1178,7 @@ components:
         recordedAt: {type: string, format: date-time}
         receivedAt: {type: string, format: date-time}
     TrackingSnapshot:
+      description: Live ETA uses the shared Shipment calculator; unavailable ETA is null, with no stored fallback.
       type: object
       required: [shipmentId, trackingCode, currentStatus, version, driverId, estimatedDeliveryAt, location, stale, complete]
       properties:

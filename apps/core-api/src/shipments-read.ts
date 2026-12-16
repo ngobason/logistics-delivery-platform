@@ -2,6 +2,8 @@ import { Router } from "express";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { pool } from "./db";
+import { evaluateLateDelivery } from "./late-delivery";
+import { readLiveShipmentEtas } from "./shipment-eta";
 import { readShipment } from "./shipments";
 
 export const shipmentsReadRouter = Router();
@@ -55,7 +57,7 @@ shipmentsReadRouter.get("/api/v1/shipments/:shipmentId", async (req, res) => {
     }
 
     const result = await client.query(
-      `SELECT s.customer_id, d.user_id AS driver_user_id
+      `SELECT s.customer_id, s.driver_id, d.user_id AS driver_user_id
        FROM shipments s
        LEFT JOIN drivers d ON d.id = s.driver_id
        WHERE s.id = $1`,
@@ -79,7 +81,16 @@ shipmentsReadRouter.get("/api/v1/shipments/:shipmentId", async (req, res) => {
       return;
     }
 
-    res.status(200).json(await readShipment(client, shipmentId));
+    const details = await readShipment(client, shipmentId);
+    const now = new Date();
+    const etas = await readLiveShipmentEtas(client, [{ ...details, driverId: shipment.driver_id }], now);
+    const eta = etas.get(details.id) ?? null;
+    const assessment = evaluateLateDelivery({
+      currentStatus: details.currentStatus,
+      estimatedDeliveryAt: eta,
+      promisedDeliveryAt: details.promisedDeliveryAt === null ? null : new Date(details.promisedDeliveryAt),
+    }, now);
+    res.status(200).json({ ...details, estimatedDeliveryAt: eta?.toISOString() ?? null, ...assessment });
   } catch (error) {
     console.error("Read shipment failed:", error);
     res.status(500).json({ code: "INTERNAL_ERROR", message: "Could not get shipment" });

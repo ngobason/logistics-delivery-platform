@@ -26,6 +26,12 @@ jobs:
       - name: Test
         run: npm test
 
+      - run: npm run typecheck:integration:core
+      - run: docker compose -f test/compose.core.yaml up -d --wait
+      - run: npm run test:integration:core
+      - if: always()
+        run: docker compose -f test/compose.core.yaml down
+
   notification-integration:
     name: Notification integration
     runs-on: ubuntu-24.04

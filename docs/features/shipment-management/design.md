@@ -25,7 +25,7 @@ Chức năng ghi và tra cứu vận đơn không thực hiện trực tiếp pu
 | Reverse Geocoding | `GET /api/v1/geocode/reverse` | `CUSTOMER`, `DISPATCHER` | `200 {address}` hoặc lỗi theo [OpenAPI](../../api/openapi.yaml) |
 | Get Shipment | `GET /api/v1/shipments/{shipmentId}` | Chủ vận đơn, tài xế được gán, `DISPATCHER`, `ADMIN` | `200 Shipment` |
 
-Tất cả các operation yêu cầu `Authorization: Bearer <JWT>`. Tạo vận đơn yêu cầu thêm `Idempotency-Key` và body `CreateShipmentRequest`. Response tạo và phần tử của danh sách dùng `ShipmentCreateOrListResult`, dựa trên schema `Shipment`. Response chi tiết dùng `Shipment`.
+Tất cả các operation yêu cầu `Authorization: Bearer <JWT>`. Tạo vận đơn yêu cầu thêm `Idempotency-Key` và body `CreateShipmentRequest`. Response tạo dùng `ShipmentCreateOrListResult`, dựa trên schema `Shipment`. Response chi tiết dùng `ShipmentRead`. Phần tử danh sách dùng `ShipmentRead` và giữ các trường bắt buộc của danh sách.
 
 [Reverse Geocoding trong OpenAPI](../../api/openapi.yaml#L598) nhận query `lat` và `lon`, trả `{address}` khi thành công hoặc `{code,message}` khi có lỗi.
 
@@ -166,7 +166,7 @@ Nếu bất cứ câu lệnh ghi nào thất bại trước COMMIT, transaction 
 - Với `DRIVER`, lấy `drivers.id` qua `drivers.user_id = sub`. Thiếu profile trả `403`. Có profile thì dùng `s.driver_id` trong cả hai truy vấn.
 - Nếu có `status`, thêm `s.current_status = <status>`.
 - Trả dữ liệu theo `ORDER BY s.created_at DESC, s.id DESC`, `LIMIT` và `OFFSET`.
-- Chuyển từng hàng thành đối tượng `Shipment`, bổ sung tọa độ đọc qua `ST_X/ST_Y`. Trả `role` từ DB kể cả khi `data` rỗng.
+- Chuyển từng hàng thành kết quả đọc vận đơn, bổ sung tọa độ qua `ST_X/ST_Y`. Trả `role` từ DB kể cả khi `data` rỗng.
 
 `COUNT` và truy vấn trang là hai câu SELECT riêng, sử dụng kết nối từ pool. Nếu có cập nhật đồng thời giữa hai truy vấn, tổng số và dữ liệu trang có thể phản ánh hai thời điểm khác nhau trong mức cô lập mặc định của PostgreSQL.
 
@@ -175,7 +175,9 @@ Nếu bất cứ câu lệnh ghi nào thất bại trước COMMIT, transaction 
 - Kiểm tra UUID và JWT; lấy vai trò của `users`.
 - Tra cứu `shipments.customer_id`, `shipments.driver_id` và `drivers.user_id` để quyết định quyền truy cập đối tượng.
 - Không có bản ghi → `404 NOT_FOUND`; có bản ghi nhưng không có quyền → `403 FORBIDDEN`.
-- Nếu có quyền, dùng `readShipment(client, shipmentId)` trả đối tượng `Shipment`.
+- Nếu có quyền, dùng `readShipment(client, shipmentId)` lấy dữ liệu vận đơn rồi bổ sung ETA và đánh giá trễ để trả `ShipmentRead`.
+
+Danh sách và chi tiết dùng một thời điểm đánh giá của server cho mỗi phản hồi. Chỉ tính ETA cho vận đơn `IN_TRANSIT` có dữ liệu GPS đủ điều kiện. Danh sách tra GPS tối đa một lần theo lô cho trang đã phân quyền. Khi ETA không khả dụng, trả `null`. `lateRisk` sử dụng ETA trong phản hồi, còn `isOverdue` chỉ dựa vào thời điểm đánh giá và hạn cam kết theo điều kiện UC07. Hai API đọc không ghi DB hoặc tạo History/Outbox. Phản hồi lệnh giữ ngữ nghĩa trường đã lưu.
 
 ### 7.3. Tra cứu gợi ý địa chỉ
 

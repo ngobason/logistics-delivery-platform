@@ -1,3 +1,4 @@
+import { testPostgresPort } from "./helpers/test-postgres-port";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -13,7 +14,7 @@ import type { GpsEvent } from "../src/gps-contract";
 // These tests only use the isolated test/compose.yaml services. Never inherit a
 // developer's production/local .env database or broker for integration fixtures.
 Object.assign(process.env, {
-  DB_HOST: "127.0.0.1", DB_PORT: "55433", POSTGRES_USER: "gps_test",
+  DB_HOST: "127.0.0.1", DB_PORT: String(testPostgresPort(process.env.CORE_TEST_POSTGRES_PORT)), POSTGRES_USER: "gps_test",
   POSTGRES_PASSWORD: "gps_test_local", POSTGRES_DB: "logistics_gps_test",
   REDIS_URL: "redis://127.0.0.1:56379",
   RABBITMQ_URL: "amqp://gps_test:gps_test_local@127.0.0.1:55672",
@@ -183,17 +184,23 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await delay(600);
     assert.equal((await pool.query("SELECT count(*)::int AS n FROM driver_location_history WHERE driver_id=$1", [driverId])).rows[0].n, 2);
     assert.equal((await (await request(path, customerId)).json()).location.eventId, latest.eventId);
+    const journey = await (await request(`/api/v1/shipments/${shipmentId}/journey`, customerId)).json();
+    assert.deepEqual(journey.points.map((p: { eventId: string }) => p.eventId), [old.eventId, latest.eventId]);
+    assert.equal(journey.nextCursor, null);
+
   });
-  await t.test("SSE pushes updates and reconnect starts from the current durable snapshot", async () => {
+  await t.test("uppercase shipmentId SSE pushes immediately and reconnect starts from the current durable snapshot", async () => {
     const controller = new AbortController(); controllers.push(controller);
     const seen: TrackingSnapshot[] = [];
-    const response = await fetch(base + path + "/stream", { headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal });
+    const response = await fetch(base + `/api/v1/shipments/${shipmentId.toUpperCase()}/tracking/stream`, { headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal });
     assert.equal(response.status, 200);
     assert.match(response.headers.get("content-type")!, /text\/event-stream/);
     assert.match(response.headers.get("cache-control")!, /private, no-store, no-transform/);
     assert.equal(response.headers.get("x-accel-buffering"), "no");
     const reading = readTrackingStream(response, (_, value) => { seen.push(value); }).catch(() => false);
     await eventually(() => seen.length > 0);
+    assert.equal(seen[0].shipmentId, shipmentId);
+    assert.ok(seen[0].estimatedDeliveryAt);
     latest = point(3);
     await request(submitPath, driverUserId, { events: [latest] });
     // Must arrive over the broker, before the five-second snapshot repair poll.
@@ -206,6 +213,42 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await eventually(() => restored.length > 0);
     assert.equal(restored[0].location?.eventId, latest.eventId);
     reconnect.abort(); await readingAgain;
+  });
+  await t.test("SSE poll clears the previous ETA when GPS becomes stale", async () => {
+    const controller = new AbortController(); controllers.push(controller);
+    const seen: TrackingSnapshot[] = [];
+    let reading: Promise<boolean> | undefined;
+    let historyAged = false, latestAged = false;
+    const cacheKey = `tracking:driver:${driverId}`;
+    const cached = await redis.hGet(cacheKey, "payload");
+    assert.ok(cached);
+    // Start just inside the freshness window so the real five-second poll
+    // observes expiry without replacing the point already held by the stream.
+    const ageByMs = Date.now() - 27_000 - Date.parse(JSON.parse(cached).recordedAt);
+    try {
+      await pool.query("UPDATE driver_location_history SET recorded_at=recorded_at+$2::double precision*interval '1 millisecond' WHERE shipment_id=$1", [shipmentId, ageByMs]);
+      historyAged = true;
+      await pool.query("UPDATE driver_latest_locations SET recorded_at=recorded_at+$2::double precision*interval '1 millisecond' WHERE driver_id=$1", [driverId, ageByMs]);
+      latestAged = true;
+      const stalePoint = JSON.parse(cached);
+      stalePoint.recordedAt = new Date(Date.parse(stalePoint.recordedAt) + ageByMs).toISOString();
+      await redis.hSet(cacheKey, "payload", JSON.stringify(stalePoint));
+      const response = await fetch(base + path + "/stream", {
+        headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal,
+      });
+      assert.equal(response.status, 200);
+      reading = readTrackingStream(response, (_, value) => { seen.push(value); }).catch(() => false);
+      await eventually(() => seen.length > 0);
+      assert.ok(seen[0].estimatedDeliveryAt);
+      assert.equal(seen[0].stale, false);
+      await eventually(() => seen.some(s => s.stale && s.estimatedDeliveryAt === null), 7000);
+      assert.equal(seen.at(-1)!.complete, false);
+    } finally {
+      controller.abort(); await reading;
+      if (historyAged) await pool.query("UPDATE driver_location_history SET recorded_at=recorded_at-$2::double precision*interval '1 millisecond' WHERE shipment_id=$1", [shipmentId, ageByMs]);
+      if (latestAged) await pool.query("UPDATE driver_latest_locations SET recorded_at=recorded_at-$2::double precision*interval '1 millisecond' WHERE driver_id=$1", [driverId, ageByMs]);
+      await redis.hSet(cacheKey, "payload", cached);
+    }
   });
   await t.test("cache eviction falls back to PostGIS; replay repairs cache without duplicating history", async () => {
     await redis.del(`tracking:driver:${driverId}`);
@@ -351,17 +394,73 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     assert.equal((await request(submitPath, driverUserId, { events: [latest] })).status, 202);
     await eventually(async () => (await (await request(path, customerId)).json()).location?.eventId === latest.eventId);
   });
-  await t.test("completion freezes shipment location, closes SSE and rejects GPS captured after delivery", async () => {
-    // The ingestion contract tolerates device clocks up to 60s ahead. A queued
-    // point beyond the final completion time must not become the frozen position.
-    const clockAhead = point(999); clockAhead.recordedAt = new Date(Date.now() + 30_000).toISOString();
-    assert.equal((await request(submitPath, driverUserId, { events: [clockAhead] })).status, 202);
-    await eventually(async () => (await (await request(path, customerId)).json()).location?.eventId === clockAhead.eventId);
-    await pool.query("UPDATE shipments SET current_status='DELIVERED', delivered_at=NOW(), version=version+1 WHERE id=$1", [shipmentId]);
+  await t.test("GPS pushes overlap ETA and terminal polls without rollback, lost completion or post-delivery leaks", async () => {
+    const response = await fetch(base + path + "/stream", {
+      headers: { Authorization: "Bearer " + token(customerId) }, signal: AbortSignal.timeout(24_000),
+    });
+    const frames: { event: string; data: TrackingSnapshot }[] = [];
+    const reading = readTrackingStream(response, (event, data) => frames.push({ event, data }));
+    void reading.catch(() => undefined);
+    await eventually(() => frames.length === 1);
+    const initial = frames[0].data;
+    assert.ok(initial.estimatedDeliveryAt);
+    const lock = await pool.connect();
+    // Hold the poll after it has read the shipment. RabbitMQ pushes must still arrive.
+    async function waitForBlockedPoll() {
+      const { rows } = await lock.query("SELECT pg_backend_pid() AS pid");
+      await eventually(async () => (await pool.query(
+        "SELECT 1 FROM pg_stat_activity WHERE $1::int = ANY(pg_blocking_pids(pid))", [rows[0].pid]
+      )).rows.length > 0, 8500);
+    }
+    async function pushBurst(seq: number) {
+      const offset = frames.length;
+      for (let i = 0; i < 3; i++) {
+        const pushed = { ...point(seq + i, seq === 400 ? -35000 : 0), driverId, receivedAt: new Date().toISOString() };
+        await trackingUpdates.publishTrackingUpdate(pushed);
+        await eventually(() => frames.length > offset + i, 1500);
+        assert.equal(frames[offset + i].data.location?.eventId, pushed.eventId);
+        assert.equal(frames[offset + i].data.estimatedDeliveryAt, frames[offset - 1].data.estimatedDeliveryAt);
+      }
+    }
+    try {
+      await lock.query("BEGIN");
+      await lock.query("LOCK TABLE driver_latest_locations IN ACCESS EXCLUSIVE MODE");
+      await waitForBlockedPoll();
+      await pushBurst(300);
+      await lock.query("ROLLBACK");
+      await eventually(() => frames.length >= 5, 2000);
+      assert.equal(frames[4].data.location?.eventId, frames[3].data.location?.eventId);
+      assert.ok(frames[4].data.estimatedDeliveryAt);
+      assert.notEqual(frames[4].data.estimatedDeliveryAt, initial.estimatedDeliveryAt);
+
+      // The ingestion contract tolerates device clocks up to 60s ahead. A queued
+      // point beyond the final completion time must not become the frozen position.
+      const clockAhead = point(999); clockAhead.recordedAt = new Date(Date.now() + 30_000).toISOString();
+      assert.equal((await request(submitPath, driverUserId, { events: [clockAhead] })).status, 202);
+      await eventually(() => frames.at(-1)?.data.location?.eventId === clockAhead.eventId);
+
+      // Commit completion while holding the history read used for the frozen location.
+      await lock.query("BEGIN");
+      await lock.query("LOCK TABLE driver_location_history IN ACCESS EXCLUSIVE MODE");
+      await pool.query("UPDATE shipments SET current_status='DELIVERED', delivered_at=now(), version=version+1 WHERE id=$1", [shipmentId]);
+      await waitForBlockedPoll();
+      await pushBurst(400);
+      await lock.query("ROLLBACK");
+      assert.equal(await reading, true);
+      assert.deepEqual(frames.slice(-2).map(f => f.event), ["snapshot", "complete"]);
+      for (const { data } of frames.slice(-2)) {
+        assert.equal(data.complete, true);
+        assert.equal(data.location?.eventId, latest.eventId);
+        assert.equal(data.estimatedDeliveryAt, null);
+      }
+    } finally {
+      await lock.query("ROLLBACK");
+      lock.release();
+    }
     const controller = new AbortController(); controllers.push(controller);
-    const response = await fetch(base + path + "/stream", { headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal });
+    const reopened = await fetch(base + path + "/stream", { headers: { Authorization: `Bearer ${token(customerId)}` }, signal: controller.signal });
     const received: string[] = [];
-    assert.equal(await readTrackingStream(response, event => { received.push(event); }), true);
+    assert.equal(await readTrackingStream(reopened, event => { received.push(event); }), true);
     assert.deepEqual(received, ["snapshot", "complete"]);
     const after = point(6); after.recordedAt = new Date(Date.now() + 1000).toISOString();
     assert.equal((await request(submitPath, driverUserId, { events: [after] })).status, 409);

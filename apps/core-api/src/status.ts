@@ -108,18 +108,12 @@ statusRouter.patch("/api/v1/shipments/:shipmentId/status", async (req, res) => {
        FROM shipment_events WHERE idempotency_key = $1`,
       [key]
     );
-    if (previous.rowCount) {
-      const saved = previous.rows[0];
-      if (saved.shipment_id !== shipmentId ||
-          saved.event_type !== "SHIPMENT_STATUS_CHANGED" ||
-          saved.request_hash !== requestHash) {
-        await abortWith(409, "IDEMPOTENCY_CONFLICT", "Key already used for a different request");
-        return;
-      }
-      const shipment = await readShipment(client, shipmentId);
-      await client.query("COMMIT");
-      transactionOpen = false;
-      res.status(200).json(shipment);
+    const saved = previous.rows[0];
+    // PostgreSQL returns lowercase UUIDs. Keep the original spelling in the request hash.
+    if (saved && (saved.shipment_id !== shipmentId.toLowerCase() ||
+        saved.event_type !== "SHIPMENT_STATUS_CHANGED" ||
+        saved.request_hash !== requestHash)) {
+      await abortWith(409, "IDEMPOTENCY_CONFLICT", "Key already used for a different request");
       return;
     }
 
@@ -145,6 +139,15 @@ statusRouter.patch("/api/v1/shipments/:shipmentId/status", async (req, res) => {
         return;
       }
     }
+
+    if (saved) {
+      const shipment = await readShipment(client, shipmentId);
+      await client.query("COMMIT");
+      transactionOpen = false;
+      res.status(200).json(shipment);
+      return;
+    }
+
     if (current.version !== expectedVersion) {
       await abortWith(409, "VERSION_CONFLICT", "Shipment version has changed");
       return;
@@ -214,9 +217,9 @@ statusRouter.patch("/api/v1/shipments/:shipmentId/status", async (req, res) => {
     await client.query("COMMIT");
     transactionOpen = false;
     res.status(200).json(updatedShipment);
-  } catch (error) {
+  } catch {
     if (transactionOpen) await client.query("ROLLBACK").catch(() => undefined);
-    console.error("Update shipment status failed:", error);
+    console.error("Update shipment status failed");
     res.status(500).json({ code: "INTERNAL_ERROR", message: "Could not update shipment status" });
   } finally {
     client.release();
