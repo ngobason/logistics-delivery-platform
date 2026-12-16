@@ -296,9 +296,16 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
           journeyInFlightRef.current = false;
           const pending = pendingJourneyActionRef.current;
           pendingJourneyActionRef.current = null;
-          if (pending && !(pending.type === "refresh-tail" && journeyHasMoreRef.current)) {
-            startJourneyAction(pending);
-          }
+          const livePoint = journeyLivePointRef.current;
+
+const skipTailRefresh =
+  pending?.type === "refresh-tail" &&
+  (journeyHasMoreRef.current ||
+    (action.type === "initial" && livePoint === null));
+
+if (pending && !skipTailRefresh) {
+  startJourneyAction(pending);
+}
         }
       }
     }
