@@ -13,6 +13,7 @@ trackingRouter.use((_req, res, next) => {
   res.set("Cache-Control", "private, no-store");
   next();
 });
+
 export async function trackingSnapshot(actor: Actor, shipmentId: string) {
   const s = await authorizedShipment(actor, shipmentId);
   // PostgreSQL UUIDs are canonical; URL casing must not change cache or ETA keys.

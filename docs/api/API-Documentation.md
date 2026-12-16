@@ -78,6 +78,7 @@ Mỗi endpoint áp dụng tập mã lỗi phù hợp; không phải endpoint nà
 | `PATCH` | `/api/v1/shipments/{shipmentId}/status` | Cập nhật trạng thái/giao thất bại (UC03, UC07) | Tài xế được gán, ADMIN |
 | `POST` | `/api/v1/drivers/me/locations` | Gửi một lô điểm GPS (UC04) | DRIVER |
 | `GET` | `/api/v1/shipments/{shipmentId}/tracking` | Snapshot theo dõi vận đơn (UC05) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
+| `GET` | `/api/v1/shipments/{shipmentId}/journey` | GPS Journey History với cursor pagination | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
 | `GET` | `/api/v1/shipments/{shipmentId}/tracking/stream` | Luồng cập nhật SSE (UC05) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
 | `GET` | `/api/v1/drivers/nearby` | Tra cứu tài xế khả dụng quanh tọa độ | DISPATCHER, ADMIN |
 
@@ -522,7 +523,7 @@ Các trường còn lại của `snapshot` giữ cùng cấu trúc với phản 
 
 Khi gọi bằng trình duyệt, client cần gửi được `Authorization: Bearer ...`; sử dụng `fetch()` với streaming reader là một cách đáp ứng yêu cầu này. Không giả định `EventSource` mặc định của trình duyệt có thể tùy ý thêm Authorization header.
 
-### 5.4. Tìm tài xế gần vị trí – `GET /api/v1/drivers/nearby`
+### 5.5. Tìm tài xế gần vị trí – `GET /api/v1/drivers/nearby`
 
 **Quyền:** `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`.
 

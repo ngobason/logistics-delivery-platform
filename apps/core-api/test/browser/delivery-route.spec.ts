@@ -1,21 +1,22 @@
 import { test, expect, type Page } from "@playwright/test";
 
 const shipment = {
-  id: "route-preview", trackingCode: "GPS-ROUTE", recipientName: "Người nhận thử nghiệm",
-  recipientPhone: "0900000000", currentStatus: "IN_TRANSIT", driverId: "driver-preview", customerId: "customer-preview",
+  id: "00000000-0000-4000-8000-000000000001", trackingCode: "GPS-ROUTE", recipientName: "Người nhận thử nghiệm",
+  recipientPhone: "0900000000", currentStatus: "IN_TRANSIT", driverId: "00000000-0000-4000-8000-000000000002", customerId: "00000000-0000-4000-8000-000000000003",
   pickup: { address: "Hoàn Kiếm", coordinates: { latitude: 21.0285, longitude: 105.8542 } },
   dropoff: { address: "Cầu Giấy", coordinates: { latitude: 21.0338, longitude: 105.8142 } },
   weightKg: 1, version: 3, createdAt: "2026-11-16T10:00:00.000Z", deliveredAt: null as string | null,
 };
-const location = { eventId: "point-1", driverId: shipment.driverId, shipmentId: shipment.id,
+const location = { eventId: "00000000-0000-4000-8000-000000000011", driverId: shipment.driverId, shipmentId: shipment.id,
   ...shipment.pickup.coordinates, speedKmh: 25, recordedAt: "2026-11-16T10:00:00.000Z",
   receivedAt: "2026-11-16T10:00:00.000Z", sequenceNumber: 1 };
 type Snapshot = { currentStatus: string; version: number; complete: boolean; location: typeof location };
 type TrackingWindow = Window & { pushTracking: (change: Partial<Snapshot>) => void };
 
-async function openTracking(page: Page, options: { fail?: boolean; missingDestination?: boolean } = {}) {
+async function openTracking(page: Page, options: { fail?: boolean; missingDestination?: boolean; journeyPaging?: boolean } = {}) {
   await page.clock.install({ time: new Date(location.recordedAt) });
   const requests: string[] = [];
+  const journeyRequests: { limit: string | null; cursor: string | null }[] = [];
   const errors: string[] = [];
   const detail = options.missingDestination ? { ...shipment, dropoff: { address: "Cầu Giấy" } } : { ...shipment };
   page.on("pageerror", error => errors.push(error.message));
@@ -30,7 +31,44 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
   await page.route("https://*.tile.openstreetmap.org/**", route => route.fulfill({ contentType: "image/png",
     body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6FZQAAAAASUVORK5CYII=", "base64") }));
   await page.route("**/api/v1/**", route => {
-    const path = new URL(route.request().url()).pathname;
+    const url = new URL(route.request().url());
+    const path = url.pathname;
+    const offset = Number(url.searchParams.get("offset") ?? 0);
+
+    if (path.endsWith("/history")) {
+      return route.fulfill({
+        json: {
+          shipmentId: shipment.id,
+          events: [],
+          total: 0,
+          limit: Number(url.searchParams.get("limit") ?? 20),
+          offset,
+        },
+      });
+    }
+
+    if (path.endsWith("/journey")) {
+      const cursor = url.searchParams.get("cursor");
+      journeyRequests.push({ limit: url.searchParams.get("limit"), cursor });
+      const firstJourneyPoint = { ...location };
+      const secondJourneyPoint = { ...location, eventId: "00000000-0000-4000-8000-000000000012",
+        latitude: 21.0290, longitude: 105.8535,
+        sequenceNumber: 2, recordedAt: "2026-11-16T10:00:01.000Z", receivedAt: "2026-11-16T10:00:01.000Z" };
+      const thirdJourneyPoint = { ...location, eventId: "00000000-0000-4000-8000-000000000013",
+        latitude: 21.0295, longitude: 105.8528,
+        sequenceNumber: 3, recordedAt: "2026-11-16T10:00:02.000Z", receivedAt: "2026-11-16T10:00:02.000Z" };
+      if (options.journeyPaging && cursor === null) {
+        return route.fulfill({ json: { shipmentId: shipment.id, points: [firstJourneyPoint], limit: 100, nextCursor: "opaque-page-cursor" } });
+      }
+      if (options.journeyPaging && cursor === "opaque-page-cursor") {
+        const occurrence = journeyRequests.filter(item => item.cursor === cursor).length;
+        return route.fulfill({ json: { shipmentId: shipment.id,
+          points: occurrence === 1 ? [secondJourneyPoint] : [secondJourneyPoint, thirdJourneyPoint],
+          limit: 100, nextCursor: null } });
+      }
+      return route.fulfill({ json: { shipmentId: shipment.id, points: [], limit: 100, nextCursor: null } });
+    }
+
     return route.fulfill({ json: path.endsWith("/health") ? { status: "ok" }
       : path.endsWith("/shipments") ? { data: [detail], total: 1, limit: 10, offset: 0 } : detail });
   });
@@ -65,7 +103,7 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
   await page.getByRole("button", { name: "Tải vận đơn", exact: true }).click();
   await page.getByRole("button", { name: "Xem", exact: true }).click();
   await expect(page.getByRole("button", { name: "Vị trí tài xế" })).toBeVisible();
-  return { requests, errors, options, detail };
+  return { requests, journeyRequests, errors, options, detail };
 }
 
 test("road geometry, destination pin and distance display; GPS reroutes are throttled and stop on completion", async ({ page }, testInfo) => {
@@ -109,6 +147,25 @@ test("road geometry, destination pin and distance display; GPS reroutes are thro
   await expect(page.locator(".planned-route")).toHaveCount(0);
   await page.clock.fastForward(60_000);
   expect(requests).toHaveLength(2);
+  expect(errors).toEqual([]);
+});
+
+test("GPS journey uses cursor pages and refreshes the loaded tail from realtime GPS without changing server order", async ({ page }) => {
+  const { journeyRequests, errors } = await openTracking(page, { journeyPaging: true });
+  await expect.poll(() => journeyRequests.length).toBe(1);
+  expect(journeyRequests[0]).toEqual({ limit: "100", cursor: null });
+  await page.getByRole("button", { name: "Tải thêm điểm" }).click();
+  await expect.poll(() => journeyRequests.length).toBe(2);
+  expect(journeyRequests[1]).toEqual({ limit: "100", cursor: "opaque-page-cursor" });
+  await expect(page.locator(".gps-journey-line")).toBeVisible();
+  await page.evaluate(point => (window as unknown as TrackingWindow).pushTracking({ location: point }), {
+    ...location, eventId: "00000000-0000-4000-8000-000000000013",
+    latitude: 21.0295, longitude: 105.8528, sequenceNumber: 3,
+    recordedAt: "2026-11-16T10:00:02.000Z", receivedAt: "2026-11-16T10:00:02.000Z",
+  });
+  await expect.poll(() => journeyRequests.length).toBe(3);
+  expect(journeyRequests[2]).toEqual({ limit: "100", cursor: "opaque-page-cursor" });
+  await expect(page.getByText("3 điểm hợp lệ đã tải · 3 điểm từ server")).toBeVisible();
   expect(errors).toEqual([]);
 });
 

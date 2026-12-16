@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { TrackingMap } from "./TrackingMap";
 import type { Coordinates } from "./delivery-route";
 import { statusLabels, type ShipmentStatus } from "./shipment-status";
+import { ShipmentDeliveryAssessment } from "./ShipmentDeliveryAssessment";
 
 type DriverShipment = {
   id: string;
@@ -23,6 +24,10 @@ type DriverShipment = {
   version: number;
   createdAt: string;
   deliveredAt: string | null;
+  promisedDeliveryAt: string | null;
+  estimatedDeliveryAt: string | null;
+  lateRisk: boolean;
+  isOverdue: boolean;
 };
 
 type ShipmentPage = {
@@ -71,6 +76,17 @@ async function getApiError(response: Response): Promise<string> {
   return data.message || `Yêu cầu thất bại (HTTP ${response.status})`;
 }
 
+function preferNewerShipmentVersions(
+  current: DriverShipment[],
+  incoming: DriverShipment[],
+): DriverShipment[] {
+  const currentById = new Map(current.map((shipment) => [shipment.id, shipment]));
+  return incoming.map((shipment) => {
+    const existing = currentById.get(shipment.id);
+    return existing && existing.version > shipment.version ? existing : shipment;
+  });
+}
+
 export default function DriverDashboard({ token }: Props) {
 const [shipments, setShipments] = useState<DriverShipment[]>([]);
 const [shipmentTotal, setShipmentTotal] = useState(0);
@@ -81,6 +97,7 @@ const totalPages = Math.ceil(shipmentTotal / SHIPMENT_LIMIT);
 const currentPage = Math.floor(shipmentOffset / SHIPMENT_LIMIT) + 1;
   const sessionRef = useRef(0);
   const fetchRequestRef = useRef(0);
+  const sessionTokenRef = useRef(token.trim());
   const idempotencyKeysRef = useRef(new Map<string, string>());
   const [failedDeliveryShipmentId, setFailedDeliveryShipmentId] =
   useState<string | null>(null);
@@ -94,6 +111,27 @@ const [isDriver, setIsDriver] = useState(false);
   const [trackingVersions, setTrackingVersions] = useState<
     Record<string, number>
   >({});
+
+useEffect(() => {
+  const nextToken = token.trim();
+  if (sessionTokenRef.current === nextToken) return;
+
+  sessionTokenRef.current = nextToken;
+  sessionRef.current += 1;
+  fetchRequestRef.current += 1;
+  idempotencyKeysRef.current.clear();
+  setShipments([]);
+  setShipmentTotal(0);
+  setShipmentOffset(0);
+  setExpandedId(null);
+  setUpdatingId(null);
+  setFailedDeliveryShipmentId(null);
+  setFailedDeliveryReason("");
+  setTrackingVersions({});
+  setIsDriver(false);
+  setError("");
+  setMessage("");
+}, [token]);
 
 
 const fetchShipments = useCallback(async () => {
@@ -155,7 +193,7 @@ if (page.data.length === 0 && shipmentOffset > 0) {
     )
   );
 } else {
-  setShipments(page.data);
+  setShipments((current) => preferNewerShipmentVersions(current, page.data));
 }  fetchSucceeded = true;
   } catch (caught) {
 
@@ -164,7 +202,6 @@ if (page.data.length === 0 && shipmentOffset > 0) {
   requestId !== fetchRequestRef.current
 ) return;
 
-    setShipments([]);
     setError(
       caught instanceof Error
         ? caught.message
@@ -309,13 +346,26 @@ if (!response.ok) {
   if (response.status < 500) {
     idempotencyKeysRef.current.delete(idempotencyKeyId);
   }
-
   throw new Error(await getApiError(response));
 }
 
-    idempotencyKeysRef.current.delete(idempotencyKeyId);
+const updatedShipment = (await response.json()) as Partial<DriverShipment>;
+if (updatedShipment.id !== shipment.id || updatedShipment.currentStatus !== newStatus ||
+  !Number.isSafeInteger(updatedShipment.version) || updatedShipment.version! <= shipment.version) {
+  throw new Error("Invalid shipment status response.");
+}
 
-    setMessage(
+idempotencyKeysRef.current.delete(idempotencyKeyId);
+setShipments((current) => current.map((existing) => {
+  if (existing.id !== updatedShipment.id || existing.version > updatedShipment.version!) return existing;
+  return {
+    ...existing,
+    ...updatedShipment,
+    lateRisk: ["DELIVERED", "FAILED_DELIVERY"].includes(newStatus) ? false : updatedShipment.lateRisk ?? existing.lateRisk,
+    isOverdue: ["DELIVERED", "FAILED_DELIVERY"].includes(newStatus) ? false : existing.isOverdue,
+  } as DriverShipment;
+}));
+setMessage(
       `Đã cập nhật trạng thái: ${statusLabels[newStatus]}`,
     );
 
@@ -447,14 +497,14 @@ if (!fetchSucceeded) {
 
         {loading && shipments.length === 0 ? (
           <p className="empty-state">Đang tải danh sách đơn hàng...</p>
-        ) : activeShipments.length === 0 ? (
+        ) : shipments.length === 0 ? (
           <div className="empty-state">
             <strong>Hiện chưa có đơn hàng đang thực hiện</strong>
             <p>Các đơn được phân công sẽ xuất hiện tại đây.</p>
           </div>
         ) : (
           <div className="driver-shipment-list">
-            {activeShipments.map((shipment) => {
+            {shipments.map((shipment) => {
               const nextStatuses = getNextStatuses(
                 shipment.currentStatus,
               );
@@ -508,6 +558,13 @@ if (!fetchSucceeded) {
                       <strong>{formatDate(shipment.createdAt)}</strong>
                     </div>
                   </div>
+
+                  <ShipmentDeliveryAssessment
+                    promisedDeliveryAt={shipment.promisedDeliveryAt}
+                    estimatedDeliveryAt={shipment.estimatedDeliveryAt}
+                    lateRisk={shipment.lateRisk}
+                    isOverdue={shipment.isOverdue}
+                  />
 
                   <div className="driver-actions">
                     <button
