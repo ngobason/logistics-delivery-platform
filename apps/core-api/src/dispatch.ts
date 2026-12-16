@@ -263,7 +263,7 @@ dispatchRouter.patch("/api/v1/shipments/:shipmentId/assignment", async (req, res
     }
 
     const driverResult = await client.query(
-      "SELECT availability_status FROM drivers WHERE id = $1 FOR UPDATE",
+      "SELECT user_id, availability_status FROM drivers WHERE id = $1 FOR UPDATE",
       [driverId]
     );
     if (!driverResult.rowCount) {
@@ -271,6 +271,16 @@ dispatchRouter.patch("/api/v1/shipments/:shipmentId/assignment", async (req, res
       return;
     }
     if (driverResult.rows[0].availability_status !== "AVAILABLE") {
+      await rollbackAndRespond(409, "DRIVER_UNAVAILABLE", "Driver is not available");
+      return;
+    }
+
+    // Keep the shipment-before-driver lock order. Lock the linked account against edits until commit.
+    const driverAccount = await client.query(
+      "SELECT id FROM users WHERE id = $1 AND is_active = TRUE AND role = 'DRIVER' FOR SHARE",
+      [driverResult.rows[0].user_id]
+    );
+    if (!driverAccount.rowCount) {
       await rollbackAndRespond(409, "DRIVER_UNAVAILABLE", "Driver is not available");
       return;
     }
