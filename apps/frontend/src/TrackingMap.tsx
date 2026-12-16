@@ -36,15 +36,38 @@ const destinationIcon = divIcon({
 function TrackingViewport({ coordinates, ready }: { coordinates: [number, number][]; ready: boolean }) {
   const map = useMap();
   const didInitialFit = useRef(false);
+
   useEffect(() => {
     if (!ready || didInitialFit.current || coordinates.length === 0) return;
-    if (coordinates.length > 1) map.fitBounds(coordinates, { padding: [40, 40], maxZoom: 16, animate: false });
-    else map.setView(coordinates[0], 15, { animate: false });
+
+    if (coordinates.length > 1) {
+      map.fitBounds(coordinates, { padding: [40, 40], maxZoom: 16, animate: false });
+    } else {
+      map.setView(coordinates[0], 15, { animate: false });
+    }
+
     didInitialFit.current = true;
   }, [map, coordinates, ready]);
+
+  useEffect(() => {
+    const fitOnResize = () => {
+      if (coordinates.length === 0) return;
+
+      if (coordinates.length > 1) {
+        map.fitBounds(coordinates, { padding: [40, 40], maxZoom: 16, animate: false });
+      } else {
+        map.setView(coordinates[0], 15, { animate: false });
+      }
+    };
+
+    map.on("resize", fitOnResize);
+    return () => {
+      map.off("resize", fitOnResize);
+    };
+  }, [map, coordinates]);
+
   return null;
 }
-
 function JourneyLayer({ points }: { points: GpsJourneyPoint[] }) {
   const positions = gpsJourneyPositions(points);
   return <>
