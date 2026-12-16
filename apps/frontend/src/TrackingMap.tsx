@@ -1,3 +1,4 @@
+import { useSessionFetch } from "./auth-session";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { divIcon } from "leaflet";
 import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
@@ -80,6 +81,7 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
   shipmentId: string; token: string; destination: { address: string; coordinates: Coordinates };
   onVersionChange: (version: number) => void;
 }) {
+  const apiFetch = useSessionFetch();
   const [snapshot, setSnapshot] = useState<TrackingSnapshot | null>(null);
   const [connection, setConnection] = useState("Đang kết nối");
   const [error, setError] = useState("");
@@ -145,14 +147,14 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
     async function connect() {
       if (controller.signal.aborted) return;
       try {
-        const response = await fetch(`/api/v1/shipments/${shipmentId}/tracking/stream`, {
+        const response = await apiFetch(`/api/v1/shipments/${shipmentId}/tracking/stream`, {
           headers: { Authorization: `Bearer ${token.trim()}`, Accept: "text/event-stream" },
           signal: controller.signal,
         });
         if ([401, 403, 404].includes(response.status)) {
           setConnection("Đã dừng");
-          const body = await response.json() as { message: string };
-          setError(body.message);
+          const body = await response.json().catch(() => null) as { message?: string } | null;
+          setError(body?.message || `Không thể theo dõi vận đơn (HTTP ${response.status}).`);
           return;
         }
         const complete = await readTrackingStream(response, (event, data) => {
@@ -174,7 +176,7 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
         if (complete || controller.signal.aborted) return;
         throw new Error("Kết nối bị gián đoạn");
       } catch (caught) {
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || (caught instanceof DOMException && caught.name === "AbortError")) return;
         setConnection("Đang kết nối lại");
         setError(caught instanceof Error ? caught.message : "Không thể kết nối tracking");
         retryTimer = setTimeout(() => void connect(), Math.min(15_000, 1000 * 2 ** attempts++));
@@ -183,7 +185,7 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
     void connect();
     const clock = setInterval(() => setNow(Date.now()), 1000);
     return () => { controller.abort(); clearTimeout(retryTimer); clearInterval(clock); };
-  }, [shipmentId, token]);
+  }, [apiFetch, shipmentId, token]);
 
   const journeySessionRef = useRef(`${shipmentId}\u0000${token}`);
   useEffect(() => {
@@ -219,7 +221,7 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
         if (action.type === "initial" || action.type === "more") {
           const cursor = action.type === "initial" ? null : journeyNextCursorRef.current;
           if (action.type === "more" && cursor === null) return;
-          const page = await fetchGpsJourneyPage(shipmentId, token, cursor, controller.signal);
+          const page = await fetchGpsJourneyPage(shipmentId, token, cursor, controller.signal, apiFetch);
           if (controller.signal.aborted) return;
           const prior = action.type === "initial" ? [] : journeyPointsRef.current;
           const known = new Set(prior.map(point => point.eventId));
@@ -247,7 +249,7 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
           const startCursor = journeyTailCursorRef.current;
           const startIndex = journeyTailStartIndexRef.current;
           const startLoaded = journeyTailStartLoadedRef.current;
-          const traversal = await fetchGpsJourney(shipmentId, token, controller.signal, startCursor);
+          const traversal = await fetchGpsJourney(shipmentId, token, controller.signal, startCursor, apiFetch);
           if (controller.signal.aborted) return;
           const prefix = journeyPointsRef.current.slice(0, startIndex);
           const known = new Set(prefix.map(point => point.eventId));
@@ -270,7 +272,7 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
           return;
         }
 
-        const traversal = await fetchGpsJourney(shipmentId, token, controller.signal);
+        const traversal = await fetchGpsJourney(shipmentId, token, controller.signal, null, apiFetch);
         if (controller.signal.aborted) return;
         journeyPointsRef.current = traversal.points;
         journeyLoadedRef.current = traversal.loadedCount;
@@ -322,7 +324,7 @@ if (pending && !skipTailRefresh) {
         journeyInFlightRef.current = false;
       }
     };
-  }, [shipmentId, token, journeyControllerKey]);
+  }, [apiFetch, shipmentId, token, journeyControllerKey]);
 
   const point = snapshot?.location;
   const stale = !point || now - Date.parse(point.recordedAt) > 30_000;

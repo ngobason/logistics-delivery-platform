@@ -7,12 +7,14 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import jwt from "jsonwebtoken";
 import { gpsTestEnv } from "../gps-test-env";
+import { hashPassword } from "../../src/password";
 
 Object.assign(process.env, gpsTestEnv);
 const { pool } = require("../../src/db") as typeof import("../../src/db");
 const { redis, connectRedis, closeTrackingCache } = require("../../src/tracking-cache") as typeof import("../../src/tracking-cache");
 const apiBase = "http://127.0.0.1:3101";
 type Fixture = { users: string[]; driverId: string; shipmentId: string; trackingCode: string;
+  customerPassword: string;
   customerToken: string; driverToken: string; dispatcherToken: string; otherToken: string };
 let fixture: Fixture | undefined;
 let worker: ChildProcess | undefined;
@@ -58,11 +60,13 @@ test.beforeEach(async ({ page }) => {
   const users = Array.from({ length: 4 }, () => randomUUID());
   const driverId = randomUUID();
   const token = (sub: string) => jwt.sign({}, gpsTestEnv.JWT_SECRET, { subject: sub, expiresIn: 600 });
-  fixture = { users, driverId, shipmentId: "", trackingCode: "", customerToken: token(users[0]),
+  const customerPassword = randomUUID();
+  fixture = { users, driverId, shipmentId: "", trackingCode: "", customerPassword, customerToken: token(users[0]),
     driverToken: token(users[1]), dispatcherToken: token(users[2]), otherToken: token(users[3]) };
   for (const [i, id] of users.entries()) await pool.query(
-    "INSERT INTO users(id,full_name,email,role) VALUES($1,'GPS Browser E2E',$2,$3)",
-    [id, `${id}@gps-browser.test.invalid`, ["CUSTOMER", "DRIVER", "DISPATCHER", "CUSTOMER"][i]]);
+    "INSERT INTO users(id,full_name,email,role,password_hash) VALUES($1,'GPS Browser E2E',$2,$3,$4)",
+    [id, `${id}@gps-browser.test.invalid`, ["CUSTOMER", "DRIVER", "DISPATCHER", "CUSTOMER"][i],
+      i === 0 ? await hashPassword(customerPassword) : null]);
   await pool.query("INSERT INTO drivers(id,user_id,availability_status) VALUES($1,$2,'AVAILABLE')", [driverId, users[1]]);
   const shipment = await api("/api/v1/shipments", fixture.customerToken, "POST", {
     recipientName: "GPS Browser Recipient", recipientPhone: "0900000000", weightKg: 1,
@@ -105,8 +109,11 @@ async function openTracking(page: Page) {
   const f = fixture!;
   await page.goto("/");
   await expect(page.getByText("Backend Online", { exact: true })).toBeVisible();
-  await page.getByLabel("JWT thử nghiệm").fill(f.customerToken);
-  await page.getByRole("button", { name: "Tải vận đơn", exact: true }).click();
+  await page.getByLabel("Email", { exact: true }).fill(`${f.users[0]}@gps-browser.test.invalid`);
+  await page.getByLabel("Mật khẩu", { exact: true }).fill(f.customerPassword);
+  const loginResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/auth/login" && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Đăng nhập", exact: true }).click();
+  expect((await loginResponse).status()).toBe(200);
   await page.getByRole("row").filter({ hasText: f.trackingCode }).getByRole("button", { name: "Xem", exact: true }).click();
   await expect(page.getByText("Đang nhận trực tiếp", { exact: true })).toBeVisible();
   await expect(page.locator(".tracking-panel .status-tag")).toHaveText("Đang vận chuyển");

@@ -1,3 +1,4 @@
+import { useSessionFetch } from "./auth-session";
 import { useRef, useState } from "react";
 
 type Status = "CREATED" | "ASSIGNED" | "PICKED_UP" | "IN_TRANSIT" | "DELIVERED" | "FAILED_DELIVERY";
@@ -18,6 +19,7 @@ async function fail(response: Response): Promise<never> {
 }
 
 export default function DriverApp({ token }: { token: string }) {
+  const apiFetch = useSessionFetch();
   const [shipmentId, setShipmentId] = useState("");
   const [shipment, setShipment] = useState<Shipment | null>(null);
   const [busy, setBusy] = useState(false);
@@ -28,7 +30,7 @@ export default function DriverApp({ token }: { token: string }) {
   const auth = { Authorization: `Bearer ${token.trim()}` };
 
   async function fetchShipment(id: string): Promise<Shipment> {
-    const response = await fetch(`/api/v1/shipments/${id}`, { headers: auth });
+    const response = await apiFetch(`/api/v1/shipments/${id}`, { headers: auth });
     if (!response.ok) await fail(response);
     return (await response.json()) as Shipment;
   }
@@ -50,7 +52,7 @@ export default function DriverApp({ token }: { token: string }) {
     if (!shipment || lock.current) return;
     lock.current = true; setBusy(true); setMessage(null);
     try {
-      const response = await fetch(`/api/v1/shipments/${shipment.id}/status`, {
+      const response = await apiFetch(`/api/v1/shipments/${shipment.id}/status`, {
         method: "PATCH",
         headers: { ...auth, "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
         body: JSON.stringify({ newStatus, expectedVersion: shipment.version, ...(reasonText ? { reason: reasonText } : {}) }),
@@ -81,7 +83,7 @@ export default function DriverApp({ token }: { token: string }) {
 
   return (
     <section className="shipment-panel" aria-label="Ứng dụng tài xế">
-      <div className="panel-heading"><h3>Ứng dụng tài xế</h3><p>Dùng token của tài xế (driverToken)</p></div>
+      <div className="panel-heading"><h3>Ứng dụng tài xế</h3></div>
       <div className="auth-controls">
         <label className="form-field">ID vận đơn
           <input value={shipmentId} onChange={e => setShipmentId(e.target.value)} disabled={busy} />

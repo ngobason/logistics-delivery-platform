@@ -11,7 +11,7 @@ x-container-environment: &container-environment
   RABBITMQ_PORT: 5672
   RABBITMQ_USER: gps_test
   RABBITMQ_PASSWORD: gps_test_local
-  JWT_SECRET: gps-browser-e2e-local-only
+  JWT_SECRET: gps-browser-e2e-isolated-test-key-only
 
 services:
   core-api:

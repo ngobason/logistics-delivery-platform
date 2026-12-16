@@ -3,8 +3,10 @@ import "./DriverDashboard.css";
 import DispatcherDashboard from "./DispatcherDashboard";
 import "./DispatcherDashboard.css";
 import { CreateShipmentForm } from "./CreateShipmentForm";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import "./App.css";
+import { LoginForm } from "./LoginForm";
+import { createSessionFetch, SessionFetch, useSessionFetch, type Session } from "./auth-session";
 import { TrackingMap } from "./TrackingMap";
 import { ShipmentHistory } from "./ShipmentHistory";
 import { ShipmentDeliveryAssessment } from "./ShipmentDeliveryAssessment";
@@ -36,7 +38,6 @@ type ShipmentPage = {
   total: number;
   limit: number;
   offset: number;
-  role: string;
 };
 
 const PAGE_SIZE = 10;
@@ -51,18 +52,14 @@ async function getApiError(response: Response): Promise<string> {
   return data.message || `Yêu cầu thất bại (HTTP ${response.status})`;
 }
 
-function App() {
+function Workspace({ session, onLogout }: { session: Session; onLogout: () => void }) {
+  const apiFetch = useSessionFetch();
+  const { accessToken: token, user, controller } = session;
+  const userRole = user.role;
+  const sessionSignal = controller.signal;
 
-const [backendStatus, setBackendStatus] = useState<
-  "checking" | "online" | "offline"
->("checking");
 const [dispatchRefreshKey, setDispatchRefreshKey] = useState(0);
-const [token, setToken] = useState("");
-const sessionRef = useRef(0);
-const [sessionVersion, setSessionVersion] = useState(0);
-const currentSession = sessionVersion;
 const [shipments, setShipments] = useState<Shipment[]>([]);
-const [userRole, setUserRole] = useState<string | null>(null);
 const [total, setTotal] = useState(0);
 const [offset, setOffset] = useState(0);
 const [statusFilter, setStatusFilter] = useState<"ALL" | ShipmentStatus>(
@@ -75,33 +72,11 @@ const [detailLoading, setDetailLoading] = useState(false);
 const [hasLoaded, setHasLoaded] = useState(false);
 const [error, setError] = useState("");
 
-useEffect(() => {
-  fetch("/api/v1/health")
-    .then((response) => {
-      if (!response.ok) throw new Error("Backend unavailable");
-      return response.json();
-    })
-    .then((data: { status?: string }) => {
-      setBackendStatus(data.status === "ok" ? "online" : "offline");
-    })
-    .catch(() => setBackendStatus("offline"));
-}, []);
-
-
 const loadShipments = useCallback(
   async (
     nextOffset = 0,
     nextStatus: "ALL" | ShipmentStatus = statusFilter,
   ) => {
-    const requestToken = token.trim();
-
-    if (!requestToken) {
-      setError("Hãy nhập JWT thử nghiệm trước khi tải vận đơn.");
-      return;
-    }
-
-    const requestSession = sessionRef.current;
-
     setLoading(true);
     setError("");
     setDetail(null);
@@ -116,11 +91,9 @@ const loadShipments = useCallback(
     }
 
     try {
-      const response = await fetch(`/api/v1/shipments?${params}`, {
-        headers: { Authorization: `Bearer ${requestToken}` },
-      });
+      const response = await apiFetch(`/api/v1/shipments?${params}`);
 
-      if (requestSession !== sessionRef.current) return;
+      if (sessionSignal.aborted) return;
 
       if (!response.ok) {
         throw new Error(await getApiError(response));
@@ -128,17 +101,15 @@ const loadShipments = useCallback(
 
       const page = (await response.json()) as ShipmentPage;
 
-      if (requestSession !== sessionRef.current) return;
+      if (sessionSignal.aborted) return;
 
-      setUserRole(page.role);
       setShipments(page.data);
       setTotal(page.total);
       setOffset(page.offset);
       setHasLoaded(true);
     } catch (caught) {
-      if (requestSession !== sessionRef.current) return;
+      if (sessionSignal.aborted) return;
 
-      setUserRole(null);
       setShipments([]);
       setTotal(0);
       setHasLoaded(false);
@@ -148,20 +119,18 @@ const loadShipments = useCallback(
           : "Không thể tải dữ liệu.",
       );
     } finally {
-      if (requestSession === sessionRef.current) {
+      if (!sessionSignal.aborted) {
         setLoading(false);
       }
     }
   },
-  [token, statusFilter],
+  [apiFetch, sessionSignal, statusFilter],
 );
 
 
 
 
 useEffect(() => {
-  if (!token.trim()) return;
-
   let cancelled = false;
 
   const run = async () => {
@@ -177,7 +146,7 @@ useEffect(() => {
   return () => {
     cancelled = true;
   };
-}, [token, loadShipments]);
+}, [loadShipments]);
 
 
 
@@ -187,30 +156,30 @@ useEffect(() => {
 
   const controller = new AbortController();
   const id = detail.id;
-  const requestToken = token.trim();
-  const requestSession = sessionRef.current;
-
   async function refreshDetails() {
     try {
-      const response = await fetch(`/api/v1/shipments/${id}`, {
-        headers: { Authorization: `Bearer ${requestToken}` },
+      const response = await apiFetch(`/api/v1/shipments/${id}`, {
         signal: controller.signal,
       });
 
       if (
         controller.signal.aborted ||
-        requestSession !== sessionRef.current
+        sessionSignal.aborted
       ) {
         return;
       }
 
+      if (response.status === 403) {
+        const message = await getApiError(response);
+        if (!controller.signal.aborted && !sessionSignal.aborted) setError(message);
+      }
       if (!response.ok) return;
 
       const fresh = (await response.json()) as Shipment;
 
       if (
         controller.signal.aborted ||
-        requestSession !== sessionRef.current
+        sessionSignal.aborted
       ) {
         return;
       }
@@ -236,27 +205,20 @@ useEffect(() => {
   void refreshDetails();
 
   return () => controller.abort();
-}, [detail, token, trackingVersion]);
+}, [apiFetch, detail, sessionSignal, trackingVersion]);
 
 
 
 async function openDetails(id: string) {
-  const requestToken = token.trim();
-  const requestSession = sessionRef.current;
-
-  if (!requestToken) return;
-
   setDetailLoading(true);
   setDetail(null);
   setTrackingVersion(0);
   setError("");
 
   try {
-    const response = await fetch(`/api/v1/shipments/${id}`, {
-      headers: { Authorization: `Bearer ${requestToken}` },
-    });
+    const response = await apiFetch(`/api/v1/shipments/${id}`);
 
-    if (requestSession !== sessionRef.current) return;
+    if (sessionSignal.aborted) return;
 
     if (!response.ok) {
       throw new Error(await getApiError(response));
@@ -264,11 +226,11 @@ async function openDetails(id: string) {
 
     const shipment = (await response.json()) as Shipment;
 
-    if (requestSession !== sessionRef.current) return;
+    if (sessionSignal.aborted) return;
 
     setDetail(shipment);
   } catch (caught) {
-    if (requestSession !== sessionRef.current) return;
+    if (sessionSignal.aborted) return;
 
     setError(
       caught instanceof Error
@@ -276,7 +238,7 @@ async function openDetails(id: string) {
         : "Không thể xem chi tiết.",
     );
   } finally {
-    if (requestSession === sessionRef.current) {
+    if (!sessionSignal.aborted) {
       setDetailLoading(false);
     }
   }
@@ -291,76 +253,26 @@ async function openDetails(id: string) {
   const nextPageAvailable = offset + PAGE_SIZE < total;
 
   return (
-    <div className="app">
-      <header className="header">
-        <div className="header-content">
-          <div className="brand">
-            <span className="brand-icon">L</span>
-            <div>
-              <h1>Logistics &amp; Delivery</h1>
-              <p>Shipment Management Platform</p>
-            </div>
-          </div>
-          <span className="environment-badge">
-            {backendStatus === "checking"
-              ? "Đang kết nối..."
-              : backendStatus === "online"
-                ? "Backend Online"
-                : "Backend Offline"}
-          </span>
-        </div>
-      </header>
-
-      <main className="main">
+    <>
         <section className="page-heading">
           <p className="eyebrow">DASHBOARD</p>
           <h2>Quản lý vận đơn</h2>
           <p className="description">Theo dõi vận đơn từ Core Backend.</p>
         </section>
 
-        <section className="auth-panel" aria-label="Xác thực thử nghiệm">
-          <label htmlFor="test-jwt">JWT thử nghiệm</label>
-          <div className="auth-controls">
-            <input
-              id="test-jwt"
-              type="password"
-              autoComplete="off"
-              placeholder="Dán JWT của Customer hoặc Dispatcher"
-              value={token}
-             
-onChange={(event) => {
-  sessionRef.current += 1;
-  setSessionVersion((current) => current + 1);
-
-  setToken(event.target.value);
-  setShipments([]);
-  setUserRole(null);
-  setDetail(null);
-  setTrackingVersion(0);
-  setHasLoaded(false);
-  setTotal(0);
-  setOffset(0);
-  setStatusFilter("ALL");
-  setLoading(false);
-  setDetailLoading(false);
-  setError("");
-}}
-
-            />
-            <button type="button" onClick={() => void loadShipments(0)} disabled={loading}>
-              {loading ? "Đang tải..." : "Tải vận đơn"}
-            </button>
-          </div>
-          <p>Chỉ dùng token thử nghiệm ở môi trường phát triển; không nhập JWT_SECRET.</p>
+        <section className="auth-panel auth-controls" aria-label="Phiên đăng nhập">
+          <span>{user.fullName} · {userRole}</span>
+          <button type="button" onClick={() => void loadShipments(0)} disabled={loading}>
+            {loading ? "Đang tải..." : "Tải vận đơn"}
+          </button>
+          <button type="button" onClick={onLogout}>Đăng xuất</button>
         </section>
-       {token.trim() &&
-  (userRole === "CUSTOMER" || userRole === "DISPATCHER") && (
+        {(userRole === "CUSTOMER" || userRole === "DISPATCHER") && (
     <CreateShipmentForm
-      key={`create-shipment:${token.trim()}:${currentSession}`}
       token={token}
       role={userRole}
       onCreated={() => {
-        if (currentSession !== sessionRef.current) return;
+        if (sessionSignal.aborted) return;
 
         void loadShipments(0);
 
@@ -456,7 +368,7 @@ onChange={(event) => {
                   <tr>
                     <td colSpan={6} className="empty-state">
                       <strong>{loading ? "Đang tải dữ liệu..." : "Chưa có vận đơn để hiển thị"}</strong>
-                      <p>{hasLoaded ? "Không có vận đơn phù hợp." : "Nhập JWT và chọn Tải vận đơn."}</p>
+                      <p>{hasLoaded ? "Không có vận đơn phù hợp." : "Chọn Tải vận đơn để thử lại."}</p>
                     </td>
                   </tr>
                 )}
@@ -508,31 +420,112 @@ onChange={(event) => {
               isOverdue={detail.isOverdue}
             />
             <ShipmentHistory
-              key={`${detail.id}:${currentSession}:${token.trim()}`}
+              key={`history:${detail.id}`}
               shipmentId={detail.id}
               token={token}
             />
-            <TrackingMap key={`${detail.id}:${currentSession}:${token.trim()}`} shipmentId={detail.id} token={token} destination={detail.dropoff} onVersionChange={setTrackingVersion} />
+            <TrackingMap key={`tracking:${detail.id}`} shipmentId={detail.id} token={token} destination={detail.dropoff} onVersionChange={setTrackingVersion} />
           </section>
         )}
 
-<DriverDashboard key={`driver-dashboard:${token.trim()}:${currentSession}`} token={token} />
+{userRole === "DRIVER" && <DriverDashboard token={token} />}
 
-<DispatcherDashboard
-  key={`dispatcher-dashboard:${token.trim()}:${currentSession}:${userRole ?? ""}`}
+{(userRole === "DISPATCHER" || userRole === "ADMIN") && <DispatcherDashboard
   token={token}
   role={userRole}
   onRefresh={() => {
-    if (currentSession !== sessionRef.current) return;
+    if (sessionSignal.aborted) return;
 
     void loadShipments(0);
     setDispatchRefreshKey((current) => current + 1);
   }}
   refreshKey={dispatchRefreshKey}
-/>
+/>}
+    </>
+  );
+}
+
+export default function App() {
+  const [backendStatus, setBackendStatus] = useState<"checking" | "online" | "offline">("checking");
+  const [session, setSession] = useState<Session | null>(null);
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    fetch("/api/v1/health")
+      .then((response) => {
+        if (!response.ok) throw new Error("Backend unavailable");
+        return response.json();
+      })
+      .then((data: { status?: string }) => {
+        setBackendStatus(data.status === "ok" ? "online" : "offline");
+      })
+      .catch(() => setBackendStatus("offline"));
+  }, []);
+
+  const endSession = useCallback((current: Session, message: string) => {
+    if (current.controller.signal.aborted) return;
+    current.controller.abort();
+    setNotice(message);
+    setSession(active => active === current ? null : active);
+  }, []);
+
+  const expire = useCallback((current: Session) => {
+    endSession(current, "Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.");
+  }, [endSession]);
+
+  useEffect(() => {
+    if (!session) return;
+    let timer: ReturnType<typeof setTimeout>;
+    function checkExpiration() {
+      clearTimeout(timer);
+      if (!session) return;
+      const remaining = session.expiresAt - Date.now();
+      if (remaining <= 0) expire(session);
+      else timer = setTimeout(checkExpiration, remaining);
+    }
+    checkExpiration();
+    document.addEventListener("visibilitychange", checkExpiration);
+    window.addEventListener("focus", checkExpiration);
+    window.addEventListener("pageshow", checkExpiration);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", checkExpiration);
+      window.removeEventListener("focus", checkExpiration);
+      window.removeEventListener("pageshow", checkExpiration);
+      session.controller.abort();
+    };
+  }, [session, expire]);
+
+  const apiFetch = useMemo(() => session ? createSessionFetch(session, expire) : null, [session, expire]);
+
+  return (
+    <div className="app">
+      <header className="header">
+        <div className="header-content">
+          <div className="brand">
+            <span className="brand-icon">L</span>
+            <div>
+              <h1>Logistics &amp; Delivery</h1>
+              <p>Shipment Management Platform</p>
+            </div>
+          </div>
+          <span className="environment-badge">
+            {backendStatus === "checking"
+              ? "Đang kết nối..."
+              : backendStatus === "online"
+                ? "Backend Online"
+                : "Backend Offline"}
+          </span>
+        </div>
+      </header>
+
+      <main className="main">
+        {session && apiFetch
+          ? <SessionFetch.Provider value={apiFetch}>
+              <Workspace session={session} onLogout={() => endSession(session, "")} />
+            </SessionFetch.Provider>
+          : <LoginForm notice={notice} onLogin={setSession} />}
       </main>
     </div>
   );
 }
-
-export default App;

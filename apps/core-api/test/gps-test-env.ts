@@ -4,5 +4,5 @@ export const gpsTestEnv = {
   POSTGRES_PASSWORD: "gps_test_local", POSTGRES_DB: "logistics_gps_test",
   REDIS_URL: "redis://127.0.0.1:56379",
   RABBITMQ_URL: "amqp://gps_test:gps_test_local@127.0.0.1:55672",
-  JWT_SECRET: "gps-browser-e2e-local-only",
+  JWT_SECRET: "gps-browser-e2e-isolated-test-key-only",
 };

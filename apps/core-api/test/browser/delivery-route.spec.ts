@@ -35,6 +35,11 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
     const path = url.pathname;
     const offset = Number(url.searchParams.get("offset") ?? 0);
 
+    if (path === "/api/v1/auth/login") {
+      return route.fulfill({ json: { accessToken: "mock.route.token", tokenType: "Bearer", expiresIn: 1800,
+        user: { id: shipment.customerId, fullName: "Route preview fixture", role: "CUSTOMER" } } });
+    }
+
     if (path.endsWith("/history")) {
       return route.fulfill({
         json: {
@@ -99,8 +104,9 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
     };
   }, { shipment, location });
   await page.goto("/");
-  await page.getByLabel("JWT thử nghiệm").fill("route-preview-token");
-  await page.getByRole("button", { name: "Tải vận đơn", exact: true }).click();
+  await page.getByLabel("Email", { exact: true }).fill("route-preview@example.invalid");
+  await page.getByLabel("Mật khẩu", { exact: true }).fill("mock-only");
+  await page.getByRole("button", { name: "Đăng nhập", exact: true }).click();
   await page.getByRole("button", { name: "Xem", exact: true }).click();
   await expect(page.getByRole("button", { name: "Vị trí tài xế" })).toBeVisible();
   return { requests, journeyRequests, errors, options, detail };

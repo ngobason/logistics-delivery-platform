@@ -1,3 +1,4 @@
+import { useSessionFetch } from "./auth-session";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ShipmentDeliveryAssessment } from "./ShipmentDeliveryAssessment";
 
@@ -60,6 +61,7 @@ export default function DispatcherDashboard({
   onRefresh,
   refreshKey,
 }: Props) {
+  const apiFetch = useSessionFetch();
 const [shipments, setShipments] = useState<DispatchShipment[]>([]);
 const [drivers, setDrivers] = useState<Driver[]>([]);
 const [shipmentTotal, setShipmentTotal] = useState(0);
@@ -108,12 +110,12 @@ if (!token.trim()) {
       Authorization: `Bearer ${token.trim()}`,
     };
 
-   const shipmentResponse = await fetch(
+   const shipmentResponse = await apiFetch(
   `${API_BASE}/shipments?limit=${SHIPMENT_LIMIT}&offset=${shipmentOffset}&status=CREATED`,
   { headers },
 );
 
-const driverResponse = await fetch(
+const driverResponse = await apiFetch(
   `${API_BASE}/drivers/available?limit=100&offset=0`,
   { headers },
 );
@@ -170,7 +172,7 @@ for (
 offset < driverTotal;
   offset += driverLimit
 ) {
-  const response = await fetch(
+  const response = await apiFetch(
   `${API_BASE}/drivers/available?limit=${driverLimit}&offset=${offset}`,
     { headers },
   );
@@ -253,7 +255,7 @@ offset < driverTotal;
     setLoading(false);
   }
 }
-}, [token, shipmentOffset]);
+}, [apiFetch, token, shipmentOffset]);
 
  useEffect(() => {
   let cancelled = false;
@@ -318,7 +320,7 @@ const handleAssign = async (shipment: DispatchShipment) => {
   setSuccess("");
 
   try {
-    const response = await fetch(
+    const response = await apiFetch(
       `${API_BASE}/shipments/${shipment.id}/assignment`,
       {
         method: "PATCH",
@@ -406,9 +408,6 @@ onRefresh();
 };
 
 
-if (error.toLowerCase().includes("insufficient permissions")) {
-  return null;
-}  
 return (
     <section className="dispatcher-dashboard">
       <div className="dispatcher-header">

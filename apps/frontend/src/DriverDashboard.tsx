@@ -1,3 +1,4 @@
+import { useSessionFetch } from "./auth-session";
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TrackingMap } from "./TrackingMap";
@@ -35,7 +36,6 @@ type ShipmentPage = {
   total: number;
   limit: number;
   offset: number;
-role: string;
 };
 
 type Props = {
@@ -88,6 +88,7 @@ function preferNewerShipmentVersions(
 }
 
 export default function DriverDashboard({ token }: Props) {
+  const apiFetch = useSessionFetch();
 const [shipments, setShipments] = useState<DriverShipment[]>([]);
 const [shipmentTotal, setShipmentTotal] = useState(0);
 const [shipmentOffset, setShipmentOffset] = useState(0);
@@ -102,7 +103,6 @@ const currentPage = Math.floor(shipmentOffset / SHIPMENT_LIMIT) + 1;
   const [failedDeliveryShipmentId, setFailedDeliveryShipmentId] =
   useState<string | null>(null);
 const [failedDeliveryReason, setFailedDeliveryReason] = useState("");
-const [isDriver, setIsDriver] = useState(false);
   const [loading, setLoading] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -128,7 +128,6 @@ useEffect(() => {
   setFailedDeliveryShipmentId(null);
   setFailedDeliveryReason("");
   setTrackingVersions({});
-  setIsDriver(false);
   setError("");
   setMessage("");
 }, [token]);
@@ -141,7 +140,6 @@ const fetchShipments = useCallback(async () => {
 
  if (!requestToken) {
   setShipments([]);
-  setIsDriver(false);
   return false;
 }
 
@@ -154,7 +152,7 @@ let fetchSucceeded = false;
   offset: String(shipmentOffset),
 });
 
-    const response = await fetch(`/api/v1/shipments?${params}`, {
+    const response = await apiFetch(`/api/v1/shipments?${params}`, {
       headers: {
         Authorization: `Bearer ${requestToken}`,
       },
@@ -176,13 +174,6 @@ let fetchSucceeded = false;
   requestId !== fetchRequestRef.current
 ) return;
 
-if (page.role !== "DRIVER") {
-  setShipments([]);
-  setIsDriver(false);
-  return false;
-}
-
-  setIsDriver(true);
 setShipmentTotal(page.total ?? 0);
 
 if (page.data.length === 0 && shipmentOffset > 0) {
@@ -217,7 +208,7 @@ if (page.data.length === 0 && shipmentOffset > 0) {
 }
 
 return fetchSucceeded;
-}, [token, shipmentOffset]);
+}, [apiFetch, token, shipmentOffset]);
 
 
 useEffect(() => {
@@ -307,7 +298,7 @@ const idempotencyKeyId = JSON.stringify([
   setMessage("");
 
   try {
-    const response = await fetch(
+    const response = await apiFetch(
       `/api/v1/shipments/${shipment.id}/status`,
       {
         method: "PATCH",
@@ -412,7 +403,7 @@ if (!fetchSucceeded) {
     });
   }
 
- if (!token.trim() || !isDriver) return null;
+ if (!token.trim()) return null;
 
   const activeShipments = shipments.filter((shipment) =>
     ["ASSIGNED", "PICKED_UP", "IN_TRANSIT"].includes(
@@ -647,7 +638,7 @@ if (!fetchSucceeded) {
                   {isExpanded && (
                     <div className="driver-tracking">
                       <TrackingMap
-                        key={`${shipment.id}:${token}`}
+                        key={shipment.id}
                         shipmentId={shipment.id}
                         token={token}
                         destination={shipment.dropoff}

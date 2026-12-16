@@ -18,6 +18,21 @@ const databaseConnection = {
 
 export const pool = new Pool(databaseConnection);
 
+export function createLoginAuthPool() {
+  // Bound checkout and startup separately from statement execution. Pool.query
+  // discards a client on query failure, including when the read deadline fires.
+  const loginPool = new Pool({
+    ...databaseConnection,
+    max: 4,
+    connectionTimeoutMillis: 500,
+    statement_timeout: 1000,
+    query_timeout: 1500,
+  });
+  // pg removes idle clients with connection errors. Keep dependency details out of logs.
+  loginPool.on("error", () => undefined);
+  return loginPool;
+}
+
 export function createGeocodingAuthPool(
   limits: Pick<PoolConfig, "max" | "connectionTimeoutMillis" | "statement_timeout" | "query_timeout">,
 ) {

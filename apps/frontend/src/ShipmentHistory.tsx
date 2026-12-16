@@ -1,3 +1,4 @@
+import { useSessionFetch } from "./auth-session";
 import { useEffect, useRef, useState } from "react";
 import { statusLabels, type ShipmentStatus } from "./shipment-status";
 
@@ -80,6 +81,7 @@ async function readError(response: Response): Promise<string> {
 }
 
 export function ShipmentHistory({ shipmentId, token }: Props) {
+  const apiFetch = useSessionFetch();
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<ShipmentHistoryPage | null>(null);
   const [loading, setLoading] = useState(true);
@@ -104,7 +106,7 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
       setPage(null);
 
       try {
-        const response = await fetch(
+        const response = await apiFetch(
           `/api/v1/shipments/${encodeURIComponent(shipmentId)}/history?${params}`,
           {
             headers: { Authorization: `Bearer ${token.trim()}` },
@@ -130,7 +132,7 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
       controller.abort();
       requestIdRef.current += 1;
     };
-  }, [shipmentId, token, offset]);
+  }, [apiFetch, shipmentId, token, offset]);
 
   const total = page?.total ?? 0;
   const hasPrevious = offset > 0;
