@@ -92,7 +92,13 @@ async function consume() {
 
 async function main() {
   while (!stopping) {
-    try { await consume(); }
+    try {
+      const { rows: [schema] } = await pool.query(
+        "SELECT to_regclass('public.uq_outbox_notification_trigger') AS trigger_index",
+      );
+      if (!schema.trigger_index) throw new Error("Apply migration 005_notification_triggers.sql before starting GPS Worker");
+      if (!stopping) await consume();
+    }
     catch (error) { console.error("GPS worker unavailable:", error instanceof Error ? error.message : "Unknown error"); }
     finally { consuming = false; }
     if (!stopping) await delay(3000);

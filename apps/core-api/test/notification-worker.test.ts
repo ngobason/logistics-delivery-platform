@@ -14,6 +14,17 @@ function status(toStatus = "PICKED_UP", reason: unknown = null) {
   return { ...base, shipmentVersion: 2, eventType: "SHIPMENT_STATUS_CHANGED", data: { fromStatus, toStatus, actorId: id, reason } };
 }
 
+test("internal trigger envelopes select their milestones and reject extra payload data", () => {
+  for (const eventType of ["NOTIFICATION_NEAR_DESTINATION", "NOTIFICATION_LATE_RISK"] as const) {
+    const event = { ...base, eventType, data: {} };
+    const decision = evaluateNotificationPolicy(event);
+    assert.equal(decision.action, "SEND");
+    if (decision.action === "SEND") assert.equal(decision.milestone, eventType);
+    assert.equal(evaluateNotificationPolicy({ ...event, data: { latitude: 20 } }).action, "INVALID");
+    assert.equal(evaluateNotificationPolicy({ ...event, email: "fixture@example.invalid" }).action, "INVALID");
+  }
+});
+
 test("valid creation skips; valid assignment selects SEND, including JSON text", () => {
   assert.equal(evaluateNotificationPolicy(created).action, "SKIP");
   assert.equal(evaluateNotificationPolicy(assigned).action, "SEND");

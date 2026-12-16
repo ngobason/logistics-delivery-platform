@@ -39,7 +39,7 @@ Trả `200 OK`, `Content-Type: application/json` và `Cache-Control: private, no
 | `currentStatus` | ShipmentStatus | Trạng thái nghiệp vụ hiện tại |
 | `version` | integer | Phiên bản vận đơn |
 | `driverId` | UUID hoặc `null` | Tài xế được phân công |
-| `estimatedDeliveryAt` | timestamp hoặc `null` | Giá trị đã lưu trong vận đơn nếu có; feature không tự tính |
+| `estimatedDeliveryAt` | timestamp hoặc `null` | Tính khi đọc REST, mở SSE và poll mỗi 5 giây. Push GPS giữ ETA của lần tính gần nhất |
 | `location` | LiveLocation hoặc `null` | Điểm GPS phù hợp với vận đơn/tài xế |
 | `stale` | boolean | `true` nếu thiếu GPS hoặc `recordedAt` quá 30 giây so với thời điểm xử lý |
 | `complete` | boolean | `true` khi `DELIVERED` hoặc `FAILED_DELIVERY` |
@@ -69,7 +69,7 @@ Subscriber xác thực JSON/schema, emit theo `data.shipmentId` tới listener n
 |---|---|---|
 | `LT-REQ-01` | Xác minh Bearer JWT, người dùng đang hoạt động và hiệu lực phiên trước khi trả dữ liệu hoặc mở SSE. | `FR-UC05-01` |
 | `LT-REQ-02` | Kiểm tra quyền sở hữu/phân công theo vận đơn; từ chối truy cập trái quyền, không rò rỉ GPS. | `FR-UC05-01` |
-| `LT-REQ-03` | Cung cấp REST snapshot gồm metadata vận đơn, trạng thái, driver, version, ETA đã lưu và điểm GPS tương ứng khi có. | `FR-UC05-02` |
+| `LT-REQ-03` | Cung cấp REST snapshot gồm metadata vận đơn, trạng thái, driver, version, ETA động và điểm GPS tương ứng khi có. | `FR-UC05-02` |
 | `LT-REQ-04` | Ưu tiên vị trí phù hợp từ Redis; khi cache thiếu/không dùng được hoặc không đúng vận đơn, lấy điểm liên quan từ lịch sử PostgreSQL/PostGIS. | `FR-UC05-02`, `FR-UC05-05` |
 | `LT-REQ-05` | Phản ánh thiếu GPS bằng `location=null`, `stale=true`; điểm cũ hơn 30 giây phải được đánh dấu stale, không ngụy tạo vị trí mới. | `FR-UC05-05` |
 | `LT-REQ-06` | Mở SSE với snapshot đầu tiên; với vận đơn chưa complete, chờ RabbitMQ tracking subscriber sẵn sàng trước khi mở response. Nhận cập nhật qua subscriber rồi gửi SSE bằng HTTP, không coi ACK RabbitMQ là xác nhận browser đã nhận dữ liệu. | `FR-UC05-03` |
@@ -145,3 +145,11 @@ Subscriber reconnect sau khoảng 3 giây khi mất kết nối; stream đã m�
 | `LT-AC-15` | Có điểm tài xế và tọa độ giao hợp lệ; sau đó dịch vụ routing lỗi | Hiển thị bản đồ | Tuyến tham khảo hiện nếu có; khi lỗi vẫn giữ snapshot/marker và hiển thị thông báo riêng | `LT-REQ-13` | `LT-TC-ROUTE-01` |
 
 Các mã `LT-TC-*` là test bổ sung theo spec; `TC-UC05-*`/`TC-SEC-*` tham chiếu bộ Test Cases chung. Không coi việc có tên test là bằng chứng đã chạy hoặc PASS.
+
+## Journey / Tracking integration acceptance
+
+- `LT-AC-INTEGRATION-01` (FR-UC06-01/05/06): Given committed online and offline GPS, when an authorized actor reads Journey, then points retain their measured time and are ordered by recordedAt/sequenceNumber/eventId, with no page shifting from earlier backfill.
+- `LT-AC-INTEGRATION-02` (FR-ETA-03/05, FR-UC05-02/04): Given the same eligible committed GPS and evaluation time, when Shipment and Tracking are read, then estimatedDeliveryAt uses the same calculator; missing/stale GPS returns null.
+- `LT-AC-INTEGRATION-03` (FR-UC05-03/06/07): Given an open SSE stream, when GPS refreshes overlap or shipment becomes terminal, then older refreshes cannot replace newer snapshots and terminal handling remains effective.
+
+The approved Journey/live ETA integration in design.md supersedes earlier statements restricting GPS to internal reads or Tracking ETA to stored values.

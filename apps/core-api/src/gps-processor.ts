@@ -1,16 +1,26 @@
+import type { Pool, PoolClient } from "pg";
 import { pool } from "./db";
+import { enqueueLateRisk, enqueueNearDestination } from "./notification-triggers";
+import { readLiveShipmentEtas } from "./shipment-eta";
 import type { GpsEvent, LiveLocation } from "./gps-contract";
 import { projectLocation } from "./tracking-cache";
 import { publishTrackingUpdate } from "./tracking-updates";
 
 export async function processGpsBatch(events: GpsEvent[]) {
-  if (!events.length) return;
+  for (const location of await persistGpsBatch(events, pool)) {
+    await projectLocation(location);
+    // Redelivery repairs projection and may repeat the broadcast. SSE ignores old points.
+    await publishTrackingUpdate(location);
+  }
+}
+
+export async function persistGpsBatch(events: GpsEvent[], db: Pick<Pool, "connect">): Promise<LiveLocation[]> {
+  if (!events.length) return [];
   // First occurrence owns an event ID. Retries keep the original payload.
   const byId = new Map<string, GpsEvent>();
   for (const event of events) if (!byId.has(event.eventId)) byId.set(event.eventId, event);
   const unique = [...byId.values()];
-  const client = await pool.connect();
-  let locations: LiveLocation[];
+  const client = await db.connect();
   try {
     await client.query("BEGIN");
     const inserted = await client.query(
@@ -31,7 +41,7 @@ export async function processGpsBatch(events: GpsEvent[]) {
            (e->>'receivedAt')::timestamptz
          FROM jsonb_array_elements($1::jsonb) e`, [JSON.stringify(fresh)]);
       // DISTINCT ON ensures only one row per driver reaches ON CONFLICT.
-      await client.query(
+      const advanced = await client.query<AdvancedLocation>(
         `INSERT INTO driver_latest_locations (driver_id, event_id, shipment_id, recorded_at, sequence_number, payload)
          SELECT DISTINCT ON (driver_id) driver_id, event_id, shipment_id, recorded_at, sequence_number, payload
          FROM (
@@ -46,22 +56,48 @@ export async function processGpsBatch(events: GpsEvent[]) {
            shipment_id = EXCLUDED.shipment_id, recorded_at = EXCLUDED.recorded_at,
            sequence_number = EXCLUDED.sequence_number, payload = EXCLUDED.payload
          WHERE (EXCLUDED.recorded_at, EXCLUDED.sequence_number) >
-           (driver_latest_locations.recorded_at, driver_latest_locations.sequence_number)`, [JSON.stringify(fresh)]);
+           (driver_latest_locations.recorded_at, driver_latest_locations.sequence_number)
+         RETURNING driver_id, shipment_id, event_id`, [JSON.stringify(fresh)]);
+      await enqueueGpsNotifications(client, advanced.rows);
     }
     // Also project on redelivery after a DB commit + Redis failure. Always read
     // canonical latest state, rather than republishing the redelivered old event.
     const latest = await client.query("SELECT payload FROM driver_latest_locations WHERE driver_id = ANY($1::uuid[])",
       [[...new Set(unique.map(event => event.driverId))]]);
-    locations = latest.rows.map(row => row.payload as LiveLocation);
     await client.query("COMMIT");
+    return latest.rows.map(row => row.payload as LiveLocation);
   } catch (error) {
     await client.query("ROLLBACK").catch(() => undefined);
     throw error;
   } finally { client.release(); }
-  for (const location of locations) {
-    await projectLocation(location);
-    // Publish even on redelivery after a successful cache write: a previous
-    // RabbitMQ confirm may have failed. SSE consumers discard duplicate/old points.
-    await publishTrackingUpdate(location);
+}
+
+type AdvancedLocation = { driver_id: string; shipment_id: string | null; event_id: string };
+
+async function enqueueGpsNotifications(client: PoolClient, advanced: AdvancedLocation[]) {
+  const linked = advanced.filter(point => point.shipment_id !== null);
+  if (!linked.length) return;
+
+  // The upsert already locked the winning GPS rows. Lock shipments in ID order
+  // so assignment, status, dropoff and promise stay consistent through enqueue.
+  const { rows: candidates } = await client.query<{
+    id: string; driverId: string; currentStatus: string; version: number; gpsEventId: string;
+  }>(`
+    SELECT s.id, s.driver_id AS "driverId", s.current_status AS "currentStatus", s.version,
+           point.event_id AS "gpsEventId"
+    FROM unnest($1::uuid[], $2::uuid[], $3::uuid[]) AS point(shipment_id, driver_id, event_id)
+    JOIN shipments s ON s.id = point.shipment_id AND s.driver_id = point.driver_id
+    WHERE s.current_status = 'IN_TRANSIT'
+    ORDER BY s.id FOR NO KEY UPDATE OF s`,
+  [linked.map(point => point.shipment_id), linked.map(point => point.driver_id), linked.map(point => point.event_id)]);
+  if (!candidates.length) return;
+
+  const evaluatedAt = new Date();
+  const etas = await readLiveShipmentEtas(client, candidates, evaluatedAt);
+  for (const { id: shipmentId, driverId, version: shipmentVersion, gpsEventId } of candidates) {
+    await enqueueNearDestination(client, { shipmentId, driverId, gpsEventId, evaluatedAt });
+    await enqueueLateRisk(client, {
+      shipmentId, shipmentVersion, estimatedDeliveryAt: etas.get(shipmentId) ?? null, evaluatedAt,
+    });
   }
 }

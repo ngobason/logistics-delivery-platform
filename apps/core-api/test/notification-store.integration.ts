@@ -235,7 +235,7 @@ test("C2.1d PostgreSQL store, migration 001 + 003 only", { timeout: 120_000 }, a
   await t.test("a lease expiring behind a row lock cannot mark CALL_STARTED", async () => {
     const d = await delivery(); const c = await store.claim(d.id); assert.ok(c);
     const holder = await h.db.connect();
-    let pending: Promise<void> | undefined;
+    let pending: ReturnType<typeof store.markCallStarted> | undefined;
     try {
       await holder.query("BEGIN");
       await holder.query("SELECT id FROM notification_deliveries WHERE id=$1 FOR UPDATE", [d.id]);

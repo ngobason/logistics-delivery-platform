@@ -200,12 +200,12 @@ npx tsx --test test/notifications.integration.ts
 
 **Phụ thuộc:** `NT-T04`, quy tắc UC07 và phương án trigger tích hợp đã thống nhất với feature ETA/Delivery Exceptions.
 
-**File liên quan:** `apps/core-api/src/late-delivery.ts` (đã có); module tích hợp UC07 → Notifications (dự kiến); `docs/features/delivery-exceptions/`, `docs/features/eta-estimation/` khi có.
+**File liên quan** gồm `apps/core-api/src/late-delivery.ts`, `apps/core-api/src/notification-triggers.ts`, giao diện ETA được duyệt và `test/notification-triggers.integration.ts`.
 
 **Thực hiện:**
 
 1. Đối chiếu `evaluateLateDelivery()`: chỉ cảnh báo nếu vận đơn chưa terminal, có hạn cam kết và `estimatedDeliveryAt` vượt hạn.
-2. Đề xuất nguồn dữ liệu, thời điểm đánh giá, cách truyền trigger và khóa chống lặp. **Chưa định nghĩa eventType/routing mới khi chưa duyệt.**
+2. Thống nhất nguồn ETA và thời điểm đánh giá với nhóm UC07. Dùng helper `enqueueLateRisk()` và hợp đồng UC08 nội bộ để ghi Outbox trong transaction của caller.
 3. Sau quyết định, áp chính sách Customer, provider và dedupe đã dùng cho business event, không đổi `currentStatus` thành `LATE_RISK`.
 4. Test lateRisk true, false, terminal, thiếu `promisedDeliveryAt`, đánh giá nhiều lần và trường hợp ETA cập nhật.
 
@@ -237,7 +237,7 @@ npx tsx --test test/late-delivery.test.ts
 **Thực hiện:**
 
 1. Xác định nguồn vị trí đã được GPS Processing chấp nhận, tài xế được phân công, trạng thái `IN_TRANSIT` và `dropoff_geom` của vận đơn.
-2. Đề xuất vị trí thực thi phép tính khoảng cách PostGIS/địa lý và đường truyền trigger tới Notification Worker; thống nhất với nhóm phụ trách GPS/Tracking trước khi thay đổi GPS.
+2. Thống nhất với nhóm GPS/Tracking về điểm gọi `enqueueNearDestination()` trong transaction sau khi cập nhật vị trí chuẩn. Kiểm tra cả các điểm cũ, đến sai thứ tự và gửi bù.
 3. Thực hiện điều kiện khoảng cách **< 1000 m**, chống lặp theo mốc vận đơn bền vững; không dùng từng event GPS làm notification ID.
 4. Kiểm thử 1,2 km (không gửi), 0,8 km (gửi một lần), 0,7 km (không gửi thêm), GPS out-of-order/redelivery và restart.
 

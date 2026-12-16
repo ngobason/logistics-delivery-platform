@@ -1,0 +1,20 @@
+.delivery-assessment {
+  margin: 0 24px 20px;
+  padding: 18px 20px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.delivery-assessment h4 { margin: 0 0 14px; color: #1e293b; }
+.delivery-assessment dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin: 0; }
+.delivery-assessment dt { color: #64748b; font-size: 12px; margin-bottom: 5px; }
+.delivery-assessment dd { margin: 0; color: #334155; font-size: 14px; font-weight: 600; }
+.delivery-assessment-alerts { display: flex; flex-wrap: wrap; gap: 8px; list-style: none; margin: 14px 0 0; padding: 0; }
+.delivery-alert { padding: 6px 10px; border-radius: 16px; background: #f1f5f9; color: #475569; font-size: 12px; font-weight: 600; }
+.delivery-alert-active { background: #fff7ed; color: #c2410c; }
+
+@media (max-width: 600px) {
+  .delivery-assessment { margin-right: 18px; margin-left: 18px; padding: 16px; }
+  .delivery-assessment dl { grid-template-columns: 1fr; }
+}

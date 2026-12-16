@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { prepareGpsSchema } from "../helpers/prepare-gps-schema";
 import { resolve } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
@@ -26,10 +27,7 @@ async function api(path: string, token: string, method = "GET", body?: unknown) 
 }
 
 test.beforeAll(async () => {
-  for (const [table, file] of [["users", "001_initial_schema.sql"], ["gps_processed_events", "002_gps_tracking.sql"]]) {
-    if (!(await pool.query("SELECT to_regclass($1) name", [`public.${table}`])).rows[0].name)
-      await pool.query(await readFile(resolve(__dirname, "../../../../database/migrations", file), "utf8"));
-  }
+  await prepareGpsSchema(pool);
   await connectRedis();
   if (process.env.GPS_E2E_CONTAINERS === "1") return;
   worker = spawn(process.execPath, ["dist/gps-worker.js"], { cwd: resolve(__dirname, "../.."),
@@ -173,7 +171,42 @@ test("core lifecycle + offline/reversed/duplicate simulator reaches the actual R
   expect(JSON.parse(await readFile(testInfo.outputPath("offline.gps-buffer.json"), "utf8"))).toEqual([]);
   expect((await api(`/api/v1/shipments/${f.shipmentId}`, f.customerToken)).version).toBe(3);
   expect((await pool.query("SELECT count(*)::int n FROM shipment_events WHERE shipment_id=$1", [f.shipmentId])).rows[0].n).toBe(4);
-  expect((await pool.query("SELECT count(*)::int n FROM outbox_messages WHERE shipment_id=$1", [f.shipmentId])).rows[0].n).toBe(4);
+  const { rows: outbox } = await pool.query<{
+    event_type: string; routing_key: string; shipment_version: number; to_status: string | null; occurred_at: Date;
+  }>(`
+    SELECT event_type, routing_key, (payload->>'shipmentVersion')::int AS shipment_version,
+           payload->'data'->>'toStatus' AS to_status, (payload->>'occurredAt')::timestamptz AS occurred_at
+    FROM outbox_messages WHERE shipment_id=$1
+    ORDER BY shipment_version`, [f.shipmentId]);
+  const lifecycle = outbox.filter(row => row.routing_key.startsWith("shipment."));
+  expect(lifecycle.map(({ event_type, shipment_version, to_status }) => [event_type, shipment_version, to_status])).toEqual([
+    ["SHIPMENT_CREATED", 0, null],
+    ["DRIVER_ASSIGNED", 1, null],
+    ["SHIPMENT_STATUS_CHANGED", 2, "PICKED_UP"],
+    ["SHIPMENT_STATUS_CHANGED", 3, "IN_TRANSIT"],
+  ]);
+
+  // The simulator ends at the dropoff. Its duplicate submissions must still leave one trigger.
+  const triggers = outbox.filter(row => !row.routing_key.startsWith("shipment."));
+  expect(triggers).toMatchObject([{
+    event_type: "NOTIFICATION_NEAR_DESTINATION",
+    routing_key: "notification.trigger.near_destination",
+    shipment_version: 3,
+  }]);
+  const { rows: [eligibility] } = await pool.query<{
+    current_status: string; driver_id: string; promised_delivery_at: Date | null; distance_metres: number; age_seconds: number;
+  }>(`
+    SELECT s.current_status, s.driver_id, s.promised_delivery_at,
+           ST_Distance(h.location, s.dropoff_geom) AS distance_metres,
+           EXTRACT(EPOCH FROM ($2::timestamptz - gps.recorded_at))::double precision AS age_seconds
+    FROM shipments s
+    JOIN driver_latest_locations gps ON gps.driver_id=s.driver_id AND gps.shipment_id=s.id
+    JOIN driver_location_history h ON h.gps_event_id=gps.event_id AND h.recorded_at=gps.recorded_at
+    WHERE s.id=$1`, [f.shipmentId, triggers[0].occurred_at]);
+  expect(eligibility).toMatchObject({ current_status: "IN_TRANSIT", driver_id: f.driverId, promised_delivery_at: null });
+  expect(eligibility.distance_metres).toBeLessThan(1000);
+  expect(eligibility.age_seconds).toBeGreaterThanOrEqual(0);
+  expect(eligibility.age_seconds).toBeLessThanOrEqual(30);
   if (process.env.GPS_E2E_LIVE_TILES === "1") {
     await expect(page.locator(".tracking-map .leaflet-tile-loaded").first()).toBeVisible();
   }

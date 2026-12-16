@@ -318,6 +318,87 @@ Bằng chứng Backend đã nghiệm thu trước cập nhật tài liệu PR15:
 
 Một số module Core hiện vẫn log lỗi PostgreSQL thô và một số unit test có thể nạp cấu hình `.env` qua module hiện hữu. Đây là các hạn chế cần xử lý riêng. Fixture HTTP/DB và lifecycle có ranh giới cô lập của chúng.
 
+### Kết quả kiểm thử Business History UC06
+
+Các lượt kiểm thử độc lập chạy trên nhánh `feature/core-delivery-history` với HEAD nền `adb42f51b336fdbd9d84c8d035b7f3bad8081f89`. Đối tượng kiểm thử là working tree chưa commit. Lượt RED gồm suite mới trước các sửa đổi Backend. Lượt GREEN bổ sung ba sửa đổi Backend, giữ nguyên suite. Lượt hồi quy đầy đủ chạy trên working tree UC06 đã sửa. Môi trường kiểm thử là Windows với PowerShell, ứng dụng Express thực tế trên cổng loopback tạm thời, PostgreSQL/PostGIS disposable tại `127.0.0.1:55433`, tài khoản và dữ liệu giả lập. Fixture Business History tắt Geocoding và không khởi động worker nền. [Ma trận test UC06](Test-Cases.md#26-lịch-sử-giao-hàng--uc06) · [Fixture HTTP/DB](../../apps/core-api/test/helpers/core-integration.ts#L60)
+
+| Lượt | Lệnh và bằng chứng | Kết quả |
+|---|---|---|
+| RED — C1.2.2b | Integration typecheck PASS. Lệnh runtime bên dưới được đối chiếu từ đầu ra terminal của người thực thi. | **18 subtest thực tế, 12 PASS, 6 FAIL dự kiến**, 0 lỗi ngoài dự kiến. Node runner báo **19 test, 12 PASS, 7 FAIL** vì tính cả parent thất bại. 0 cancelled, skipped hoặc todo. **3235.3653 ms**. |
+| GREEN — C1.2.2d | `npm.cmd run typecheck` và `npm.cmd run typecheck:integration:core` đều PASS. Lượt GREEN dùng cùng lệnh runtime. | **18/18 subtest thực tế PASS**. Node runner báo **19/19 PASS**, gồm parent. 0 fail, cancelled, skipped hoặc todo. **2484.6076 ms**. |
+
+Lệnh runtime dùng cho cả RED và GREEN tại `apps/core-api`:
+
+```powershell
+.\node_modules\.bin\tsx.cmd --test --test-concurrency=1 --test-reporter=spec test/delivery-history.integration.ts
+```
+
+Sáu subtest chuyển từ FAIL dự kiến sang PASS gồm bốn ca Customer/Driver có UUID viết hoa hoặc trộn hoa/thường (`DH-F02`), một ca percent encoding sai phải trả JSON 400 (`DH-F03`), và một ca log lỗi query phải loại bỏ dữ liệu lỗi gốc (`DH-F04`). Kết quả này xác nhận phạm vi Business History `DH-AC-01`–`DH-AC-10` và `DH-AC-13`. Việc chỉnh `reason` trong OpenAPI (`DH-F05`) được xác minh bằng kiểm tra schema tĩnh tại C1.2.2e.1.
+
+#### Hồi quy đầy đủ Backend — C1.2.2e.2
+
+| Lệnh tại `apps/core-api` | Kết quả độc lập | Thời lượng đã ghi |
+|---|---|---|
+| `npm.cmd run build` | PASS | |
+| `npm.cmd run typecheck` | PASS | |
+| `npm.cmd run typecheck:integration:core` | PASS | |
+| `npm.cmd test` | **216/216 PASS** | **1088.6737 ms** |
+| `npm.cmd run test:integration:core` | **74/74 PASS** | **10208.4402 ms** |
+| `node --import tsx --test --test-concurrency=1 --test-reporter=spec test/geocoding-entrypoint.lifecycle.ts` theo [Deployment Guide](../operations/Deployment-Guide.md#63-core-httpdb-và-lifecycle-cô-lập) | **8/8 PASS** | **28160.4208 ms** |
+| Tổng ba suite theo Node runner | **298/298 PASS** | **39457.5353 ms** |
+
+Core Integration chạy `shipments.integration.ts`, `dispatch.integration.ts`, `status.integration.ts`, `geocoding.integration.ts` và `delivery-history.integration.ts`. Suite History đóng góp **19 test** gồm 18 subtest và parent, giải thích mức tăng từ baseline lịch sử **279/279** tại `PR15.6b.5g` lên **298/298**. Tổng này đã bao gồm History trong lượt Core Integration và không cộng thêm lượt GREEN riêng. Cả ba suite có 0 fail, cancelled, skipped hoặc todo. `P0001` và `23514` là chẩn đoán dự kiến từ ca tiêm lỗi Outbox và ca vi phạm ràng buộc làm tròn trọng lượng. Các ca tương ứng đều PASS.
+
+Kiểm tra dọn tài nguyên tại C1.2.2f.1 dùng kết nối PostgreSQL chỉ đọc sau khi xác minh danh tính fixture. Không còn database disposable hoặc session theo quy ước của Core, History và lifecycle. Không tìm thấy thư mục tạm theo tiền tố của lifecycle, tiến trình Node đang chạy hoặc listener TCP do Node sở hữu tại thời điểm kiểm tra. Windows từ chối truy vấn CIM, nên chi tiết dòng lệnh tiến trình không được xác minh qua CIM. Dịch vụ PostgreSQL/PostGIS fixture vẫn được giữ lại.
+
+Nghiệm thu toàn bộ UC06 còn phụ thuộc vào kiểm chứng cây tích hợp PR15, quyết định hợp đồng và bằng chứng GPS Journey của SV02 (`DH-AC-11`, `DH-AC-12`, `TC-UC06-05`), và Frontend History Timeline của SV04. Tích hợp Notification thực hiện sau khi PR15 merge.
+
+### Kết quả kiểm thử Failed Delivery UC07
+
+Ngày 10/12/2026, người dùng kiểm thử độc lập working tree chưa commit trên nhánh `feature/core-delivery-exceptions`, với HEAD nền `5b5d211c962f4fa5c8933a2b24d442c04c6d3513`. Kết quả áp dụng cho Backend Failed Delivery cục bộ. [Ma trận hồi quy UC07](Test-Cases.md#27-ngoại-lệ-giao-hàng--uc07)
+
+| Phạm vi | Kiểm tra tại `apps/core-api` | Kết quả | Thời lượng |
+|---|---|---|---|
+| Có mục tiêu | `npm.cmd run typecheck:integration:core` | PASS | |
+| Có mục tiêu | [Status integration](../../apps/core-api/test/status.integration.ts#L8) | **13/13 PASS** | **3378.4101 ms** |
+| Hồi quy đầy đủ | `npm.cmd run build` | PASS | |
+| Hồi quy đầy đủ | `npm.cmd run typecheck` | PASS | |
+| Hồi quy đầy đủ | `npm.cmd test` | **216/216 PASS** | **1208.669 ms** |
+| Hồi quy đầy đủ | `npm.cmd run test:integration:core` | **76/76 PASS** | **10541.0197 ms** |
+| Hồi quy đầy đủ | [Geocoding entry-point lifecycle](../operations/Deployment-Guide.md#63-core-httpdb-và-lifecycle-cô-lập) | **8/8 PASS** | **27875.6046 ms** |
+| Tổng ba suite hồi quy | Node test runner | **300/300 PASS** | |
+| Kiểm tra tĩnh | `git diff --check` | PASS | |
+
+Số đếm của Node gồm cả parent test. Lượt Status riêng có 12 subtest và một parent. Hồi quy đầy đủ tăng từ **298/298** của Business History lên **300/300** nhờ hai subtest Status mới. Lượt Status riêng không được cộng lại vào tổng. Hồi quy đầy đủ có 0 fail, cancelled, skipped hoặc todo.
+
+Status và Core Integration gọi HTTP với PostgreSQL/PostGIS cô lập. Unit test được ghi riêng. Geocoding dùng mock provider. [Ca lifecycle nhận signal mô phỏng nhiều lần](../../apps/core-api/test/geocoding-entrypoint.lifecycle.ts#L490) xác nhận runtime, service, pool Geocoding và pool Core được dọn đúng một lần mỗi thành phần, không có fatal rejection và tiến trình thoát với mã 0.
+
+Trước khi nghiệm thu phát hành, cây tích hợp cuối phải chứa `DE-F01` và được xác minh lại. Late Risk và Overdue thuộc C1.2.4. Nghiệm thu GPS, Frontend, Notification và triển khai Cloud vẫn theo các luồng tích hợp riêng.
+
+### Kết quả kiểm thử ETA và đánh giá trễ
+
+Ngày 10/12/2026, người dùng kiểm thử độc lập working tree chưa commit trên nhánh `feature/core-delivery-exceptions`, HEAD `ae882d7b568d5a6c97072b49250180fdd572d503`. Kết quả này áp dụng cho Backend cục bộ, kèm ba sửa đổi Failed Delivery đã được chấp nhận. [Đối chiếu Acceptance Criteria](Test-Cases.md#đối-chiếu-kiểm-thử-backend-eta-và-đánh-giá-trễ)
+
+| Phạm vi | Kiểm tra tại `apps/core-api` | Kết quả | Thời lượng |
+|---|---|---|---|
+| Có mục tiêu | Typecheck integration | PASS | |
+| Có mục tiêu | ETA calculator unit | **4/4 PASS** | |
+| Có mục tiêu | Late delivery unit | **6/6 PASS** | |
+| Có mục tiêu | Shipment HTTP/PostGIS | **18/18 PASS** | |
+| Tổng có mục tiêu | Node test runner | **28/28 PASS** | **3803.2799 ms** |
+| Hồi quy đầy đủ | Build và production typecheck | PASS | |
+| Hồi quy đầy đủ | Unit | **220/220 PASS** | **3303.5911 ms** |
+| Hồi quy đầy đủ | Core integration | **77/77 PASS** | **20599.6193 ms** |
+| Hồi quy đầy đủ | Geocoding entry-point lifecycle | **8/8 PASS** | **32458.5789 ms** |
+| Tổng hồi quy đầy đủ | Node test runner | **305/305 PASS** | **56361.7893 ms** |
+| Kiểm tra tĩnh | `git diff --check` | PASS | |
+
+Số đếm của Node gồm parent test. Lượt có mục tiêu được ghi riêng. Hồi quy đầy đủ tăng từ 300 lên 305 so với bằng chứng Failed Delivery, gồm bốn unit ETA và một subtest Shipment đọc ETA/đánh giá trễ. Số fail, cancelled, skipped và todo đều bằng 0.
+
+Unit ETA dùng thời điểm xác định. HTTP/PostGIS dùng bản ghi GPS fixture đã commit. Geocoding dùng mock provider. [Ca nhận signal nhiều lần](../../apps/core-api/test/geocoding-entrypoint.lifecycle.ts#L490) xác nhận runtime, service, pool Geocoding và pool Core mỗi thành phần được dọn đúng một lần, không có fatal rejection và tiến trình thoát mã 0.
+
+Chờ kiểm chứng GPS ingestion thật đến ETA trên cây tích hợp PR15 Backend/GPS/Frontend và xác nhận ETA trên Tracking REST/SSE với SV02. SV04 còn phần hiển thị hạn cam kết, ETA, cờ trễ, Business History và ngoại lệ. Late Risk Notification thuộc UC08. Notification v2, C3 nghiệm thu cục bộ toàn hệ thống, C4 AI ETA và Stage D triển khai Cloud vẫn mở. Các lượt kiểm thử trên ghi nhận hành vi chức năng, chưa đo độ chính xác ETA hoặc hiệu năng.
+
 Một lượt thực thi Test Case được ghi nhận với các trường: `Test Case ID`, phiên bản ứng dụng, môi trường, thời gian chạy, dữ liệu đầu vào, kết quả thực tế, trạng thái `PASS`/`FAIL`/`BLOCKED`, bằng chứng và mã lỗi liên quan (nếu có).
 
 Các mức độ lỗi được phân loại như sau:

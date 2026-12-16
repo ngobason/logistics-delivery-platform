@@ -117,16 +117,17 @@ Ví dụ envelope ghi trong `outbox_messages.payload`:
 2. `BEGIN`, lấy `users.role` của tài khoản đang hoạt động và kiểm tra role `DRIVER`/`ADMIN`.
 3. Tính `requestHash = SHA256(JSON.stringify({ actorId, shipmentId, newStatus, expectedVersion, reason: reason ?? null }))` từ body đã được Zod chuẩn hóa.
 4. Dùng `pg_advisory_xact_lock(hashtext(key)::bigint)` để tuần tự hóa các request dùng cùng idempotency key.
-5. Tra `shipment_events` theo key. Nếu đã có và `shipment_id`, `event_type`, `requestHash` đều trùng: **không thực thi lại**; đọc `Shipment` hiện tại, commit giao dịch chỉ đọc và trả `200`. Nếu khác: rollback, `409 IDEMPOTENCY_CONFLICT`.
-6. Nếu key mới: `SELECT current_status, version, driver_id FROM shipments WHERE id = $1 FOR UPDATE`. Không tồn tại → `404`.
+5. Tra `shipment_events` theo key. Nếu đã có, so `shipment_id`, `event_type` và `requestHash`. So định danh UUID với `shipmentId.toLowerCase()` để hỗ trợ retry giữ nguyên UUID viết hoa. Hash tiếp tục dùng nguyên cách viết UUID trong request để tương thích với fingerprint đã lưu. Nếu khác lệnh, rollback và trả `409 IDEMPOTENCY_CONFLICT`.
+6. Với key mới hoặc lệnh trùng khớp, chạy `SELECT current_status, version, driver_id FROM shipments WHERE id = $1 FOR UPDATE`. Không tồn tại → `404`.
 7. Nếu actor là Driver, đối chiếu `drivers.user_id = actorId` với `shipments.driver_id`; Admin được miễn kiểm tra quan hệ phân công. Sai quyền → `403`.
-8. Kiểm tra `version === expectedVersion`, sau đó kiểm tra bảng `allowedNextStatuses`. Nếu lỗi → `409` và rollback.
-9. `UPDATE shipments` thành `newStatus`, `version = version + 1`, `updated_at = CURRENT_TIMESTAMP`; đặt `delivered_at = CURRENT_TIMESTAMP` **chỉ** khi `newStatus = DELIVERED`, ngược lại `NULL`.
-10. Nếu terminal và shipment có `driver_id`, cập nhật tài xế sang `AVAILABLE` chỉ khi `availability_status = BUSY`. Không cập nhật tài xế `OFFLINE` hoặc `AVAILABLE`.
-11. Tạo `eventId` và `occurredAt`; ghi `shipment_events` và `outbox_messages` với cùng event; gọi `readShipment(client, shipmentId)`; `COMMIT` rồi trả `200`.
-12. Khi có lỗi trước commit, thực hiện rollback và không để lại ghi dữ liệu một phần.
+8. Nếu lệnh trùng khớp và actor còn quyền trên vận đơn, đọc `Shipment` hiện tại, `COMMIT` và trả `200` trước khi kiểm tra version hoặc cạnh trạng thái. Trả kết quả kể cả khi vận đơn đã kết thúc. Không lặp lại cập nhật vận đơn, tài xế, lịch sử hoặc Outbox.
+9. Với lệnh mới, kiểm tra `version === expectedVersion`, sau đó kiểm tra bảng `allowedNextStatuses`. Nếu lỗi → `409` và rollback.
+10. `UPDATE shipments` thành `newStatus`, `version = version + 1`, `updated_at = CURRENT_TIMESTAMP`; đặt `delivered_at = CURRENT_TIMESTAMP` **chỉ** khi `newStatus = DELIVERED`, ngược lại `NULL`.
+11. Nếu terminal và shipment có `driver_id`, cập nhật tài xế sang `AVAILABLE` chỉ khi `availability_status = BUSY`. Không cập nhật tài xế `OFFLINE` hoặc `AVAILABLE`.
+12. Tạo `eventId` và `occurredAt`; ghi `shipment_events` và `outbox_messages` với cùng event; gọi `readShipment(client, shipmentId)`; `COMMIT` rồi trả `200`.
+13. Khi có lỗi trước commit, thực hiện rollback và không để lại ghi dữ liệu một phần. Giải phóng client trong `finally`.
 
-**Giải thích ranh giới:** Việc lặp lại key hợp lệ được kiểm tra **trước** khi khóa shipment và kiểm tra version/trạng thái. Nhờ vậy request đã commit có thể được retry ngay cả khi shipment hiện tại đã chuyển sang bước khác. Response retry phản ánh dữ liệu đọc tại thời điểm đó, không bắt buộc là snapshot ngay sau thao tác đầu tiên.
+Response retry phản ánh dữ liệu hiện tại của vận đơn. Lệnh mới vẫn giữ cùng State Machine, ranh giới giao dịch, quy tắc rollback và hợp đồng sự kiện.
 
 ### 3.2. Xử lý đồng thời
 
@@ -150,19 +151,22 @@ sequenceDiagram
     API->>API: Validate UUID/body/key/JWT
     API->>DB: BEGIN; verify active user and role
     API->>DB: Advisory lock by key; lookup idempotency
-    alt Same command already committed
-        API->>DB: readShipment(); COMMIT
-        API-->>Actor: 200 current Shipment (no new event)
-    else Key reused for another command
+    alt Key reused for another command
         API->>DB: ROLLBACK
         API-->>Actor: 409 IDEMPOTENCY_CONFLICT
-    else New key
+    else New key or matching command
         API->>DB: SELECT shipment FOR UPDATE
-        API->>DB: Authorize assigned Driver; check version/transition
-        alt Invalid request/business rule
+        API->>DB: Check current shipment authorization
+        alt Shipment missing or actor forbidden
             API->>DB: ROLLBACK
-            API-->>Actor: 403/404/409
-        else Valid transition
+            API-->>Actor: 404 / 403
+        else Authorized exact replay
+            API->>DB: readShipment(); COMMIT
+            API-->>Actor: 200 current Shipment (no writes)
+        else New command with version or transition conflict
+            API->>DB: ROLLBACK
+            API-->>Actor: 409
+        else Valid new command
             API->>DB: UPDATE shipment; optional release BUSY driver
             API->>DB: INSERT shipment_events + outbox_messages
             API->>DB: readShipment(); COMMIT
@@ -192,6 +196,8 @@ RabbitMQ hoặc consumer không đồng bộ xử lý không phải thành phầ
 | DB connection unavailable | `503 DATABASE_UNAVAILABLE` | Không ghi | `SS-AC-11` |
 | Câu lệnh DB lỗi trước commit | Rollback; `500 INTERNAL_ERROR` | Không ghi một phần | `SS-AC-11` |
 | RabbitMQ tạm ngừng sau commit | Outbox giữ event để Publisher retry | Shipment đã commit không rollback | `SS-AC-13` |
+
+Khi lỗi truy vấn, Status Router ghi thông điệp cố định `Update shipment status failed`. Log không kèm lỗi PostgreSQL gốc, stack trace, request body, lý do giao thất bại hoặc thông tin người nhận.
 
 JWT được xác minh với `JWT_SECRET`, thuật toán `HS256`; claim `sub` phải là UUID. Role lấy từ bảng `users`, không lấy từ token claim tùy ý. API không tiết lộ nguyên văn lỗi SQL hoặc secret trong response. Việc bảo đảm idempotent ở consumer và chính sách retry/DLQ thuộc các feature Outbox/Notifications; không tạo quy trình DLQ mới trong Shipment Status.
 

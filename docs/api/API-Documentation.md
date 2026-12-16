@@ -78,6 +78,7 @@ Mỗi endpoint áp dụng tập mã lỗi phù hợp; không phải endpoint nà
 | `PATCH` | `/api/v1/shipments/{shipmentId}/status` | Cập nhật trạng thái/giao thất bại (UC03, UC07) | Tài xế được gán, ADMIN |
 | `POST` | `/api/v1/drivers/me/locations` | Gửi một lô điểm GPS (UC04) | DRIVER |
 | `GET` | `/api/v1/shipments/{shipmentId}/tracking` | Snapshot theo dõi vận đơn (UC05) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
+| `GET` | `/api/v1/shipments/{shipmentId}/journey` | GPS Journey History với cursor pagination | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
 | `GET` | `/api/v1/shipments/{shipmentId}/tracking/stream` | Luồng cập nhật SSE (UC05) | Chủ vận đơn, tài xế được gán, DISPATCHER, ADMIN |
 | `GET` | `/api/v1/drivers/nearby` | Tra cứu tài xế khả dụng quanh tọa độ | DISPATCHER, ADMIN |
 
@@ -241,11 +242,21 @@ Authorization: Bearer <access_token>
 }
 ```
 
-`data` chứa mảng đối tượng `Shipment`. Kết quả sắp xếp theo `createdAt` giảm dần, tiếp theo `id` giảm dần. `total` đếm sau khi áp dụng quyền và `status`, trước phân trang. `role` lấy từ tài khoản active trong DB, kể cả khi trang rỗng. Giá trị sai, rỗng hoặc lặp của tham số đã khai báo trả `400 INVALID_REQUEST`.
+`data` chứa mảng kết quả đọc vận đơn theo schema `ShipmentRead` và giữ các trường bắt buộc của danh sách. Kết quả sắp xếp theo `createdAt` giảm dần, tiếp theo `id` giảm dần. `total` đếm sau khi áp dụng quyền và `status`, trước phân trang. `role` lấy từ tài khoản active trong DB, kể cả khi trang rỗng. Giá trị sai, rỗng hoặc lặp của tham số đã khai báo trả `400 INVALID_REQUEST`.
+
+**ETA và đánh giá trễ cho cả danh sách và chi tiết**
+
+| Trường bắt buộc | Ý nghĩa |
+|---|---|
+| `estimatedDeliveryAt` | Thời điểm giao dự kiến, dạng date-time hoặc `null`. Chỉ tính khi vận đơn `IN_TRANSIT` có GPS còn mới, đúng tài xế và vận đơn, cùng các đầu vào hợp lệ. GPS thiếu, cũ hoặc không dùng được trả `null`. Hai API đọc không dùng ETA đã lưu làm dự phòng. Đây là ước lượng theo khoảng cách đường thẳng địa lý. Quãng đường thực tế có thể dài hơn. |
+| `lateRisk` | Boolean. Với vận đơn chưa kết thúc có hạn cam kết, cờ bật khi ETA trả trong cùng phản hồi sau hạn. |
+| `isOverdue` | Boolean. Với vận đơn chưa kết thúc có hạn cam kết, cờ bật khi thời điểm đánh giá của server sau hạn, kể cả khi ETA là `null`. Hai cờ có thể cùng bằng `true`. |
+
+Phản hồi lệnh tạo, phân công và cập nhật trạng thái giữ ngữ nghĩa các trường đã lưu. Tracking REST/SSE dùng cùng helper ETA động; xem hợp đồng tích hợp GPS Journey và Tracking bên dưới.
 
 ### 4.3. Chi tiết vận đơn – `GET /api/v1/shipments/{shipmentId}`
 
-**Quyền:** Khách hàng sở hữu, tài xế được phân công, `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`, một đối tượng `Shipment`.
+**Quyền:** Khách hàng sở hữu, tài xế được phân công, `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`, một đối tượng `ShipmentRead` với ETA và hai cờ đánh giá khi đọc như mục 4.2.
 
 `shipmentId` bắt buộc là UUID. Nếu không tồn tại, API trả `404 NOT_FOUND`; nếu người gọi không có quyền xem, trả `403 FORBIDDEN`.
 
@@ -512,7 +523,7 @@ Các trường còn lại của `snapshot` giữ cùng cấu trúc với phản 
 
 Khi gọi bằng trình duyệt, client cần gửi được `Authorization: Bearer ...`; sử dụng `fetch()` với streaming reader là một cách đáp ứng yêu cầu này. Không giả định `EventSource` mặc định của trình duyệt có thể tùy ý thêm Authorization header.
 
-### 5.4. Tìm tài xế gần vị trí – `GET /api/v1/drivers/nearby`
+### 5.5. Tìm tài xế gần vị trí – `GET /api/v1/drivers/nearby`
 
 **Quyền:** `DISPATCHER`, `ADMIN`. **Kết quả:** `200 OK`.
 
@@ -656,3 +667,31 @@ Giá trị `database` là tên database thực tế được máy chủ trả v�
   "service": "postgres"
 }
 ```
+
+
+### GPS Journey and live Tracking ETA integration
+
+`GET /api/v1/shipments/{shipmentId}/journey` returns `{ shipmentId, points, limit, nextCursor }`.
+Bearer authentication and shipment object authorization apply before returning GPS. Customer owners,
+currently assigned Drivers, Dispatchers and Admins may read the shipment journey, including points from
+previous assigned drivers. `points` contains existing LiveLocation fields. Empty history returns an empty
+array and `nextCursor: null`. Responses use `Cache-Control: private, no-store`.
+
+`limit` defaults to 20, accepts scalar integers 1–100. Optional opaque base64url `cursor` is bound to the
+shipment and encodes the last `(recorded_at, sequence_number, gps_event_id)` tuple. Invalid inputs return
+400 INVALID_REQUEST; authentication/authorization/not-found errors use 401/403/404; dependency failures
+return 503 SERVICE_UNAVAILABLE. Ordering is ascending by that tuple. Cursor timestamps preserve PostgreSQL
+microseconds. No offset or total is provided. Pagination is a live traversal, not a frozen snapshot:
+backfilled points before the cursor require restarting the journey; they do not shift subsequent pages.
+GPS Processing's global eventId deduplication remains the source of duplicate prevention. Distinct events
+at the same coordinates remain distinct. Recorded and received times remain unchanged.
+
+Tracking REST, initial SSE and five-second polls use readLiveShipmentEtas(), as Shipment GET does. ETA is ISO UTC or
+null, only for IN_TRANSIT with matching committed driver/shipment GPS aged 0–30 seconds, measured speed
+5–120 km/h, and valid destination/distance. No stored ETA fallback. Calculation uses the response evaluation
+time, so separate requests can have different timestamps. SSE retains snapshot/complete, heartbeat,
+polling, expiry and RabbitMQ transport. Location pushes immediately reuse the last evaluated ETA. Active polls retain newer positions for the same driver.
+Terminal polls send the frozen snapshot, complete event and close the stream even during GPS traffic. Subscriber ACK remains after synchronous emit and does not wait for ETA queries/browser.
+No writes, migration, new event type or lateRisk/isOverdue fields are introduced by this integration.
+
+Integration fixtures accept `CORE_TEST_POSTGRES_PORT` for an alternative loopback test PostgreSQL port (decimal integer 1–65535, default 55433). Core tests still create and drop only uniquely named disposable databases.
