@@ -52,8 +52,10 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
       journeyRequests.push({ limit: url.searchParams.get("limit"), cursor });
       const firstJourneyPoint = { ...location };
       const secondJourneyPoint = { ...location, eventId: "00000000-0000-4000-8000-000000000012",
+        latitude: 21.0290, longitude: 105.8535,
         sequenceNumber: 2, recordedAt: "2026-11-16T10:00:01.000Z", receivedAt: "2026-11-16T10:00:01.000Z" };
       const thirdJourneyPoint = { ...location, eventId: "00000000-0000-4000-8000-000000000013",
+        latitude: 21.0295, longitude: 105.8528,
         sequenceNumber: 3, recordedAt: "2026-11-16T10:00:02.000Z", receivedAt: "2026-11-16T10:00:02.000Z" };
       if (options.journeyPaging && cursor === null) {
         return route.fulfill({ json: { shipmentId: shipment.id, points: [firstJourneyPoint], limit: 100, nextCursor: "opaque-page-cursor" } });
@@ -157,7 +159,8 @@ test("GPS journey uses cursor pages and refreshes the loaded tail from realtime 
   expect(journeyRequests[1]).toEqual({ limit: "100", cursor: "opaque-page-cursor" });
   await expect(page.locator(".gps-journey-line")).toBeVisible();
   await page.evaluate(point => (window as unknown as TrackingWindow).pushTracking({ location: point }), {
-    ...location, eventId: "00000000-0000-4000-8000-000000000013", sequenceNumber: 3,
+    ...location, eventId: "00000000-0000-4000-8000-000000000013",
+    latitude: 21.0295, longitude: 105.8528, sequenceNumber: 3,
     recordedAt: "2026-11-16T10:00:02.000Z", receivedAt: "2026-11-16T10:00:02.000Z",
   });
   await expect.poll(() => journeyRequests.length).toBe(3);
