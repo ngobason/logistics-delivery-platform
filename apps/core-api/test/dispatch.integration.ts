@@ -199,7 +199,39 @@ test("UC02 HTTP/DB integration", { timeout: 120_000 }, async t => {
     assert.deepEqual(await h.state(shipment.id), after);
   });
 
-  await t.test("DP-AC-09: exact replay returns current Shipment; changed command or shared key conflicts", async () => {
+  const ineligibleAccounts = [
+    { reason: "inactive account", active: false, role: "DRIVER" },
+    { reason: "account role changed to CUSTOMER", active: true, role: "CUSTOMER" },
+  ];
+  for (const { reason, active, role } of ineligibleAccounts) {
+    await t.test(`C2.4: AVAILABLE profile with ${reason} cannot be assigned and leaves state unchanged`, async () => {
+      const shipment = await h.createShipment(customer);
+      const candidate = await h.driver();
+      await h.db.query("UPDATE users SET is_active=$2, role=$3 WHERE id=$1", [candidate.id, active, role]);
+
+      const before = await h.state(shipment.id);
+      const driverBefore = (await h.db.query("SELECT * FROM drivers WHERE id=$1", [candidate.driverId])).rows[0];
+      assert.equal(driverBefore.availability_status, "AVAILABLE");
+
+      expectError(await h.request("PATCH", path(shipment.id), dispatcher,
+        { driverId: candidate.driverId, expectedVersion: shipment.version }), 409, "DRIVER_UNAVAILABLE");
+
+      assert.deepEqual(await h.state(shipment.id), before);
+      assert.deepEqual((await h.db.query("SELECT * FROM drivers WHERE id=$1", [candidate.driverId])).rows[0], driverBefore);
+    });
+  }
+
+  await t.test("C2.4: assignment waits for a concurrent account deactivation and rejects after it commits", async () => {
+    const shipment = await h.createShipment(customer);
+    const candidate = await h.driver();
+    const [result] = await h.concurrent("UPDATE users SET is_active=FALSE WHERE id=$1", [candidate.id], [
+      () => h.request("PATCH", path(shipment.id), dispatcher,
+        { driverId: candidate.driverId, expectedVersion: shipment.version }),
+    ]);
+    expectError(result, 409, "DRIVER_UNAVAILABLE");
+  });
+
+  await t.test("DP-AC-09: exact replay returns current Shipment after driver deactivation; changed command or shared key conflicts", async () => {
     const createKey = randomUUID();
     const shipment = await h.createShipment(customer, {}, createKey);
     const candidate = await h.driver();
@@ -210,6 +242,7 @@ test("UC02 HTTP/DB integration", { timeout: 120_000 }, async t => {
     const progressed = await h.request("PATCH", `/api/v1/shipments/${shipment.id}/status`, candidate,
       { newStatus: "PICKED_UP", expectedVersion: 1 });
     assert.equal(progressed.status, 200);
+    await h.db.query("UPDATE users SET is_active=FALSE WHERE id=$1", [candidate.id]);
     const before = await h.state(shipment.id);
     const replay = await h.request("PATCH", path(shipment.id), dispatcher, body, key);
     assert.equal(replay.status, 200);
