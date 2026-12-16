@@ -120,6 +120,30 @@ Nếu thay đổi `POSTGRES_USER` hoặc `POSTGRES_DB` trong `.env`, thay các �
 
 Các migration này tạo cấu trúc dữ liệu và không sinh sẵn tài khoản hoặc vận đơn mẫu. Chỉ áp dụng trên database chưa có schema tương ứng; không chạy lại vô điều kiện trên database đang sử dụng. Compose không tự thực thi migration.
 
+#### Cấp tài khoản và mật khẩu qua CLI
+
+Chạy từ `apps/core-api` trên máy quản trị có quyền ghi vào database đích. CLI dùng cấu hình PostgreSQL của Core API. Kiểm tra lại môi trường đích trước khi chạy và áp dụng các migration cần thiết cho stack. CLI dùng cột `users.password_hash` từ migration `001`.
+
+CLI đọc chính xác nội dung UTF-8 từ stdin, gồm cả khoảng trắng. Dùng nguồn bí mật hoặc tệp bí mật chỉ người vận hành đọc được, không BOM, không có ký tự xuống dòng do công cụ tự thêm. Mật khẩu phải dài từ 12 đến 128 ký tự. Tránh đưa mật khẩu vào tham số, biến môi trường, câu lệnh shell hoặc Git.
+
+Ví dụ trên Linux với tệp bí mật đã được cấp quyền đọc riêng cho người vận hành:
+
+```bash
+npm run --silent account:provision -- create --email driver@example.invalid --full-name "Demo Driver" --role DRIVER < /run/secrets/account-password
+npm run --silent account:provision -- set-password --email customer@example.invalid < /run/secrets/account-password
+npm run --silent account:provision -- replace-password --email customer@example.invalid < /run/secrets/replacement-password
+```
+
+Ví dụ trên Windows PowerShell. Dùng `cmd.exe` để chuyển hướng nguyên byte từ tệp có ACL giới hạn:
+
+```powershell
+cmd.exe --% /d /c npm.cmd run --silent account:provision -- create --email driver@example.invalid --full-name "Demo Driver" --role DRIVER < "C:\Secure\account-password"
+cmd.exe --% /d /c npm.cmd run --silent account:provision -- set-password --email customer@example.invalid < "C:\Secure\account-password"
+cmd.exe --% /d /c npm.cmd run --silent account:provision -- replace-password --email customer@example.invalid < "C:\Secure\replacement-password"
+```
+
+`create` hỗ trợ `CUSTOMER`, `DRIVER`, `DISPATCHER`, `ADMIN`. Tài khoản tài xế mới được tạo cùng hồ sơ `OFFLINE` trong một giao dịch. `set-password` dành cho tài khoản chưa có mật khẩu và `replace-password` dành cho tài khoản đã có mật khẩu. Cả hai giữ nguyên danh tính và trạng thái hoạt động. Nếu email có khoảng trắng bao quanh trong dữ liệu cũ hoặc nhiều tài khoản trùng sau khi chuẩn hóa, rà soát dữ liệu trước khi cấp thông tin đăng nhập. Chạy CLI từ bản mã nguồn của Core API có cài công cụ phát triển. Runtime image chỉ chứa ứng dụng đã build.
+
 Kiểm tra các bảng sau khi áp dụng:
 
 ```powershell

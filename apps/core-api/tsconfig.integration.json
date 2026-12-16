@@ -6,6 +6,7 @@
   },
   "include": [
     "src",
+    "test/account-provisioning.integration.ts",
     "test/helpers/core-integration.ts",
     "test/delivery-history.integration.ts",
     "test/journey-tracking.integration.ts",
