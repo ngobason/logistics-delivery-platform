@@ -5,12 +5,13 @@ import { resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 import type { PoolClient } from "pg";
+import type { GpsEvent } from "../src/gps-contract";
 import { NotificationHandoffPublisher } from "../src/notification-handoff-publisher";
 import { NotificationHandoffStore } from "../src/notification-handoff-store";
 import { MockNotificationProvider } from "../src/notification-provider";
 import { NotificationStore } from "../src/notification-store";
 import { assertNotificationTopology, READY_QUEUE } from "../src/notification-topology";
-import { enqueueLateRisk, enqueueNearDestination } from "../src/notification-triggers";
+import { enqueueNearDestination } from "../src/notification-triggers";
 import { NotificationConsumer, processNotification } from "../src/notification-worker";
 import { createCoreHarness } from "./helpers/core-integration";
 
@@ -74,47 +75,78 @@ test("C2.2 trigger eligibility, durable deduplication and Notification delivery"
   const wrongDriver = await seedPoint(shipment.id, otherDriver.driverId, now, 800);
   assert.equal(await transaction(db => enqueueNearDestination(db, { ...wrongDriver, evaluatedAt: now })), null);
 
-  const superseded = await seedPoint(shipment.id, driver.driverId, new Date(now.getTime() - 30_001), 700);
-  const near = await seedPoint(shipment.id, driver.driverId, new Date(now.getTime() - 30_000), 800);
-  assert.equal(await transaction(db => enqueueNearDestination(db, {
-    ...superseded, evaluatedAt: new Date(now.getTime() - 1),
-  })), null, "an otherwise fresh historical point is no longer canonical");
-  const enqueueNear = (db: PoolClient) => enqueueNearDestination(db, { ...near, evaluatedAt: now });
-  assert.ok(await transaction(enqueueNear, false), "a rollback must leave the milestone available");
-  const nearResults = await Promise.all([transaction(enqueueNear), transaction(enqueueNear)]);
-  const nearId = nearResults.find(value => value !== null);
-  assert.ok(nearId);
-  assert.equal(nearResults.filter(Boolean).length, 1);
-  const next = await seedPoint(shipment.id, driver.driverId, now, 700);
-  assert.equal(await transaction(db => enqueueNearDestination(db, { ...next, evaluatedAt: now })), null);
+  const { persistGpsBatch } = require("../src/gps-processor") as typeof import("../src/gps-processor");
+  let sequenceNumber = 1;
+  async function point(shipmentId: string, driverId: string, distance: number, age = 0,
+    speedKmh: number | null = 25): Promise<GpsEvent> {
+    const { rows: [position] } = await h.db.query<{ latitude: number; longitude: number }>(`
+      SELECT ST_Y(location) AS latitude, ST_X(location) AS longitude FROM (
+        SELECT ST_Project(dropoff_geom, $2::double precision, 0)::geometry AS location
+        FROM shipments WHERE id=$1
+      ) projected`, [shipmentId, distance]);
+    return { shipmentId, driverId, eventId: randomUUID(), eventType: "DRIVER_LOCATION_RECORDED", schemaVersion: 1,
+      receivedAt: now.toISOString(),
+      data: { ...position, speedKmh, sequenceNumber: ++sequenceNumber,
+        recordedAt: new Date(now.getTime() - age).toISOString() } };
+  }
+  const triggers = (shipmentId: string) => h.db.query<{ event_type: string; event_id: string }>(`
+    SELECT event_type, payload->>'eventId' AS event_id FROM outbox_messages
+    WHERE shipment_id=$1 AND event_type IN ('NOTIFICATION_NEAR_DESTINATION', 'NOTIFICATION_LATE_RISK')`, [shipmentId]);
 
-  const promise = new Date(now.getTime() + 60_000);
-  const eta = new Date(promise.getTime() + 60_000);
-  const risk = { shipmentId: shipment.id, shipmentVersion: shipment.version, evaluatedAt: now, estimatedDeliveryAt: eta };
-  assert.equal(await transaction(db => enqueueLateRisk(db, risk)), null, "no customer promise");
-  assert.deepEqual((await h.state(shipment.id)).shipment, before.shipment);
+  // Begin production-path checks with a clean latest row after the synthetic boundary fixtures.
+  await h.db.query("DELETE FROM driver_latest_locations WHERE driver_id=ANY($1::uuid[])", [[driver.driverId, otherDriver.driverId]]);
+  const promise = new Date(now.getTime() + 1000);
+  await h.db.query("UPDATE shipments SET promised_delivery_at=$2 WHERE id=$1", [shipment.id, promise]);
+  await persistGpsBatch([await point(shipment.id, driver.driverId, 800, 31_000)], h.db);
+  assert.equal((await triggers(shipment.id)).rowCount, 0, "stale canonical point");
+  await h.db.query("UPDATE shipments SET promised_delivery_at=NULL WHERE id=$1", [shipment.id]);
+  const boundary = await point(shipment.id, driver.driverId, 1000, 1000);
+  await persistGpsBatch([await point(shipment.id, driver.driverId, 700, 2000), boundary], h.db);
+  assert.equal((await triggers(shipment.id)).rowCount, 0, "strict threshold and superseded batch point");
+  await h.db.query("UPDATE shipments SET promised_delivery_at=$2 WHERE id=$1", [shipment.id, promise]);
+  await persistGpsBatch([boundary, await point(shipment.id, driver.driverId, 700, 1500)], h.db);
+  assert.equal((await triggers(shipment.id)).rowCount, 0, "retry and older point after adding a promise");
+
+  await h.db.query("UPDATE shipments SET promised_delivery_at=$2 WHERE id=$1", [shipment.id, new Date(now.getTime() - 5000)]);
+  await persistGpsBatch([await point(shipment.id, driver.driverId, 1200, 500, null)], h.db);
+  assert.equal((await triggers(shipment.id)).rowCount, 0, "overdue without an ETA");
   await h.db.query("UPDATE shipments SET promised_delivery_at=$2 WHERE id=$1", [shipment.id, promise]);
   const promisedShipment = (await h.state(shipment.id)).shipment;
-  assert.equal(await transaction(db => enqueueLateRisk(db, { ...risk, estimatedDeliveryAt: promise })), null);
-  assert.equal(await transaction(db => enqueueLateRisk(db, { ...risk, shipmentVersion: shipment.version + 1 })), null);
-  assert.equal(await transaction(db => enqueueLateRisk(db, { ...risk, evaluatedAt: eta, estimatedDeliveryAt: null })), null,
-    "an overdue assessment with no ETA is ineligible");
-  const lateId = await transaction(db => enqueueLateRisk(db, risk));
-  assert.ok(lateId);
-  assert.equal(await transaction(db => enqueueLateRisk(db, { ...risk, estimatedDeliveryAt: new Date(eta.getTime() + 1) })), null);
+
+  const eligible = await point(shipment.id, driver.driverId, 800);
+  await h.db.query("ALTER TABLE outbox_messages ADD CONSTRAINT test_reject_late_risk CHECK (event_type <> 'NOTIFICATION_LATE_RISK')");
+  try {
+    await assert.rejects(persistGpsBatch([eligible], h.db), { code: "23514" });
+    assert.equal((await triggers(shipment.id)).rowCount, 0, "the earlier near-destination insert was rolled back");
+    for (const [table, key] of [
+      ["gps_processed_events", "event_id"], ["driver_location_history", "gps_event_id"],
+      ["driver_latest_locations", "event_id"],
+    ]) {
+      assert.equal((await h.db.query(`SELECT 1 FROM ${table} WHERE ${key}=$1`, [eligible.eventId])).rowCount, 0);
+    }
+  } finally {
+    await h.db.query("ALTER TABLE outbox_messages DROP CONSTRAINT test_reject_late_risk");
+  }
+  await persistGpsBatch([eligible], h.db);
+  await persistGpsBatch([eligible, await point(shipment.id, driver.driverId, 700)], h.db);
+  const alerts = await triggers(shipment.id);
+  assert.equal(alerts.rowCount, 2);
+  const nearId = alerts.rows.find(row => row.event_type === "NOTIFICATION_NEAR_DESTINATION")?.event_id;
+  const lateId = alerts.rows.find(row => row.event_type === "NOTIFICATION_LATE_RISK")?.event_id;
+  assert.ok(nearId && lateId);
 
   const delayed = await h.inTransit(customer, otherDriver, dispatcher);
-  const delayedPoint = await seedPoint(delayed.id, otherDriver.driverId, now, 800);
-  const suppressedId = await transaction(db => enqueueNearDestination(db, { ...delayedPoint, evaluatedAt: now }));
+  await persistGpsBatch([await point(delayed.id, otherDriver.driverId, 800)], h.db);
+  const suppressedId = (await triggers(delayed.id)).rows[0]?.event_id;
   assert.ok(suppressedId);
   const delivered = await h.request("PATCH", `/api/v1/shipments/${delayed.id}/status`, otherDriver,
     { newStatus: "DELIVERED", expectedVersion: delayed.version });
   assert.equal(delivered.status, 200);
-  assert.equal(await transaction(db => enqueueNearDestination(db, { ...delayedPoint, evaluatedAt: now })), null);
   await h.db.query("UPDATE shipments SET promised_delivery_at=$2 WHERE id=$1", [delayed.id, promise]);
-  assert.equal(await transaction(db => enqueueLateRisk(db, {
-    ...risk, shipmentId: delayed.id, shipmentVersion: delivered.body.version,
-  })), null, "a terminal shipment cannot trigger a late-risk notification");
+  await persistGpsBatch([await point(delayed.id, otherDriver.driverId, 700)], h.db);
+  assert.deepEqual((await triggers(delayed.id)).rows, [
+    { event_type: "NOTIFICATION_NEAR_DESTINATION", event_id: suppressedId },
+  ]);
   const after = await h.state(shipment.id);
   assert.deepEqual(after.shipment, promisedShipment);
   assert.deepEqual(after.events, before.events);
