@@ -1,61 +1,200 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 
-vi.mock("./DriverDashboard", () => ({ default: () => null }));
-vi.mock("./DispatcherDashboard", () => ({ default: () => null }));
-vi.mock("./TrackingMap", () => ({ TrackingMap: () => null }));
+vi.mock("./DriverDashboard", () => ({ default: () => <h3>Driver workspace</h3> }));
+vi.mock("./DispatcherDashboard", () => ({ default: () => <h3>Dispatch workspace</h3> }));
 vi.mock("./CreateShipmentForm", () => ({
-  CreateShipmentForm: ({ role }: { role: string }) => (
-    <section aria-label="Tạo vận đơn">
-      <h3>Tạo vận đơn mới</h3>
-      <p>{role}</p>
-    </section>
-  ),
+  CreateShipmentForm: ({ role }: { role: string }) => <section aria-label="Tạo vận đơn">{role}</section>,
 }));
 
-function response(data: unknown) {
-  return { ok: true, status: 200, json: async () => data } as Response;
+const customerId = "00000000-0000-4000-8000-000000000001";
+const shipmentId = "00000000-0000-4000-8000-000000000002";
+const shipment = { id: shipmentId, trackingCode: "PRIVATE-001", recipientName: "Private recipient", currentStatus: "IN_TRANSIT",
+  version: 2, pickup: { address: "Pickup" }, dropoff: { address: "Dropoff" } };
+const credentials = { email: "customer@example.invalid", password: " e\u0301 🧪 " };
+const logout = () => fireEvent.click(screen.getByRole("button", { name: "Đăng xuất" }));
+const loginButton = () => screen.getByRole("button", { name: "Đăng nhập" });
+const json = (body: unknown, status = 200, headers?: HeadersInit) => Response.json(body, { status, headers });
+
+function profile(role = "CUSTOMER", expiresIn = 1800) {
+  return json({ accessToken: `fixture.${role}.token`, tokenType: "Bearer", expiresIn,
+    user: { id: customerId, fullName: `Demo ${role}`, role } });
 }
 
-describe("App shipment creation session", () => {
-  beforeEach(() => {
-    const rolesByToken: Record<string, string> = {
-      "customer-token": "CUSTOMER",
-      "dispatcher-token": "DISPATCHER",
-      "driver-token": "DRIVER",
-    };
+function submitLogin() {
+  fireEvent.change(screen.getByLabelText("Email"), { target: { value: credentials.email } });
+  fireEvent.change(screen.getByLabelText("Mật khẩu"), { target: { value: credentials.password } });
+  fireEvent.click(loginButton());
+}
 
-    vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => {
-      if (url === "/api/v1/health") return Promise.resolve(response({ status: "ok" }));
-      const authorization = new Headers(init?.headers).get("Authorization") ?? "";
-      const token = authorization.replace(/^Bearer\s+/, "");
-      return Promise.resolve(response({
-        data: [], total: 0, limit: 10, offset: 0,
-        role: rolesByToken[token] ?? "DRIVER",
-      }));
-    }));
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(accept => { resolve = accept; });
+  return { promise, resolve };
+}
+
+describe("App authentication", () => {
+  let reply: () => Response | Promise<Response>;
+  let list: () => Response | Promise<Response>;
+  let stream: () => Response | Promise<Response>;
+  const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async url => {
+    if (url.endsWith("/health")) return json({ status: "ok" });
+    if (url.endsWith("/auth/login")) return reply();
+    if (url.includes("/shipments?")) return list();
+    if (url.endsWith("/history?limit=20&offset=0")) return json({ events: [], total: 0 });
+    if (url.includes("/journey?")) return json({ shipmentId, points: [], limit: 100, nextCursor: null });
+    if (url.endsWith("/tracking/stream")) return stream();
+    return json(shipment);
   });
 
-  it("replaces the creation form when the token changes and hides it for drivers", async () => {
+  beforeEach(() => {
+    reply = () => profile();
+    list = () => json({ data: [shipment], total: 1, offset: 0, role: "DRIVER" });
+    stream = () => json({}, 503);
+    vi.stubGlobal("fetch", fetchMock);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it("uses the login profile for all four workspaces and sends the exact password and Bearer header", async () => {
     render(<App />);
-    const tokenInput = screen.getByLabelText("JWT thử nghiệm");
+    for (const role of ["CUSTOMER", "DISPATCHER", "DRIVER", "ADMIN"]) {
+      reply = () => profile(role);
+      submitLogin();
+      expect(await screen.findByText(`Demo ${role} · ${role}`)).toBeVisible();
+      expect(await screen.findByText("PRIVATE-001")).toBeVisible();
+      const create = screen.queryByRole("region", { name: "Tạo vận đơn" });
+      if (role === "CUSTOMER" || role === "DISPATCHER") expect(within(create!).getByText(role)).toBeVisible();
+      else expect(create).toBeNull();
+      expect(Boolean(screen.queryByText("Driver workspace"))).toBe(role === "DRIVER");
+      expect(Boolean(screen.queryByText("Dispatch workspace"))).toBe(["DISPATCHER", "ADMIN"].includes(role));
+      const loginCall = fetchMock.mock.calls.findLast(([url]) => url.endsWith("/auth/login"));
+      expect(JSON.parse(String(loginCall?.[1]?.body))).toEqual(credentials);
+      const listCall = fetchMock.mock.calls.findLast(([url]) => url.includes("/shipments?"));
+      expect(new Headers(listCall?.[1]?.headers).get("Authorization")).toBe(`Bearer fixture.${role}.token`);
+      logout();
+      expect(screen.queryByText("PRIVATE-001")).toBeNull();
+    }
+  });
 
-    fireEvent.change(tokenInput, { target: { value: "customer-token" } });
-    const form = await screen.findByRole("region", { name: "Tạo vận đơn" });
-    expect(within(form).getByText("CUSTOMER")).toBeInTheDocument();
-    expect(screen.getAllByRole("region", { name: "Tạo vận đơn" })).toHaveLength(1);
+  it.each([
+    ["credentials", () => json({ message: "private information" }, 401), /Email hoặc mật khẩu không đúng/],
+    ["invalid payload", () => json({ accessToken: "private information" }), /Phản hồi đăng nhập không hợp lệ/],
+    ["invalid JSON", () => new Response("invalid"), /Phản hồi đăng nhập không hợp lệ/],
+    ["network", () => Promise.reject(new Error("private information")), /Không thể kết nối/],
+    ["unavailable", () => json({}, 503), /tạm thời không khả dụng/],
+    ["rate limit", () => json({}, 429, { "Retry-After": "37" }), /37 giây/],
+  ] as const)("shows a safe error for %s", async (_label, response, message) => {
+    reply = response;
+    render(<App />);
+    submitLogin();
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+    expect(screen.queryByText(/private information/)).toBeNull();
+    expect(fetchMock.mock.calls.filter(([url]) => url.endsWith("/auth/login"))).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: "Đăng xuất" })).toBeNull();
+  });
 
-    fireEvent.change(tokenInput, { target: { value: "dispatcher-token" } });
-    await waitFor(() => {
-      const forms = screen.getAllByRole("region", { name: "Tạo vận đơn" });
-      expect(forms).toHaveLength(1);
-      expect(within(forms[0]).getByText("DISPATCHER")).toBeInTheDocument();
+  it("blocks duplicate submissions and ignores an obsolete login response after unmount", async () => {
+    const pending = deferred<Response>();
+    reply = () => pending.promise;
+    const first = render(<App />);
+    submitLogin();
+    const button = screen.getByRole("button", { name: "Đang đăng nhập…" });
+    expect(button).toBeDisabled();
+    fireEvent.submit(button.closest("form")!);
+    const requests = fetchMock.mock.calls.filter(([url]) => url.endsWith("/auth/login"));
+    expect(requests).toHaveLength(1);
+    first.unmount();
+    expect(requests[0][1]?.signal?.aborted).toBe(true);
+    render(<App />);
+    await act(async () => pending.resolve(profile()));
+    expect(loginButton()).toBeVisible();
+  });
+
+  it("keeps credentials in memory and requires login after a fresh mount", async () => {
+    const persist = vi.spyOn(Storage.prototype, "setItem");
+    const first = render(<App />);
+    submitLogin();
+    expect(await screen.findByText("PRIVATE-001")).toBeVisible();
+    first.unmount();
+    render(<App />);
+    expect(loginButton()).toBeVisible();
+    expect(screen.queryByText("PRIVATE-001")).toBeNull();
+    expect(persist).not.toHaveBeenCalled();
+    expect(document.cookie).toBe("");
+    expect(location.href).not.toContain("fixture.CUSTOMER.token");
+  });
+
+  it("keeps the session on protected 403 and ends it on protected 401", async () => {
+    list = () => json({ message: "Insufficient permissions" }, 403);
+    render(<App />);
+    submitLogin();
+    expect(await screen.findByRole("alert")).toHaveTextContent("Insufficient permissions");
+    expect(screen.getByRole("button", { name: "Đăng xuất" })).toBeVisible();
+    list = () => json({ message: "Expired" }, 401);
+    fireEvent.click(screen.getByRole("button", { name: "Tải vận đơn" }));
+    expect(await screen.findByRole("button", { name: "Đăng nhập" })).toBeVisible();
+  });
+
+  it("ignores an old protected 401 after a different account logs in", async () => {
+    const old = deferred<Response>();
+    list = () => old.promise;
+    render(<App />);
+    submitLogin();
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes("/shipments?"))).toBe(true));
+    const oldCall = fetchMock.mock.calls.find(([url]) => url.includes("/shipments?"));
+    logout();
+    expect(oldCall?.[1]?.signal?.aborted).toBe(true);
+    reply = () => profile("ADMIN");
+    list = () => json({ data: [], total: 0, offset: 0 });
+    submitLogin();
+    expect(await screen.findByText("Demo ADMIN · ADMIN")).toBeVisible();
+    await act(async () => old.resolve(json({}, 401)));
+    expect(screen.getByText("Demo ADMIN · ADMIN")).toBeVisible();
+  });
+
+  it.each(["timer", "resume"])("expires with %s checks", async (trigger) => {
+    vi.useFakeTimers();
+    reply = () => profile("CUSTOMER", 1);
+    render(<App />);
+    await act(async () => submitLogin());
+    expect(screen.getByText("PRIVATE-001")).toBeVisible();
+    if (trigger === "timer") await act(async () => vi.advanceTimersByTimeAsync(1000));
+    else {
+      vi.setSystemTime(Date.now() + 1001);
+      fireEvent(window, new Event("pageshow"));
+    }
+    expect(loginButton()).toBeVisible();
+    expect(screen.queryByText("PRIVATE-001")).toBeNull();
+  });
+
+  it.each([false, true])("aborts tracking and prevents reconnect after logout (already retrying: %s)", async retrying => {
+    vi.useFakeTimers();
+    const pending = deferred<Response>();
+    stream = () => retrying ? json({}, 503) : pending.promise;
+    render(<App />);
+    await act(async () => submitLogin());
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Xem" })));
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    const streamCalls = () => fetchMock.mock.calls.filter(([url]) => url.endsWith("/tracking/stream"));
+    expect(streamCalls()).toHaveLength(1);
+    expect(new Headers(streamCalls()[0][1]?.headers).get("Authorization")).toBe("Bearer fixture.CUSTOMER.token");
+    expect(new Headers(fetchMock.mock.calls.find(([url]) => url.includes("/journey?"))?.[1]?.headers).get("Authorization"))
+      .toBe("Bearer fixture.CUSTOMER.token");
+    if (retrying) expect(screen.getByText("Đang kết nối lại")).toBeVisible();
+    logout();
+    expect(streamCalls()[0][1]?.signal?.aborted).toBe(true);
+    await act(async () => {
+      pending.resolve(json({}, 503));
+      await vi.advanceTimersByTimeAsync(20_000);
     });
-
-    fireEvent.change(tokenInput, { target: { value: "driver-token" } });
-    await waitFor(() => {
-      expect(screen.queryByRole("region", { name: "Tạo vận đơn" })).not.toBeInTheDocument();
-    });
+    expect(streamCalls()).toHaveLength(1);
+    expect(screen.queryByText("Private recipient")).toBeNull();
   });
 });

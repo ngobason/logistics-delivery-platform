@@ -1,3 +1,4 @@
+import { useSessionFetch } from "./auth-session";
 import { useEffect, useRef, useState } from "react";
 import { divIcon, type Marker as LeafletMarker } from "leaflet";
 import {
@@ -47,6 +48,7 @@ export default function LocationPicker({
     manualAddress,
   disabled = false,
 }: Props) {
+  const apiFetch = useSessionFetch();
   const markerRef = useRef<LeafletMarker>(null);
   const [lookingUp, setLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState("");
@@ -68,7 +70,7 @@ useEffect(() => {
         lon: String(longitude),
       });
 
-      const response = await fetch(
+      const response = await apiFetch(
         `/api/v1/geocode/reverse?${params}`,
         {
           headers: {
@@ -114,7 +116,7 @@ useEffect(() => {
     window.clearTimeout(timer);
     controller.abort();
   };
-}, [latitude, longitude, onAddressChange, token, manualAddress]);
+}, [apiFetch, latitude, longitude, onAddressChange, token, manualAddress]);
 
   const position: [number, number] = [latitude, longitude];
 

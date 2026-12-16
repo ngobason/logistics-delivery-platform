@@ -1,3 +1,4 @@
+import { useSessionFetch } from "./auth-session";
 import { useCallback, useRef, useState } from "react";
 import LocationPicker from "./LocationPicker";
 import { normalizePromisedDeliveryAt } from "./shipment-date";
@@ -23,6 +24,7 @@ type FieldName = keyof typeof initial;
 type Errors = Partial<Record<FieldName | "promisedDeliveryAt", string>>;
 
 export function CreateShipmentForm({ token, role, onCreated }: Props) {
+  const apiFetch = useSessionFetch();
   const [form, setForm] = useState(initial);
   const [customerId, setCustomerId] = useState("");
   const [key, setKey] = useState(() => crypto.randomUUID());
@@ -232,7 +234,7 @@ async function submit(e: React.FormEvent) {
 }
 
     try {
-      const response = await fetch("/api/v1/shipments", {
+      const response = await apiFetch("/api/v1/shipments", {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token.trim()}`,

@@ -1,4 +1,5 @@
 import type { LocationPoint } from "./tracking-stream";
+import type { ProtectedFetch } from "./auth-session";
 
 export type GpsJourneyPoint = LocationPoint & { heading?: number | null };
 export type GpsJourneyPage = {
@@ -42,10 +43,11 @@ export async function fetchGpsJourneyPage(
   token: string,
   cursor: string | null,
   signal: AbortSignal,
+  apiFetch: ProtectedFetch = fetch,
 ): Promise<GpsJourneyPage> {
   const query = new URLSearchParams({ limit: String(JOURNEY_PAGE_SIZE) });
   if (cursor !== null) query.set("cursor", cursor);
-  const response = await fetch(`/api/v1/shipments/${encodeURIComponent(shipmentId)}/journey?${query}`, {
+  const response = await apiFetch(`/api/v1/shipments/${encodeURIComponent(shipmentId)}/journey?${query}`, {
     headers: { Authorization: `Bearer ${token.trim()}`, Accept: "application/json" },
     signal,
   });
@@ -73,6 +75,7 @@ export async function fetchGpsJourney(
   token: string,
   signal: AbortSignal,
   startCursor: string | null = null,
+  apiFetch: ProtectedFetch = fetch,
 ): Promise<GpsJourneyTraversal> {
   const points: GpsJourneyPoint[] = [];
   const seenCursors = new Set<string>();
@@ -86,7 +89,7 @@ export async function fetchGpsJourney(
     if (cursor !== null) seenCursors.add(cursor);
     const pageCursor = cursor;
     const pageStartIndex = points.length;
-    const page = await fetchGpsJourneyPage(shipmentId, token, cursor, signal);
+    const page = await fetchGpsJourneyPage(shipmentId, token, cursor, signal, apiFetch);
     points.push(...page.points);
     loadedCount += page.receivedCount;
     if (page.nextCursor === null) return { points, loadedCount, tailCursor: pageCursor, tailStartIndex: pageStartIndex };
