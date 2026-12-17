@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import test from "node:test";
 
 import { createCoreHarness } from "./helpers/core-integration";
+import { etaBroker, monitorInference } from "./helpers/eta-shadow-probe";
 import { NotificationStore } from "../src/notification-store";
 import { NotificationHandoffStore } from "../src/notification-handoff-store";
 import { NotificationHandoffPublisher } from "../src/notification-handoff-publisher";
@@ -12,7 +13,7 @@ import { NotificationConsumer } from "../src/notification-worker";
 import { MockNotificationProvider } from "../src/notification-provider";
 import { assertNotificationTopology, READY_QUEUE, DEAD_QUEUE } from "../src/notification-topology";
 
-const rabbitUrl =
+const rabbitUrl = etaBroker ??
   "amqp://notification_test:notification_test_local@127.0.0.1:55673/notification_http_e2e_test";
 
 async function until(check: () => Promise<boolean>) {
@@ -26,6 +27,7 @@ async function until(check: () => Promise<boolean>) {
 test("C2.1g HTTP -> Outbox -> RabbitMQ -> Notification -> Provider", {
   timeout: 60000,
 }, async (t) => {
+  const probe = etaBroker && await monitorInference(t);
   const h = await createCoreHarness(t);
 
   // Apply Notification migrations to the isolated E2E database.
@@ -61,7 +63,10 @@ for (const name of [
       DEAD_QUEUE,
       ...[1, 2, 3].map(i => `logistics.notifications.retry.${i}`),
     ]) {
-      await channel.purgeQueue(queue);
+      if (etaBroker) {
+        const state = await channel.checkQueue(queue);
+        assert.equal(state.consumerCount + state.messageCount, 0, "ETA fixture requires idle queues");
+      } else await channel.purgeQueue(queue);
     }
 
     const store = new NotificationStore(h.db, Buffer.alloc(32, 11));
@@ -378,5 +383,9 @@ for (const name of [
     }
   } finally {
     await broker.close();
+  }
+  if (probe) {
+    assert.equal(probe.calls, 0);
+    t.diagnostic("Outbox and notification inference requests = 0");
   }
 });

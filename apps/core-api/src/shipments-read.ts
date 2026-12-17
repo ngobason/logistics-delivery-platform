@@ -1,15 +1,19 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { pool } from "./db";
 import { evaluateLateDelivery } from "./late-delivery";
-import { readLiveShipmentEtas } from "./shipment-eta";
+import { readShipmentEtaSnapshot, type ShipmentEtaObservation } from "./shipment-eta";
+import type { AiEtaShadow } from "./ai-eta-shadow";
 import { readShipment } from "./shipments";
 
-export const shipmentsReadRouter = Router();
+export const shipmentsReadRouter = createShipmentsReadRouter();
 
-// GET /api/v1/shipments/:shipmentId
-shipmentsReadRouter.get("/api/v1/shipments/:shipmentId", async (req, res) => {
+export function createShipmentsReadRouter(shadow?: AiEtaShadow) {
+  return Router().get("/api/v1/shipments/:shipmentId", readShipmentDetails.bind(null, shadow));
+}
+
+async function readShipmentDetails(shadow: AiEtaShadow | undefined, req: Request, res: Response) {
   const secret = process.env.JWT_SECRET;
   if (!secret) {
     res.status(500).json({ code: "SERVER_CONFIG_ERROR", message: "JWT_SECRET missing" });
@@ -46,6 +50,7 @@ shipmentsReadRouter.get("/api/v1/shipments/:shipmentId", async (req, res) => {
     return;
   }
 
+  let shadowObservations: readonly ShipmentEtaObservation[] = [];
   try {
     const actorResult = await client.query(
       "SELECT role FROM users WHERE id = $1 AND is_active = TRUE",
@@ -83,18 +88,22 @@ shipmentsReadRouter.get("/api/v1/shipments/:shipmentId", async (req, res) => {
 
     const details = await readShipment(client, shipmentId);
     const now = new Date();
-    const etas = await readLiveShipmentEtas(client, [{ ...details, driverId: shipment.driver_id }], now);
+    const { etas, observations } = await readShipmentEtaSnapshot(
+      client, [{ ...details, driverId: shipment.driver_id }], now, shadow?.enabled === true);
     const eta = etas.get(details.id) ?? null;
     const assessment = evaluateLateDelivery({
       currentStatus: details.currentStatus,
       estimatedDeliveryAt: eta,
       promisedDeliveryAt: details.promisedDeliveryAt === null ? null : new Date(details.promisedDeliveryAt),
     }, now);
+    const connected = !res.destroyed;
     res.status(200).json({ ...details, estimatedDeliveryAt: eta?.toISOString() ?? null, ...assessment });
+    if (connected) shadowObservations = observations;
   } catch (error) {
     console.error("Read shipment failed:", error);
     res.status(500).json({ code: "INTERNAL_ERROR", message: "Could not get shipment" });
   } finally {
     client.release();
   }
-});
+  shadow?.submit(shadowObservations, res);
+}

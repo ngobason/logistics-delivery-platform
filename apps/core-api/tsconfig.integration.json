@@ -1,7 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
-    "rootDir": ".",
+    "rootDir": "../..",
     "noEmit": true
   },
   "include": [
@@ -15,6 +15,12 @@
     "test/dispatch.integration.ts",
     "test/geocoding.integration.ts",
     "test/status.integration.ts",
-    "test/notification*.integration.ts"
+    "test/notification*.integration.ts",
+    "test/ai-eta-shadow.integration.ts",
+    "test/ai-eta-shadow.fault.integration.ts",
+    "test/ai-eta-entrypoint.lifecycle.ts",
+    "test/gps.integration.ts",
+    "test/gps-to-eta.integration.ts",
+    "test/tracking-updates.integration.ts"
   ]
 }

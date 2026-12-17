@@ -5,8 +5,10 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { ChannelModel } from "amqplib";
 import type { LiveLocation } from "../src/gps-contract";
 import { gpsTestEnv } from "./gps-test-env";
+import { etaBroker } from "./helpers/eta-shadow-probe";
 
 Object.assign(process.env, gpsTestEnv);
+if (etaBroker) process.env.RABBITMQ_URL = etaBroker;
 const { TrackingUpdateSubscriber, publishTrackingUpdate, closeTrackingUpdates, TRACKING_ROUTING_KEY }
   = require("../src/tracking-updates") as typeof import("../src/tracking-updates");
 const { connectGpsBroker, GPS_EXCHANGE, GPS_QUEUE, GPS_ROUTING_KEY }

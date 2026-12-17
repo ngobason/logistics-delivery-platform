@@ -14,12 +14,14 @@ import { assertNotificationTopology, READY_QUEUE } from "../src/notification-top
 import { enqueueNearDestination } from "../src/notification-triggers";
 import { NotificationConsumer, processNotification } from "../src/notification-worker";
 import { createCoreHarness } from "./helpers/core-integration";
+import { etaBroker, monitorInference } from "./helpers/eta-shadow-probe";
 
 // This suite runs serially after the HTTP E2E suite in test:integration:notification.
-const rabbitUrl = "amqp://notification_test:notification_test_local@127.0.0.1:55673/notification_http_e2e_test";
+const rabbitUrl = etaBroker ?? "amqp://notification_test:notification_test_local@127.0.0.1:55673/notification_http_e2e_test";
 
 test("C2.2 trigger eligibility, durable deduplication and Notification delivery", { timeout: 60_000 }, async t => {
   const h = await createCoreHarness(t);
+  const probe = etaBroker && await monitorInference(t);
   for (const name of [
     "002_gps_tracking.sql", "003_notification_delivery.sql", "004_notification_handoff.sql",
     "005_notification_triggers.sql",
@@ -186,7 +188,10 @@ test("C2.2 trigger eligibility, durable deduplication and Notification delivery"
     const channel = await broker.connect();
     await assertNotificationTopology(channel, delays);
     for (const queue of [NOTIFICATION_QUEUE, READY_QUEUE, ...[1, 2, 3].map(slot => `logistics.notifications.retry.${slot}`)]) {
-      await channel.purgeQueue(queue);
+      if (etaBroker) {
+        const state = await channel.checkQueue(queue);
+        assert.equal(state.consumerCount + state.messageCount, 0, "ETA fixture requires idle queues");
+      } else await channel.purgeQueue(queue);
     }
     for (const worker of workers) await worker.start();
     assert.equal(await publishBatch(h.db, channel, {
@@ -210,5 +215,9 @@ test("C2.2 trigger eligibility, durable deduplication and Notification delivery"
   } finally {
     try { await Promise.all(workers.map(worker => worker.stop())); }
     finally { await broker.close(); }
+  }
+  if (probe) {
+    assert.equal(probe.calls, 0);
+    t.diagnostic("GPS triggers and both notification consumers made zero inference requests");
   }
 });

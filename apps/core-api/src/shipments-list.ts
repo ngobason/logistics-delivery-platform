@@ -1,11 +1,12 @@
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { pool } from "./db";
 import { evaluateLateDelivery } from "./late-delivery";
-import { readLiveShipmentEtas } from "./shipment-eta";
+import { readShipmentEtaSnapshot, type ShipmentEtaObservation } from "./shipment-eta";
+import type { AiEtaShadow } from "./ai-eta-shadow";
 
-export const shipmentsListRouter = Router();
+export const shipmentsListRouter = createShipmentsListRouter();
 
 const shipmentStatuses = [
   "CREATED", "ASSIGNED", "PICKED_UP", "IN_TRANSIT",
@@ -19,7 +20,11 @@ function parseInteger(value: unknown, defaultValue: number, min: number, max: nu
   return Number.isSafeInteger(number) && number >= min && number <= max ? number : null;
 }
 
-shipmentsListRouter.get("/api/v1/shipments", async (req, res) => {
+export function createShipmentsListRouter(shadow?: AiEtaShadow) {
+  return Router().get("/api/v1/shipments", listShipments.bind(null, shadow));
+}
+
+async function listShipments(shadow: AiEtaShadow | undefined, req: Request, res: Response) {
   const secret = process.env.JWT_SECRET;
   if (!secret) {
     res.status(500).json({ code: "SERVER_CONFIG_ERROR", message: "JWT_SECRET missing" });
@@ -62,6 +67,7 @@ shipmentsListRouter.get("/api/v1/shipments", async (req, res) => {
     return;
   }
 
+  let shadowObservations: readonly ShipmentEtaObservation[] = [];
   try {
     const actor = await client.query(
       "SELECT role FROM users WHERE id = $1 AND is_active = TRUE",
@@ -136,9 +142,9 @@ if (role === "DRIVER") {
     );
 
     const now = new Date();
-    const etas = await readLiveShipmentEtas(client, rowsResult.rows.map(s => ({
+    const { etas, observations } = await readShipmentEtaSnapshot(client, rowsResult.rows.map(s => ({
       id: s.id, driverId: s.driver_id, currentStatus: s.current_status,
-    })), now);
+    })), now, shadow?.enabled === true);
     const data = rowsResult.rows.map((s) => ({
       id: s.id,
       trackingCode: s.tracking_code,
@@ -169,6 +175,7 @@ if (role === "DRIVER") {
       deliveredAt: s.delivered_at?.toISOString() ?? null,
     }));
 
+    const connected = !res.destroyed;
     res.status(200).json({
       data,
       total: Number(totalResult.rows[0].total),
@@ -176,10 +183,12 @@ if (role === "DRIVER") {
       offset,
       role,
     });
+    if (connected) shadowObservations = observations;
   } catch (error) {
     console.error("List shipments failed:", error);
     res.status(500).json({ code: "INTERNAL_ERROR", message: "Could not list shipments" });
   } finally {
     client.release();
   }
-});
+  shadow?.submit(shadowObservations, res);
+}

@@ -6,15 +6,10 @@ import { connectRedis, redis } from "./tracking-cache";
 import { subscribeUpdates, updates } from "./tracking-updates";
 import { isNewer, type LiveLocation } from "./gps-contract";
 import { sendTrackingError } from "./gps-routes";
-import { readLiveShipmentEtas } from "./shipment-eta";
+import { readShipmentEtaSnapshot } from "./shipment-eta";
+import type { AiEtaShadow } from "./ai-eta-shadow";
 
-export const trackingRouter = Router();
-trackingRouter.use((_req, res, next) => {
-  res.set("Cache-Control", "private, no-store");
-  next();
-});
-
-export async function trackingSnapshot(actor: Actor, shipmentId: string) {
+async function readTrackingSnapshot(actor: Actor, shipmentId: string, collect: boolean) {
   const s = await authorizedShipment(actor, shipmentId);
   // PostgreSQL UUIDs are canonical; URL casing must not change cache or ETA keys.
   shipmentId = s.id;
@@ -46,28 +41,49 @@ export async function trackingSnapshot(actor: Actor, shipmentId: string) {
     }
   }
   const now = new Date();
-  const etas = await readLiveShipmentEtas(pool, [{ id: shipmentId, driverId: s.driver_id, currentStatus: s.current_status }], now);
-  return {
+  const { etas, observations } = await readShipmentEtaSnapshot(
+    pool, [{ id: shipmentId, driverId: s.driver_id, currentStatus: s.current_status }], now, collect);
+  const snapshot = {
     shipmentId, trackingCode: s.tracking_code, currentStatus: s.current_status,
     version: s.version, driverId: s.driver_id, estimatedDeliveryAt: etas.get(shipmentId)?.toISOString() ?? null,
     location, stale: !location || now.getTime() - Date.parse(location.recordedAt) > 30_000,
     complete: terminal,
   };
+  return { snapshot, observations };
 }
 
-trackingRouter.get("/api/v1/shipments/:shipmentId/tracking", async (req, res) => {
-  try {
-    const actor = await authenticate(req);
-    res.json(await trackingSnapshot(actor, String(req.params.shipmentId)));
-  } catch (error) { sendTrackingError(res, error); }
-});
+export async function trackingSnapshot(actor: Actor, shipmentId: string) {
+  return (await readTrackingSnapshot(actor, shipmentId, false)).snapshot;
+}
 
-trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, res) => {
+export function createTrackingRouter(shadow?: AiEtaShadow, streamOptions: {
+  subscribe?: () => Promise<void>; refreshMs?: number;
+} = {}) {
+  const router = Router();
+  router.use((_req, res, next) => {
+    res.set("Cache-Control", "private, no-store");
+    next();
+  });
+  router.get("/api/v1/shipments/:shipmentId/tracking", async (req, res) => {
+    try {
+      const actor = await authenticate(req);
+      const { snapshot, observations } = await readTrackingSnapshot(actor, String(req.params.shipmentId), shadow?.enabled === true);
+      const connected = !res.destroyed;
+      res.json(snapshot);
+      if (connected) shadow?.submit(observations, res);
+    } catch (error) { sendTrackingError(res, error); }
+  });
+  return router.use(createStreamAndNearbyRoutes(streamOptions));
+}
+
+function createStreamAndNearbyRoutes(streamOptions: { subscribe?: () => Promise<void>; refreshMs?: number }) {
+const streamAndNearbyRoutes = Router();
+streamAndNearbyRoutes.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, res) => {
   try {
     const actor = await authenticate(req);
     let snapshot = await trackingSnapshot(actor, String(req.params.shipmentId));
     const id = snapshot.shipmentId;
-    if (!snapshot.complete) await subscribeUpdates();
+    if (!snapshot.complete) await (streamOptions.subscribe ?? subscribeUpdates)();
     if (res.destroyed) return;
     res.status(200).set({ "Content-Type": "text/event-stream", "Cache-Control": "private, no-store, no-transform",
       Connection: "keep-alive", "X-Accel-Buffering": "no" });
@@ -112,7 +128,7 @@ trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, 
         send("snapshot", snapshot);
         if (snapshot.complete) { send("complete", snapshot); res.end(); }
       })().catch(() => res.end()).finally(() => { polling = false; });
-    }, 5000);
+    }, streamOptions.refreshMs ?? 5000);
     const heartbeat = setInterval(() => { if (!res.destroyed) res.write(": heartbeat\n\n"); }, 15_000);
     const expiry = setTimeout(() => res.end(), Math.max(0, actor.expiresAt - Date.now()));
     res.on("close", () => {
@@ -127,7 +143,7 @@ const nearbySchema = z.object({
   longitude: z.coerce.number().min(-180).max(180),
   radiusKm: z.coerce.number().positive().max(50).default(5),
 });
-trackingRouter.get("/api/v1/drivers/nearby", async (req, res) => {
+streamAndNearbyRoutes.get("/api/v1/drivers/nearby", async (req, res) => {
   try {
     const actor = await authenticate(req);
     if (!["ADMIN", "DISPATCHER"].includes(actor.role)) throw new ApiError(403, "FORBIDDEN", "Dispatcher access required");
@@ -152,3 +168,7 @@ trackingRouter.get("/api/v1/drivers/nearby", async (req, res) => {
     res.json({ data });
   } catch (error) { sendTrackingError(res, error); }
 });
+return streamAndNearbyRoutes;
+}
+
+export const trackingRouter = createTrackingRouter();
