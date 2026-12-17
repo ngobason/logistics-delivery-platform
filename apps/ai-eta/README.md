@@ -86,3 +86,25 @@ python -B training/train_models.py \
   --output-dir /home/sonba/logistics-ai-workspace/models/v2-mae \
   --jobs 8 --candidates hgb-a-mae hgb-b-mae
 ```
+
+## C4.3.1 Evaluate the frozen model
+
+Use the same Ubuntu WSL2 Python environment used for training. Run the synthetic tests before launching the held-out evaluation.
+
+```bash
+cd /mnt/d/Projects/logistics-delivery-platform/apps/ai-eta
+source /home/sonba/logistics-ai-workspace/.venv/bin/activate
+python -B -m unittest discover -s tests -v
+```
+
+```bash
+python -B evaluation/evaluate_model.py \
+  --selection-record /home/sonba/logistics-ai-workspace/models/selected-model.json \
+  --output-dir /home/sonba/logistics-ai-workspace/evaluation/v1
+```
+
+The CLI is pinned to `v2-mae/hgb-b-mae` and the frozen 100,000-row V2 test CSV. It verifies both fingerprints against the checkpoint, validates the selection and training metadata, checks the training manifest, metrics, and preprocessing manifest hashes, and checks every test row against the V1 feature contract before deserializing the verified local artifact. The evaluator reads the frozen inputs and leaves the selection record intact.
+
+The new output directory receives `metrics.json`, `error_breakdown.json`, `benchmark.json`, and `manifest.json` together. Both models are scored on the same rows. The reports include clipping counts, absolute-error percentiles with linear interpolation, and signed error as prediction minus target after clipping. Percentage improvement is `100 * (baseline - model) / baseline`. A zero baseline error produces `null` improvement. R² is `null` when undefined. Duration buckets use the actual remaining time with exclusive lower bounds and inclusive upper bounds, and empty buckets report zero rows and `null` metrics.
+
+The benchmark times only local `estimator.predict` calls on already prepared features, with one joblib worker and one BLAS/OpenMP thread. After scoring, it warms up with 20 single-row calls, then times one call each on up to 1,000 evenly spaced test rows. It also makes one full-batch warmup call and times five full-batch calls, calculating throughput from median batch latency. Timings depend on the WSL host and its load. They measure offline estimator prediction time only.
