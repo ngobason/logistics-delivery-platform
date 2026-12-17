@@ -108,3 +108,52 @@ The CLI is pinned to `v2-mae/hgb-b-mae` and the frozen 100,000-row V2 test CSV. 
 The new output directory receives `metrics.json`, `error_breakdown.json`, `benchmark.json`, and `manifest.json` together. Both models are scored on the same rows. The reports include clipping counts, absolute-error percentiles with linear interpolation, and signed error as prediction minus target after clipping. Percentage improvement is `100 * (baseline - model) / baseline`. A zero baseline error produces `null` improvement. R² is `null` when undefined. Duration buckets use the actual remaining time with exclusive lower bounds and inclusive upper bounds, and empty buckets report zero rows and `null` metrics.
 
 The benchmark times only local `estimator.predict` calls on already prepared features, with one joblib worker and one BLAS/OpenMP thread. After scoring, it warms up with 20 single-row calls, then times one call each on up to 1,000 evenly spaced test rows. It also makes one full-batch warmup call and times five full-batch calls, calculating throughput from median batch latency. Timings depend on the WSL host and its load. They measure offline estimator prediction time only.
+
+## C4.4.1 Run the standalone inference service
+
+Use the existing Ubuntu WSL2 Python 3.14 environment. Install `requirements-inference-test.txt` to run the synthetic suite. `requirements-inference.txt` contains the service dependencies for a runtime-only setup. Both use the accepted ML package versions.
+
+```bash
+cd /mnt/d/Projects/logistics-delivery-platform/apps/ai-eta
+source /home/sonba/logistics-ai-workspace/.venv/bin/activate
+python -m pip install -r requirements-inference-test.txt
+python -m pip check
+python -B -m unittest discover -s tests -v
+```
+
+Start a single local worker from the same directory and virtual environment:
+
+```bash
+ETA_MODEL_PATH=/home/sonba/logistics-ai-workspace/models/v2-mae/hgb-b-mae.joblib \
+  python -B -m uvicorn inference.app:app --host 127.0.0.1 --port 8000 --workers 1 --no-access-log
+```
+
+`ETA_MODEL_PATH` is required and has no default. It must be an absolute path to the trusted local artifact. Startup verifies the accepted runtime, artifact size and SHA-256, estimator type and feature count, and a synthetic prediction before reporting readiness. The artifact is loaded once per process from the verified bytes. The runtime requires neither training data nor the evaluation dataset. Each process allows one active prediction in a worker thread and limits native model threads to one.
+
+| Endpoint | Successful response |
+| --- | --- |
+| `GET /healthz` | `200` with `{"status":"ok"}` |
+| `GET /readyz` | `200` with `{"status":"ready"}` after initialization |
+| `POST /predict` | `200` with model version and one remaining-time prediction per input observation |
+
+`POST /predict` accepts a JSON object with an `observations` array of 1–100 objects. The batch limit matches the shipment list page limit in `apps/core-api/src/shipments-list.ts`. Each object must contain exactly these fields:
+
+| Field | Inclusive bounds |
+| --- | --- |
+| `distance_metres` | Finite number from 0 through 20015114.442035925 |
+| `speed_kmh` | Finite number from 5 through 120 |
+| `hour_of_day` | Integer from 0 through 23 |
+| `day_of_week` | Integer from 0 through 6, with Monday as 0 |
+
+JSON property order is independent of feature order. The service builds `float32` rows in the table order and preserves observation order in the response. The response format is `{"model_version":"v2-mae/hgb-b-mae","predictions":[{"remaining_seconds":300.0}]}`, with the number shown for illustration. Negative predictions are clipped to zero. Predictions are durations in seconds.
+
+Errors on these routes use a JSON `code` and `message` without request values or estimator details.
+
+| HTTP status | Code | Reason |
+| --- | --- | --- |
+| 422 | `INVALID_REQUEST` | Malformed JSON, invalid feature values or types, missing or extra fields, or invalid batch size |
+| 503 | `MODEL_NOT_READY` | The model has not initialized |
+| 503 | `INFERENCE_BUSY` | The current worker's prediction slot is occupied |
+| 500 | `PREDICTION_FAILED` | The estimator raised an error or returned malformed or non-finite output |
+
+The caller supplies local hour and weekday. Training used `Europe/Lisbon`. Vietnam local-time features can shift the relationship between time of day and trip duration, so the accepted Porto accuracy does not establish accuracy in Vietnam. Timezone conversion belongs to future Core integration. The service is configured for loopback use at this stage.

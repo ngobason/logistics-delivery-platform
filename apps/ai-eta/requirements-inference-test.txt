@@ -1,0 +1,2 @@
+-r requirements-inference.txt
+httpx2==2.18.1
