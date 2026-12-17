@@ -31,3 +31,58 @@ Starts determine splits at `2014-03-18T00:00:00Z` and `2014-05-11T00:00:00Z`. An
 Each split uses Algorithm R with its own deterministic random stream derived from seed 42. Every eligible observation in the split has the same inclusion probability. Longer trips with more eligible observations contribute more rows in expectation. Output order follows the reservoir slots. The manifest records the actual counts and elapsed time for each run. Identical inputs and configuration in the same Python and timezone environment reproduce the CSVs.
 
 The pipeline uses one process, one parsed trajectory at a time, and a 1 MiB limit per source CSV record. At the default caps, the sampled numeric columns and trip keys use about 25.4 MiB before array allocation overhead. The SQLite page cache is configured at 32 MiB. Additional memory includes Python, ZIP/CSV buffers, temporary per-record data, and a set of sampled trip keys for one split at a time. Peak memory and runtime for the full archive depend on the actual data and machine.
+
+# C4.2.1 Train ETA models
+
+Run training in the existing Ubuntu WSL2 environment with the packages in `requirements-training.txt`.
+
+```bash
+cd /mnt/d/Projects/logistics-delivery-platform/apps/ai-eta
+source /home/sonba/logistics-ai-workspace/.venv/bin/activate
+python -B -m unittest discover -s tests -v
+```
+
+For a reduced smoke run, the command below validates and fingerprints both input CSVs, then uses at most 5,000 evenly spaced training rows and 2,000 validation rows. It also reduces the tree and boosting iterations. Smoke metrics are diagnostic only.
+
+```bash
+python -B training/train_models.py \
+  --dataset-dir /home/sonba/logistics-ai-workspace/processed/v1 \
+  --output-dir /home/sonba/logistics-ai-workspace/models/v1-smoke \
+  --smoke --jobs 2 --candidates linear rf-a hgb-a
+```
+
+For full training, omit `--smoke` and `--candidates` to fit all five initial candidates on the accepted training split. Use a new output directory for every run.
+
+```bash
+python -B training/train_models.py \
+  --dataset-dir /home/sonba/logistics-ai-workspace/processed/v1 \
+  --output-dir /home/sonba/logistics-ai-workspace/models/v1 \
+  --jobs 8
+```
+
+| Candidate | Full configuration |
+| --- | --- |
+| `linear` | `LinearRegression` on dense inputs |
+| `rf-a` | 80 trees, maximum depth 14, minimum 20 samples per leaf |
+| `rf-b` | 120 trees, maximum depth 18, minimum 10 samples per leaf |
+| `hgb-a` | 200 iterations, learning rate 0.10, maximum 31 leaves per tree |
+| `hgb-b` | 300 iterations, learning rate 0.05, maximum 63 leaves per tree |
+
+Both forest and boosting variants use seed 42. Both boosting variants disable early stopping. The four features are loaded in the manifest order as `float32`, with labels and rule-based predictions stored as `float64`. The loader validates both CSVs against the manifest and checks train/validation trip IDs for overlap. All fits use train only. Validation MAE determines selection, with validation RMSE and then candidate name breaking ties. Training metrics are in-sample diagnostics. The test split is reserved for C4.3.
+
+`--jobs` defaults to 8 and is capped by available CPUs. Candidates fit sequentially. Forest fitting uses joblib threads with single-threaded native pools, and forest prediction uses one worker for reproducible tree summation. Boosting can use the effective CPU limit through OpenMP, and BLAS is limited to one thread. The packed input arrays occupy about 18.3 MiB for 600,000 rows, before allocation overhead. Input validation also uses a temporary set of train trip IDs. Estimator state, tree growth, fit buffers, and serialization account for additional memory and disk usage. `rf-b` has the largest forest limits. Lowering `--jobs` reduces concurrent forest construction. Full training memory use and runtime depend on the data and the numerical libraries. [scikit-learn parallelism](https://scikit-learn.org/stable/computing/parallelism.html) · [Joblib CPU availability](https://joblib.readthedocs.io/en/stable/generated/joblib.cpu_count.html)
+
+The output directory contains a compressed `<candidate>.joblib` per fit, `metrics.json`, and `manifest.json`. Metrics include train and validation MAE, RMSE, R², coverage, validity, clipping, and per-batch prediction time. R² is `null` when undefined. The baseline column already contains predictions, so its fit and prediction times and artifact are `null`. Model predictions below zero are clipped before scoring. Non-finite predictions fail the entire run. The completion manifest records source and input hashes, feature schema, environment versions, the selection rule and the selected artifact hash. It reports whether the selected model improves on validation baseline MAE.
+
+The output directory is published by rename after all candidate artifacts and reports are written. An abrupt kill can leave a `.eta-train-*` sibling directory. Keep the processed inputs stable throughout a run. Load Joblib artifacts only from trusted local runs and preserve the recorded dependency versions for frozen evaluation.
+
+## C4.2.5c HGB loss experiment
+
+`hgb-a-mae` and `hgb-b-mae` opt into `loss="absolute_error"` and inherit the full and smoke settings of `hgb-a` and `hgb-b`, respectively. Running without `--candidates` still fits the original five models. Compare validation MAE against the corresponding HGB models trained on V2.
+
+```bash
+python -B training/train_models.py \
+  --dataset-dir /home/sonba/logistics-ai-workspace/processed/v2 \
+  --output-dir /home/sonba/logistics-ai-workspace/models/v2-mae \
+  --jobs 8 --candidates hgb-a-mae hgb-b-mae
+```
