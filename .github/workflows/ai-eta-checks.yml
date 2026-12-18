@@ -1,0 +1,159 @@
+name: AI ETA checks
+
+on:
+  push:
+    paths:
+      - 'apps/ai-eta/**'
+      - 'apps/core-api/Dockerfile'
+      - 'apps/core-api/package.json'
+      - 'apps/core-api/src/ai-eta-*.ts'
+      - '.dockerignore'
+      - '.env.example'
+      - 'compose*.yaml'
+      - '.github/workflows/ai-eta-checks.yml'
+  pull_request:
+    paths:
+      - 'apps/ai-eta/**'
+      - 'apps/core-api/Dockerfile'
+      - 'apps/core-api/package.json'
+      - 'apps/core-api/src/ai-eta-*.ts'
+      - '.dockerignore'
+      - '.env.example'
+      - 'compose*.yaml'
+      - '.github/workflows/ai-eta-checks.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ai-eta:
+    name: Inference, Compose and runtime image checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      COMPOSE_DISABLE_ENV_FILE: '1'
+      POSTGRES_USER: ai_eta_ci
+      POSTGRES_PASSWORD: ai_eta_ci_only_postgres_password
+      POSTGRES_DB: ai_eta_ci
+      RABBITMQ_USER: ai_eta_ci
+      RABBITMQ_PASSWORD: ai_eta_ci_only_rabbitmq_password
+      RABBITMQ_VHOST: /
+      JWT_SECRET: ai_eta_ci_only_synthetic_jwt_value
+      NOTIFICATION_STORE_HMAC_KEY_B64: CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws=
+      NOTIFICATION_HANDOFF_HMAC_KEY_B64: DAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw=
+    defaults:
+      run:
+        working-directory: apps/ai-eta
+        shell: bash
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.14.4
+        uses: actions/setup-python@v5
+        with:
+          python-version: 3.14.4
+          cache: pip
+          cache-dependency-path: apps/ai-eta/requirements-inference-test.txt
+
+      - name: Install inference test requirements
+        run: python -m pip install --requirement requirements-inference-test.txt
+
+      - name: Check Python dependency consistency
+        run: python -m pip check
+
+      - name: Run synthetic inference tests
+        run: python -m unittest discover -s tests -p 'test_inference.py' -v
+
+      - name: Validate base Compose without AI model configuration
+        working-directory: .
+        run: docker compose -f compose.yaml config --quiet
+
+      - name: Validate GPS and Notification Compose without AI
+        working-directory: .
+        run: docker compose -f compose.yaml -f compose.gps.yaml -f compose.notification.yaml config --quiet
+
+      - name: Verify the AI overlay rejects a missing model path
+        working-directory: .
+        run: |
+          error_log="$(mktemp)"
+          if env -u AI_ETA_MODEL_HOST_PATH docker compose -f compose.yaml -f compose.ai-eta.yaml config --quiet \
+            >/dev/null 2>"$error_log"; then
+            rm -f "$error_log"
+            echo '::error::AI Compose accepted a missing AI_ETA_MODEL_HOST_PATH.'
+            exit 1
+          fi
+          if ! grep -q 'AI_ETA_MODEL_HOST_PATH' "$error_log"; then
+            rm -f "$error_log"
+            echo '::error::Compose failed for a reason other than the missing model path.'
+            exit 1
+          fi
+          rm -f "$error_log"
+          echo 'Missing model host path was rejected as expected.'
+
+      - name: Validate full stack AI defaults and private network
+        working-directory: .
+        env:
+          AI_ETA_MODEL_HOST_PATH: /tmp/ai-eta-ci-validation-only/hgb-b-mae.joblib
+        run: |
+          env -u AI_ETA_ENABLED -u AI_ETA_URL -u AI_ETA_TIMEZONE -u AI_ETA_TIMEOUT_MS -u AI_ETA_MAX_IN_FLIGHT \
+            docker compose -f compose.yaml -f compose.gps.yaml -f compose.notification.yaml -f compose.ai-eta.yaml \
+            config --format json |
+            python3 -c 'import json,sys; c=json.load(sys.stdin); s=c["services"]; e=s["core-api"]["environment"]; assert e["AI_ETA_ENABLED"]=="false"; assert e["AI_ETA_URL"]=="http://ai-eta:8000"; assert e["AI_ETA_TIMEZONE"]=="Asia/Ho_Chi_Minh"; assert e["AI_ETA_TIMEOUT_MS"]=="50"; assert e["AI_ETA_MAX_IN_FLIGHT"]=="1"; cn=s["core-api"]["networks"]; an=s["ai-eta"]["networks"]; assert {"default","ai-eta-inference"} <= set(cn); assert set(an)=={"ai-eta-inference"}; assert c["networks"]["ai-eta-inference"]["internal"] is True; assert not s["ai-eta"].get("ports"); assert "ai-eta" not in s["core-api"].get("depends_on",{}); assert s["ai-eta"]["environment"]["ETA_MODEL_PATH"]=="/models/hgb-b-mae.joblib"; print("AI disabled default, feature defaults and network isolation passed")'
+
+      - name: Build inference-only AI ETA image
+        working-directory: .
+        timeout-minutes: 20
+        run: docker build --file apps/ai-eta/Dockerfile --tag "logistics-ai-eta:ci-${GITHUB_SHA}" apps/ai-eta
+
+      - name: Verify runtime image without network or model mount
+        working-directory: .
+        run: |
+          image="logistics-ai-eta:ci-${GITHUB_SHA}"
+          docker run --rm --network none "$image" python -m pip check
+          docker run --rm --network none "$image" python -c '
+          import importlib.metadata as metadata
+          import os
+          from pathlib import Path
+          import sys
+
+          assert sys.version_info[:3] == (3, 14, 4), "unexpected Python version"
+          assert os.geteuid() == 10001, "container did not run as the configured non-root UID"
+          expected = {
+              "fastapi": "0.135.1",
+              "starlette": "1.10.0",
+              "pydantic": "2.12.5",
+              "uvicorn": "0.41.0",
+              "numpy": "2.5.5",
+              "scipy": "1.18.1",
+              "scikit-learn": "1.10.0",
+              "joblib": "1.6.0",
+              "threadpoolctl": "3.8.0",
+          }
+          assert all(metadata.version(name) == version for name, version in expected.items()), "runtime dependency version mismatch"
+          import inference.app
+          import inference.config
+          import inference.predictor
+          import inference.schemas
+          from training import observations
+
+          required = (
+              "/app/requirements-inference.txt",
+              "/app/inference/app.py",
+              "/app/inference/config.py",
+              "/app/inference/predictor.py",
+              "/app/inference/schemas.py",
+              "/app/training/observations.py",
+          )
+          assert all(Path(path).is_file() for path in required), "required runtime source missing"
+          app = Path("/app")
+          assert not any(path.is_file() and path.suffix in {".joblib", ".csv", ".zip"} for path in app.rglob("*")), "model or dataset artifact embedded in image"
+          assert not Path("/models/hgb-b-mae.joblib").exists(), "unexpected model mount in image check"
+          try:
+              metadata.version("httpx2")
+          except metadata.PackageNotFoundError:
+              pass
+          else:
+              raise AssertionError("test-only httpx2 dependency is present in runtime image")
+          print("Python version, pinned runtime, imports, files, non-root UID and artifact isolation passed")
+          '
