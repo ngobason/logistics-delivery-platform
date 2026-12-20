@@ -5,8 +5,13 @@ import { resolve } from "node:path";
 import test from "node:test";
 import { createCoreHarness, expectError, shipmentBody, type ApiResponse, type Shipment, type ShipmentPage } from "./helpers/core-integration";
 
-type ShipmentRead = Shipment & { isOverdue: boolean };
+type ShipmentRead = Shipment & {
+  isOverdue: boolean;
+  etaSource: "ai" | "rule" | "unavailable";
+  etaObservedAt: string | null;
+};
 type ShipmentReadPage = Omit<ShipmentPage, "data"> & { data: ShipmentRead[] };
+const unavailableEta = { etaSource: "unavailable", etaObservedAt: null } as const;
 
 // SM-T07 / SM-AC-01..10. All assertions use real HTTP and PostgreSQL/PostGIS.
 test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
@@ -267,21 +272,21 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
       assert.equal(first.body.total, 2);
       assert.deepEqual(first.body.data.map(s => s.id).sort(), [delivered.body.id, firstAssigned.id].sort());
 
-      const second = await h.request<ShipmentPage>("GET", path, secondDriver);
+      const second = await h.request<ShipmentReadPage>("GET", path, secondDriver);
       assert.equal(second.status, 200);
-      assert.deepEqual(second.body, { data: [{ ...secondAssigned, isOverdue: false }], total: 1, limit: 20, offset: 0, role: "DRIVER" });
+      assert.deepEqual(second.body, { data: [{ ...secondAssigned, isOverdue: false, ...unavailableEta }], total: 1, limit: 20, offset: 0, role: "DRIVER" });
 
-      const assigned = await h.request<ShipmentPage>("GET", `${path}?status=ASSIGNED`, firstDriver);
+      const assigned = await h.request<ShipmentReadPage>("GET", `${path}?status=ASSIGNED`, firstDriver);
       assert.equal(assigned.status, 200);
-      assert.deepEqual(assigned.body, { data: [{ ...firstAssigned, isOverdue: false }], total: 1, limit: 20, offset: 0, role: "DRIVER" });
+      assert.deepEqual(assigned.body, { data: [{ ...firstAssigned, isOverdue: false, ...unavailableEta }], total: 1, limit: 20, offset: 0, role: "DRIVER" });
 
       const pastEnd = await h.request<ShipmentPage>("GET", `${path}?status=ASSIGNED&limit=1&offset=1`, firstDriver);
       assert.equal(pastEnd.status, 200);
       assert.deepEqual(pastEnd.body, { data: [], total: 1, limit: 1, offset: 1, role: "DRIVER" });
 
-      const terminal = await h.request<ShipmentPage>("GET", `${path}?status=DELIVERED`, firstDriver);
+      const terminal = await h.request<ShipmentReadPage>("GET", `${path}?status=DELIVERED`, firstDriver);
       assert.equal(terminal.status, 200);
-      assert.deepEqual(terminal.body, { data: [{ ...delivered.body, isOverdue: false }], total: 1, limit: 20, offset: 0, role: "DRIVER" });
+      assert.deepEqual(terminal.body, { data: [{ ...delivered.body, isOverdue: false, ...unavailableEta }], total: 1, limit: 20, offset: 0, role: "DRIVER" });
 
       const empty = await h.request<ShipmentPage>("GET", path, idleDriver);
       assert.equal(empty.status, 200);
@@ -329,9 +334,9 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
     const path = `/api/v1/shipments/${shipment.id}`;
     const before = await h.state(shipment.id);
     for (const user of [customer, candidate, dispatcher, admin]) {
-      const detail = await h.request("GET", path, user);
+      const detail = await h.request<ShipmentRead>("GET", path, user);
       assert.equal(detail.status, 200);
-      assert.deepEqual(detail.body, { ...shipment, isOverdue: false });
+      assert.deepEqual(detail.body, { ...shipment, isOverdue: false, ...unavailableEta });
     }
     for (const user of [await h.actor("CUSTOMER"), await h.driver()]) {
       expectError(await h.request("GET", path, user), 403, "FORBIDDEN");

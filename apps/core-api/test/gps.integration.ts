@@ -431,7 +431,13 @@ async function runGps(t: import("node:test").TestContext, probe?: Awaited<Return
     void reading.catch(() => undefined);
     await eventually(() => frames.length === 1);
     const initial = frames[0].data;
-    assert.ok(initial.estimatedDeliveryAt);
+    const etaTuple = ({ estimatedDeliveryAt, etaSource, etaObservedAt }: TrackingSnapshot) =>
+      ({ estimatedDeliveryAt, etaSource, etaObservedAt });
+    assert.equal(initial.location?.eventId, latest.eventId);
+    assert.ok(initial.estimatedDeliveryAt && Number.isFinite(Date.parse(initial.estimatedDeliveryAt)));
+    assert.ok(initial.etaSource === "rule" || initial.etaSource === "ai");
+    assert.equal(initial.etaObservedAt, latest.recordedAt);
+    const initialEta = etaTuple(initial);
     const lock = await pool.connect();
     // Hold the poll after it has read the shipment. RabbitMQ pushes must still arrive.
     async function waitForBlockedPoll() {
@@ -442,12 +448,13 @@ async function runGps(t: import("node:test").TestContext, probe?: Awaited<Return
     }
     async function pushBurst(seq: number) {
       const offset = frames.length;
+      const expectedEta = etaTuple(frames[offset - 1].data);
       for (let i = 0; i < 3; i++) {
         const pushed = { ...point(seq + i, seq === 400 ? -35000 : 0), driverId, receivedAt: new Date().toISOString() };
         await trackingUpdates.publishTrackingUpdate(pushed);
         await eventually(() => frames.length > offset + i, 1500);
         assert.equal(frames[offset + i].data.location?.eventId, pushed.eventId);
-        assert.equal(frames[offset + i].data.estimatedDeliveryAt, frames[offset - 1].data.estimatedDeliveryAt);
+        assert.deepEqual(etaTuple(frames[offset + i].data), expectedEta);
       }
     }
     try {
@@ -458,8 +465,7 @@ async function runGps(t: import("node:test").TestContext, probe?: Awaited<Return
       await lock.query("ROLLBACK");
       await eventually(() => frames.length >= 5, 2000);
       assert.equal(frames[4].data.location?.eventId, frames[3].data.location?.eventId);
-      assert.ok(frames[4].data.estimatedDeliveryAt);
-      assert.notEqual(frames[4].data.estimatedDeliveryAt, initial.estimatedDeliveryAt);
+      assert.deepEqual(etaTuple(frames[4].data), initialEta);
 
       // The ingestion contract tolerates device clocks up to 60s ahead. A queued
       // point beyond the final completion time must not become the frozen position.
@@ -479,7 +485,7 @@ async function runGps(t: import("node:test").TestContext, probe?: Awaited<Return
       for (const { data } of frames.slice(-2)) {
         assert.equal(data.complete, true);
         assert.equal(data.location?.eventId, latest.eventId);
-        assert.equal(data.estimatedDeliveryAt, null);
+        assert.deepEqual(etaTuple(data), { estimatedDeliveryAt: null, etaSource: "unavailable", etaObservedAt: null });
       }
     } finally {
       await lock.query("ROLLBACK");
