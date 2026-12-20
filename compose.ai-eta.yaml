@@ -1,0 +1,48 @@
+services:
+  ai-eta:
+    image: logistics-ai-eta:${AI_ETA_IMAGE_TAG:-local}
+    build:
+      context: ./apps/ai-eta
+      dockerfile: Dockerfile
+    environment:
+      ETA_MODEL_PATH: /models/hgb-b-mae.joblib
+    volumes:
+      - type: bind
+        source: "${AI_ETA_MODEL_HOST_PATH:?Set AI_ETA_MODEL_HOST_PATH when selecting compose.ai-eta.yaml}"
+        target: /models/hgb-b-mae.joblib
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - ai-eta-inference
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; response = urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=2); response.read(1024); raise SystemExit(0 if response.status == 200 else 1)"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 60s
+
+  core-api:
+    init: true
+    command: ["node", "dist/server.js"]
+    stop_grace_period: 30s
+    environment:
+      # Pass through only when set; never inject a rule/empty default over legacy enablement.
+      AI_ETA_MODE:
+      AI_ETA_ENABLED: "${AI_ETA_ENABLED:-false}"
+      AI_ETA_URL: "${AI_ETA_URL:-http://ai-eta:8000}"
+      AI_ETA_TIMEZONE: "${AI_ETA_TIMEZONE:-Asia/Ho_Chi_Minh}"
+      AI_ETA_TIMEOUT_MS: "${AI_ETA_TIMEOUT_MS:-50}"
+      AI_ETA_MAX_IN_FLIGHT: "${AI_ETA_MAX_IN_FLIGHT:-1}"
+    networks:
+      - default
+      - ai-eta-inference
+
+networks:
+  default: {}
+  ai-eta-inference:
+    internal: true

@@ -1,0 +1,27 @@
+!.gitignore
+!README.md
+
+# Generated and local data
+data/
+processed/
+artifacts/
+models/
+*.joblib
+*.zip
+*.csv
+*.csv.*
+*.sqlite*
+manifest.json
+metrics.json
+.eta-preprocess-*/
+.eta-train-*/
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.tmp

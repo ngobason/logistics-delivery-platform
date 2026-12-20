@@ -5,8 +5,9 @@ import { TrackingMap } from "./TrackingMap";
 import type { Coordinates } from "./delivery-route";
 import { statusLabels, type ShipmentStatus } from "./shipment-status";
 import { ShipmentDeliveryAssessment } from "./ShipmentDeliveryAssessment";
+import type { EtaMetadata } from "./eta-presentation";
 
-type DriverShipment = {
+type DriverShipment = EtaMetadata & {
   id: string;
   trackingCode: string;
   recipientName: string;
@@ -352,7 +353,11 @@ setShipments((current) => current.map((existing) => {
   return {
     ...existing,
     ...updatedShipment,
-    lateRisk: ["DELIVERED", "FAILED_DELIVERY"].includes(newStatus) ? false : updatedShipment.lateRisk ?? existing.lateRisk,
+    // Commands contain stored fields, not authoritative live ETA. Await the existing read refresh.
+    estimatedDeliveryAt: null,
+    etaSource: "unavailable",
+    etaObservedAt: null,
+    lateRisk: ["DELIVERED", "FAILED_DELIVERY"].includes(newStatus) ? false : existing.lateRisk,
     isOverdue: ["DELIVERED", "FAILED_DELIVERY"].includes(newStatus) ? false : existing.isOverdue,
   } as DriverShipment;
 }));
@@ -553,6 +558,9 @@ if (!fetchSucceeded) {
                   <ShipmentDeliveryAssessment
                     promisedDeliveryAt={shipment.promisedDeliveryAt}
                     estimatedDeliveryAt={shipment.estimatedDeliveryAt}
+                    etaSource={shipment.etaSource}
+                    etaObservedAt={shipment.etaObservedAt}
+                    currentStatus={shipment.currentStatus}
                     lateRisk={shipment.lateRisk}
                     isOverdue={shipment.isOverdue}
                   />
@@ -645,6 +653,7 @@ if (!fetchSucceeded) {
                         onVersionChange={(version) =>
                           handleTrackingVersion(shipment.id, version)
                         }
+                        onEtaChange={() => { void fetchShipments(); }}
                       />
                     </div>
                   )}

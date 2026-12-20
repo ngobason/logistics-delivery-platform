@@ -1,16 +1,17 @@
 import { createGeocodingRuntime, observeGeocodingCleanup } from "./geocoding-runtime";
+import { createAiEtaShadow } from "./ai-eta-shadow";
 import express from "express";
 import "dotenv/config";
 import { createLoginAuthPool, pool } from "./db";
 import { shipmentsRouter } from "./shipments";
 import { dispatchRouter } from "./dispatch";
 import { statusRouter } from "./status";
-import { shipmentsReadRouter } from "./shipments-read";
-import { shipmentsListRouter } from "./shipments-list";
+import { createShipmentsReadRouter } from "./shipments-read";
+import { createShipmentsListRouter } from "./shipments-list";
 import { shipmentsHistoryRouter } from "./shipments-history";
 import { shipmentsJourneyRouter } from "./shipments-journey";
 import { gpsRouter } from "./gps-routes";
-import { trackingRouter } from "./tracking-routes";
+import { createTrackingRouter } from "./tracking-routes";
 import { closeGpsPublisher } from "./gps-broker";
 import { closeTrackingCache } from "./tracking-cache";
 import { closeTrackingUpdates } from "./tracking-updates";
@@ -19,6 +20,8 @@ import { createLoginLimiter } from "./login-limiter";
 
 export const app = express();
 const geocoding = createGeocodingRuntime();
+const aiEta = createAiEtaShadow();
+export const readAiEtaShadowDiagnostics = aiEta.diagnostics;
 const loginLimiter = createLoginLimiter(process.env.REDIS_URL);
 const loginPool = createLoginAuthPool();
 
@@ -31,12 +34,12 @@ app.use(express.json());
 app.use(shipmentsRouter);
 app.use(dispatchRouter);
 app.use(statusRouter);
-app.use(shipmentsReadRouter);
-app.use(shipmentsListRouter);
+app.use(createShipmentsReadRouter(aiEta.shadow, aiEta.resolver));
+app.use(createShipmentsListRouter(aiEta.shadow, aiEta.resolver));
 app.use(shipmentsHistoryRouter);
 app.use(shipmentsJourneyRouter);
 app.use(gpsRouter);
-app.use(trackingRouter);
+app.use(createTrackingRouter(aiEta.shadow, {}, aiEta.resolver));
 app.use(geocoding.router);
 
 app.get(["/health", "/api/v1/health"], (_req, res) => {
@@ -88,6 +91,7 @@ if (require.main === module) {
   function shutdown() {
     if (shuttingDown) return;
     shuttingDown = true;
+    void startCleanup("ai-eta-shadow", aiEta.close); // Stop admission before asynchronous HTTP/resource cleanup.
 
     const geocodingCleanup = startCleanup("geocoding-runtime", () => geocoding.close());
     void startCleanup("geocoding-observer", async () => {

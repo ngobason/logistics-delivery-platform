@@ -10,10 +10,12 @@ import { createSessionFetch, SessionFetch, useSessionFetch, type Session } from 
 import { TrackingMap } from "./TrackingMap";
 import { ShipmentHistory } from "./ShipmentHistory";
 import { ShipmentDeliveryAssessment } from "./ShipmentDeliveryAssessment";
+import { EtaDisplay } from "./EtaDisplay";
+import type { EtaMetadata } from "./eta-presentation";
 import type { Coordinates } from "./delivery-route";
 import { statuses, statusLabels, type ShipmentStatus } from "./shipment-status";
 
-type Shipment = {
+type Shipment = EtaMetadata & {
   id: string;
   trackingCode: string;
   recipientName: string;
@@ -66,6 +68,8 @@ const [statusFilter, setStatusFilter] = useState<"ALL" | ShipmentStatus>(
   "ALL",
 );
 const [detail, setDetail] = useState<Shipment | null>(null);
+const [trackingEtaRevision, setTrackingEtaRevision] = useState(0);
+const detailId = detail?.id;
 const [trackingVersion, setTrackingVersion] = useState(0);
 const [loading, setLoading] = useState(false);
 const [detailLoading, setDetailLoading] = useState(false);
@@ -152,10 +156,10 @@ useEffect(() => {
 
 
 useEffect(() => {
-  if (!detail || trackingVersion <= detail.version) return;
+  if (!detailId || (!trackingVersion && !trackingEtaRevision)) return;
 
   const controller = new AbortController();
-  const id = detail.id;
+  const id = detailId;
   async function refreshDetails() {
     try {
       const response = await apiFetch(`/api/v1/shipments/${id}`, {
@@ -185,14 +189,14 @@ useEffect(() => {
       }
 
       setDetail((current) =>
-        current?.id === id && fresh.version > current.version
+        current?.id === id && fresh.version >= current.version
           ? fresh
           : current,
       );
 
       setShipments((current) =>
         current.map((shipment) =>
-          shipment.id === id && fresh.version > shipment.version
+          shipment.id === id && fresh.version >= shipment.version
             ? fresh
             : shipment,
         ),
@@ -205,7 +209,7 @@ useEffect(() => {
   void refreshDetails();
 
   return () => controller.abort();
-}, [apiFetch, detail, sessionSignal, trackingVersion]);
+}, [apiFetch, detailId, sessionSignal, trackingVersion, trackingEtaRevision]);
 
 
 
@@ -282,7 +286,7 @@ async function openDetails(id: string) {
       }}
     />
   )}
-    
+
         <section className="summary-grid" aria-label="Thống kê vận đơn">
           <article className="summary-card">
             <p>Tổng vận đơn (theo bộ lọc)</p>
@@ -349,6 +353,10 @@ async function openDetails(id: string) {
                       <span className={`status-tag status-${shipment.currentStatus.toLowerCase()}`}>
                         {statusLabels[shipment.currentStatus]}
                       </span>
+                      {(shipment.estimatedDeliveryAt || shipment.etaSource !== undefined) && <div className="route-note">
+                        <EtaDisplay estimatedDeliveryAt={shipment.estimatedDeliveryAt} etaSource={shipment.etaSource}
+                          etaObservedAt={shipment.etaObservedAt} currentStatus={shipment.currentStatus} />
+                      </div>}
                     </td>
                     <td>{shipment.driverId ? "Đã phân công" : "Chưa phân công"}</td>
                     <td>{formatDate(shipment.createdAt)}</td>
@@ -416,6 +424,9 @@ async function openDetails(id: string) {
             <ShipmentDeliveryAssessment
               promisedDeliveryAt={detail.promisedDeliveryAt}
               estimatedDeliveryAt={detail.estimatedDeliveryAt}
+              etaSource={detail.etaSource}
+              etaObservedAt={detail.etaObservedAt}
+              currentStatus={detail.currentStatus}
               lateRisk={detail.lateRisk}
               isOverdue={detail.isOverdue}
             />
@@ -424,7 +435,7 @@ async function openDetails(id: string) {
               shipmentId={detail.id}
               token={token}
             />
-            <TrackingMap key={`tracking:${detail.id}`} shipmentId={detail.id} token={token} destination={detail.dropoff} onVersionChange={setTrackingVersion} />
+            <TrackingMap key={`tracking:${detail.id}`} shipmentId={detail.id} token={token} destination={detail.dropoff} onVersionChange={setTrackingVersion} onEtaChange={() => setTrackingEtaRevision(value => value + 1)} />
           </section>
         )}
 

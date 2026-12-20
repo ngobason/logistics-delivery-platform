@@ -1,0 +1,11 @@
+# Allow only the inference runtime and its pinned requirements into this context.
+*
+!Dockerfile
+!requirements-inference.txt
+!inference/
+!inference/app.py
+!inference/config.py
+!inference/predictor.py
+!inference/schemas.py
+!training/
+!training/observations.py

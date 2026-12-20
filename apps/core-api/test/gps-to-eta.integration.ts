@@ -1,4 +1,5 @@
 import { testPostgresPort } from "./helpers/test-postgres-port";
+import { etaBroker, monitorInference } from "./helpers/eta-shadow-probe";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -35,8 +36,9 @@ async function poll<T>(message: string, timeoutMs: number, probe: () => T | unde
 
 test("a GPS point accepted over HTTP produces live Shipment ETA through the real worker", { timeout: 90_000 }, async t => {
   const vhost = process.env.ETA_TEST_RABBITMQ_VHOST;
-  assert.ok(vhost && /^eta-test-[a-f0-9]{32}$/.test(vhost),
-    "ETA_TEST_RABBITMQ_VHOST must name a dedicated fixture vhost (eta-test- followed by 32 lowercase hex digits)");
+  assert.ok(vhost && (etaBroker || /^eta-test-[a-f0-9]{32}$/.test(vhost)),
+    "ETA_TEST_RABBITMQ_VHOST must be eta-c45-test or eta-test- followed by 32 lowercase hex digits");
+  const probe = await monitorInference(t);
   const rabbitUrl = new URL("amqp://gps_test:gps_test_local@127.0.0.1:55672");
   rabbitUrl.pathname = "/" + vhost;
 
@@ -96,6 +98,7 @@ test("a GPS point accepted over HTTP produces live Shipment ETA through the real
       TEMP: process.env.TEMP,
       TMP: process.env.TMP,
       NODE_ENV: "test",
+      ...probe.env,
       DB_HOST: "127.0.0.1",
       DB_PORT: String(testPostgresPort(process.env.CORE_TEST_POSTGRES_PORT)),
       POSTGRES_USER: "gps_test",
@@ -236,6 +239,8 @@ test("a GPS point accepted over HTTP produces live Shipment ETA through the real
 
   const beforeReads = await h.state(shipment.id);
   assert.ok(beforeReads);
+  const alerts = await h.db.query("SELECT event_type FROM outbox_messages WHERE shipment_id=$1 AND event_type LIKE 'NOTIFICATION_%'", [shipment.id]);
+  assert.deepEqual(alerts.rows, [{ event_type: "NOTIFICATION_LATE_RISK" }]);
   async function checkLiveEta(label: string, read: () => Promise<ShipmentRead>) {
     const startedAt = Date.now();
     const row = await read();
@@ -255,4 +260,6 @@ test("a GPS point accepted over HTTP produces live Shipment ETA through the real
   }
   await Promise.all([checkLiveEta("Shipment list", readList), checkLiveEta("Shipment detail", readDetail)]);
   assert.deepEqual(await h.state(shipment.id), beforeReads, "ETA reads must preserve Shipment, Driver, History and Outbox");
+  assert.equal(probe.calls, 0, "GPS worker must not request inference");
+  t.diagnostic("Committed late-risk outbox rows = 1, GPS inference requests = 0");
 });

@@ -1,15 +1,33 @@
 import type { ShipmentStatus } from "./shipment-status.js";
+import type { EtaMetadata } from "./eta-presentation.js";
 
 export type LocationPoint = {
   eventId: string; driverId: string; shipmentId: string | null;
   latitude: number; longitude: number; recordedAt: string;
   receivedAt: string; sequenceNumber: number; speedKmh?: number | null; heading?: number | null;
 };
-export type TrackingSnapshot = {
+export type TrackingSnapshot = EtaMetadata & {
   shipmentId: string; trackingCode: string; currentStatus: ShipmentStatus;
   version: number; driverId: string | null; estimatedDeliveryAt: string | null;
   location: LocationPoint | null; stale: boolean; complete: boolean;
 };
+
+/** Reconcile position independently, but always replace or retain the complete ETA provenance tuple. */
+export function reconcileTrackingSnapshot(previous: TrackingSnapshot | null, incoming: TrackingSnapshot): TrackingSnapshot {
+  if (previous && (incoming.shipmentId !== previous.shipmentId || incoming.version < previous.version || previous.complete)) return previous;
+  if (incoming.complete || incoming.currentStatus === "DELIVERED" || incoming.currentStatus === "FAILED_DELIVERY") {
+    return { ...incoming, estimatedDeliveryAt: null, etaSource: "unavailable", etaObservedAt: null };
+  }
+  if (!previous || incoming.version > previous.version || incoming.driverId !== previous.driverId) return incoming;
+  const a = previous.location, b = incoming.location;
+  const olderPosition = a && (!b || Date.parse(b.recordedAt) < Date.parse(a.recordedAt) ||
+    (b.recordedAt === a.recordedAt && b.sequenceNumber < a.sequenceNumber));
+  const olderEta = incoming.estimatedDeliveryAt && previous.etaObservedAt && incoming.etaObservedAt &&
+    Date.parse(incoming.etaObservedAt) < Date.parse(previous.etaObservedAt);
+  return { ...incoming, ...(olderPosition ? { location: a, stale: previous.stale } : {}), ...(olderEta ? {
+    estimatedDeliveryAt: previous.estimatedDeliveryAt, etaSource: previous.etaSource, etaObservedAt: previous.etaObservedAt,
+  } : {}) };
+}
 
 // fetch streaming permits Authorization headers; native EventSource would need
 // credentials in a URL or a different cookie authentication contract.

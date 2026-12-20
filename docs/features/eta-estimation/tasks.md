@@ -10,6 +10,8 @@ AI Coding Agent đọc `AGENTS.md`, `requirements.md`, `design.md`, FRD, API Doc
 - `TC-ETA-01`–`TC-ETA-04` là mã từ Test Cases hệ thống; các mã `ETA-TC-*` là kịch bản test bổ sung dự kiến.
 - Không tự commit/push/merge. Không chạy lệnh phá hủy dữ liệu hoặc sử dụng môi trường chứa dữ liệu thật để thử nghiệm.
 
+**Phân định phạm vi C4.9.1c:** Mục 6 là kế hoạch AI-first read extension theo thiết kế được duyệt; không yêu cầu chạy lại hoặc triển khai lại các task rule/persistence/Journey lịch sử bên dưới. Trong phạm vi AI-first, không ghi ETA/late-risk, không thay GPS/Notification trigger và chỉ thêm hai metadata read đã chốt. C4.9.1c chỉ sửa tài liệu/hợp đồng; code/tests/build/training/Docker/WSL/cài dependencies và Git mutations không được thực hiện ở task này. Không dùng tasks làm bảng báo cáo tiến độ.
+
 ## 2. Quan hệ phụ thuộc
 
 ```mermaid
@@ -289,3 +291,86 @@ Files: shipments-journey.ts, tracking-routes.ts, server.ts, journey-tracking.int
 Steps: register authorized cursor Journey route; use shared ETA for REST and SSE refresh; preserve GPS processing and subscriber semantics; exercise ordering, backfill, permissions, ETA and SSE regressions.
 Verification: npm run build; npm run typecheck:integration:core; npm test; npm run test:integration:core; npm run test:integration:gps. Use isolated test services.
 Done when corresponding HTTP/DB and SSE cases pass, contracts agree and actual results are reported separately.
+
+## 6. C4.9.1c — Proposed AI-first implementation and focused verification
+
+Các task sau chỉ thực hiện trong phạm vi implementation được giao. C4.9.2 duyệt D-ETA-DURATION (design 8.3): AI duration 0–7200 giây inclusive, không clamp/cap rule, và chỉ triển khai mode parsing/core resolver cùng unit tests. Cache, single-flight, batching và REST/SSE chờ C4.9.3; timeout vẫn 50 ms đến phép đo C4.9.5. Test IDs bên dưới là tiêu chí, không phải kết quả đã chạy. Ví dụ viết tắt: requirement `AI-01` là `ETA-AI-REQ-01`; AC `AI-AC-01` là `ETA-AI-AC-01`.
+
+### ETA-AI-TASK-01 — Configuration and public resolution policy
+
+- **Requirements / AC:** AI-01/02/03/09; AI-AC-01/02/03.
+- **Dependencies:** Implementation approval for assigned scope; D-ETA-DURATION approved by C4.9.2 as AI 0–7200 seconds inclusive; existing frozen client/service retained.
+- **Files:** `apps/core-api/src/ai-eta-config.ts`, `ai-eta-shadow.ts`, `server.ts`; `.env.example`, `compose.ai-eta.yaml`; `test/ai-eta-client.test.ts`, `test/ai-eta-shadow.test.ts`; new resolver unit test in task 02.
+- **Steps:** Add exact mode precedence/legacy behavior and sanitized diagnostics; retain 50 ms/1 defaults and existing bounded validation; keep deployment timezone Asia/Ho_Chi_Minh. Isolate feature conversion/runtime client ownership so rule/shadow/ai-first share policy without calling AI twice. Add pure AI arrival validation with approved duration boundary, recordedAt anchor and zero/past/overflow rejection; preserve rule formula.
+- **Verification:** ETA-AI-TC-CONFIG/RESOLVE/ANCHOR; explicit mode vs legacy matrix, missing/invalid active settings, success/fallback without same-request retry; exact at/above approved duration and rounding boundaries.
+- **Done when:** Mode behavior and deterministic time/validation tests agree with requirements; no inference or public metadata changes in command paths.
+
+### ETA-AI-TASK-02 — Bounded resolver, cache and single-flight
+
+- **Requirements / AC:** AI-02/03/04/05/06; AI-AC-02/03/04/05/09.
+- **Dependencies:** Task 01; duration policy approved.
+- **Files:** new `apps/core-api/src/shipment-eta-resolver.ts`, existing `shipment-eta.ts`, `ai-eta-shadow.ts`; new `apps/core-api/test/shipment-eta-resolver.test.ts`.
+- **Steps:** Build one process-owned resolver using the existing HTTP client. Retain rule-only helper for transactional GPS. Materialize identity and features; implement success LRU <=1000 entries, TTL <=5 s/GPS validity/arrival, cap <=100 unique pending observations and <=1000 waiter registrations. Register flights per observation before ordered batches <=100; reject capacity immediately. Handle mixed hit/join/miss and independent waiter deadlines/cancellation, no failure caching. Preserve client transport cleanup slot protection; close cancels owned work and prevents late publication.
+- **Verification:** ETA-AI-TC-CONCURRENCY/FRESHNESS/LIFECYCLE using injected clock/client: cache expiry/eviction, keys change on assignment/version/destination/GPS/model/timezone, batch order, List-flight joined by Detail/SSE, partial cancellation, saturation, timeout and recovery. Assert finite registry/counter/timer bounds and no unhandled rejection.
+- **Done when:** One inference per identity per process while shared; failures release resolver state; shutdown is bounded; input invalid/stale produces null rather than cached/stored fallback.
+
+### ETA-AI-TASK-03 — Authorized REST and SSE integration
+
+- **Requirements / AC:** AI-04/06/07/08; AI-AC-04/06/08/09.
+- **Dependencies:** Tasks 01–02; current tracking-routes.ts must exist in the working branch.
+- **Files:** `apps/core-api/src/shipments-list.ts`, `shipments-read.ts`, `tracking-routes.ts`, `server.ts`; new `apps/core-api/test/shipment-eta-resolver.integration.ts`, existing `test/journey-tracking.integration.ts`, `test/ai-eta-shadow.test.ts`.
+- **Steps:** Authenticate/authorize all inputs before cache/inference. Read and release connections before AI await; use batched final identity/authorization recheck after awaited inference and revalidate GPS at publication. Calculate rule/overdue at one final response evaluation time. Integrate initial/scheduled ai-first SSE through same resolver. Preserve synchronous GPS push/emit/ACK; guard stream generation, assignment/version, terminal, expiry and disconnect; clear expired/ineligible ETA and retain original ETA observation metadata on newer location pushes.
+- **Verification:** ETA-AI-TC-FRESHNESS/SSE/INVARIANTS/LIFECYCLE with HTTP/PostGIS fixtures and fake inference: unauthorized/inactive/not-owner => no inference/cache exposure; GPS becomes stale during await; assignment/terminal during inference; push overtakes poll; no DB connection/transaction held while stub inference waits; bounded initial/scheduled SSE response and complete/close lifecycle. Same observation/model result produces consistent source/anchor across List/Detail/REST/SSE; allow documented rule time and instance/admission differences.
+- **Done when:** Contract metadata is atomic with selected ETA; no stale generation overwrite or inference inside GPS processing/subscriber; read paths perform no business write.
+
+### ETA-AI-TASK-04 — Frontend compatibility and risk presentation
+
+- **Requirements / AC:** AI-07/08; AI-AC-07/08.
+- **Dependencies:** Task 03 read contract.
+- **Files:** `apps/frontend/src/tracking-stream.ts`, `TrackingMap.tsx`, `ShipmentDeliveryAssessment.tsx`, `App.tsx`, `DispatcherDashboard.tsx`, `DriverDashboard.tsx`; `ShipmentDeliveryAssessment.test.tsx`, `DriverDashboard.status.test.tsx`; new `TrackingMap.test.tsx` for changed ETA rendering only.
+- **Steps:** Propagate optional metadata; show AI/rule/unavailable, generic label for old server; age retained SSE ETA independently from latest marker. Do not infer source or recompute business risk in browser. Refetch authorized reads after command instead of pairing command stored ETA with old source metadata. Keep OSRM reference separate.
+- **Verification:** ETA-AI-TC-COMPAT/INVARIANTS: all sources/null, old server without either field, source follows selected fallback, older ETA observation alongside fresh marker, expiry clears display, terminal/command refetch; equal deadline and independent overdue remain intact.
+- **Done when:** Existing nullable ETA clients continue working and UI does not claim a new AI prediction for a newer position or for stored command data.
+
+### ETA-AI-TASK-05 — Observability, outage/recovery and shutdown regression
+
+- **Requirements / AC:** AI-02/06/08/09; AI-AC-02/08/09/10.
+- **Dependencies:** Tasks 01–04.
+- **Files:** Resolver/runtime/server files above; `apps/core-api/test/ai-eta-shadow.fault.integration.ts`, `ai-eta-entrypoint.lifecycle.ts`, `helpers/ai-eta-lifecycle-preload.cjs`, `helpers/eta-shadow-probe.ts`, `notification-triggers.integration.ts`.
+- **Steps:** Add aggregate inference/resolver counts, eligible-item AI usage/fallback rates, latency histogram, model info and bounded cache/dedup/admission metrics. Adapt existing fault/lifecycle fixtures for selected public AI versus rule fallback without repeating unrelated C4.1–C4.8 checks. Exercise outage then recovery, timeout/saturation/invalid responses and global shutdown while shared waiters exist. Add focused assertion that Notification still calls rule helper transactionally without HTTP, preserving existing dedup and terminal suppression.
+- **Verification:** ETA-AI-TC-RESOLVE/INVARIANTS/LIFECYCLE. Distinguish HTTP-batch success vs item usage, cancellation/no-publication, unknown service 503 reason and paired comparison anchors. Assert no sensitive/high-cardinality logging and no new read-triggered Outbox rows or persistent ETA writes.
+- **Done when:** Automatic recovery requires no restart; notification behavior remains rule historical observations, with differences from public AI risk explicitly represented in documentation.
+
+### ETA-AI-TASK-06 — Focused performance and implementation review
+
+- **Requirements / AC:** AI-09; AI-AC-10, plus affected AC regressions above.
+- **Dependencies:** Tasks 01–05; separate isolated test services and approval to execute runtime verification. This documentation task does not execute it.
+- **Files:** New `apps/core-api/test/shipment-eta-resolver.performance.ts` as a finite opt-in harness reusing resolver integration fixtures; feature tasks/spec/API documentation/AI README only if implementation reveals an approved design adjustment.
+- **Steps:** Measure batch 1/20/100, cache hit/miss, concurrent REST/SSE consumers and outage/recovery. Declare finite duration/sample count, environment/resource limits and request mix; compare 50/100/150 ms budgets without changing default. Record full-request and inference/resolver p50/p95/p99, throughput/errors/fallback/usage, memory/CPU and DB occupancy. Compare NFR03 Tracking Read p95 <=150 ms including auth/DB/recheck, using representative 300–800 req/s and NFR05 push p95 <=2 s. If no budget meets required behavior, report tradeoff for decision; do not hide latency with mass fallback or call offline model latency end-to-end evidence.
+- **Verification:** ETA-AI-TC-PERFORMANCE. Model accuracy requires separate actual-outcome evaluation; neither this harness nor paired estimates proves Vietnam accuracy.
+- **Done when:** Changed behavior has focused evidence and limitations, existing 50 ms remains unless a justified later default change is approved, no unrelated C4 rerun is required.
+
+### Proposed implementation file list and boundaries
+
+Only after implementation approval, the task files above form the proposed change set:
+
+| Area | Exact paths (under stated prefix) |
+|---|---|
+| `apps/core-api/src/` | **New:** `shipment-eta-resolver.ts`; existing `ai-eta-config.ts`, `ai-eta-shadow.ts`, `shipment-eta.ts`, `shipments-list.ts`, `shipments-read.ts`, `tracking-routes.ts`, `server.ts` |
+| Repository configuration | `.env.example`, `compose.ai-eta.yaml` |
+| `apps/frontend/src/` | `tracking-stream.ts`, `TrackingMap.tsx`, `ShipmentDeliveryAssessment.tsx`, `App.tsx`, `DispatcherDashboard.tsx`, `DriverDashboard.tsx` |
+| `apps/core-api/test/` | **New:** `shipment-eta-resolver.test.ts`, `shipment-eta-resolver.integration.ts`, `shipment-eta-resolver.performance.ts`; existing `ai-eta-client.test.ts`, `ai-eta-shadow.test.ts`, `journey-tracking.integration.ts`, `ai-eta-shadow.fault.integration.ts`, `ai-eta-entrypoint.lifecycle.ts`, `notification-triggers.integration.ts`, `helpers/ai-eta-lifecycle-preload.cjs`, `helpers/eta-shadow-probe.ts` |
+| `apps/frontend/src/` tests | `ShipmentDeliveryAssessment.test.tsx`, `DriverDashboard.status.test.tsx`; **new:** `TrackingMap.test.tsx` |
+
+Reuse `ai-eta-client.ts`, Python inference, `eta-estimation.ts` and `late-delivery.ts` without production changes. GPS Processing, Notification Worker/store/triggers, subscriber ACK/COMMIT, Outbox, event contract, migrations/schema and infrastructure are outside implementation changes. A newly discovered need outside this list requires scope review, not silent expansion. Tasks are not an instruction to edit every listed file if existing behavior already meets the requirement.
+
+### Verification commands for a later implementation task
+
+Run only with implementation authorization and available dependencies/services; none is authorized for execution by C4.9.1c:
+
+- Core: `npm run build`, `npm run typecheck:integration:core`; focused `npx tsx --test test/ai-eta-client.test.ts test/ai-eta-shadow.test.ts test/shipment-eta-resolver.test.ts test/late-delivery.test.ts`.
+- Isolated HTTP/PostGIS: `npx tsx --test --test-concurrency=1 test/shipment-eta-resolver.integration.ts test/journey-tracking.integration.ts test/notification-triggers.integration.ts`; the adapted fault/lifecycle files run only for changed ai-first cases when their documented services/platform are available.
+- Frontend: `npm run lint`, `npm run build`, `npm test -- src/ShipmentDeliveryAssessment.test.tsx src/DriverDashboard.status.test.tsx src/TrackingMap.test.tsx` after the new test exists.
+- Opt-in finite performance harness only after its environment is ready; no training/reselection/full C4.1–C4.8 repeat. Report actual commands/results and unrun reasons separately; static diff review is not runtime verification.
+
+Traceability is per task Requirements/AC and verification IDs above. Before final implementation review, check API metadata requiredness, original nullable ETA type, command semantics, risk/notification boundary and scope via `git diff --check`/`git diff`; do not mark specification files as a progress report.

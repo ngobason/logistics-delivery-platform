@@ -6,15 +6,24 @@ import { connectRedis, redis } from "./tracking-cache";
 import { subscribeUpdates, updates } from "./tracking-updates";
 import { isNewer, type LiveLocation } from "./gps-contract";
 import { sendTrackingError } from "./gps-routes";
-import { readLiveShipmentEtas } from "./shipment-eta";
+import { readShipmentEtaSnapshot, shipmentEtaInputs, recheckShipmentEtaInputs, responseEtaSignal, etaResponseFields,
+  EtaReadAuthorizationError } from "./shipment-eta";
+import type { AiEtaShadow } from "./ai-eta-shadow";
+import type { ShipmentEtaResolver, ShipmentEtaReason } from "./shipment-eta-resolver";
+import type { EtaReadType } from "./ai-eta-observability";
+import { ETA_MAX_LOCATION_AGE_MS } from "./eta-estimation";
 
-export const trackingRouter = Router();
-trackingRouter.use((_req, res, next) => {
-  res.set("Cache-Control", "private, no-store");
-  next();
-});
+// Internal provenance survives object spreads but is never serialized into the public SSE/REST contract.
+const etaObservation = Symbol("eta-observation-event");
+const etaAccounting = Symbol("eta-accounting");
+type EtaAccounting = { reason?: ShipmentEtaReason };
 
-export async function trackingSnapshot(actor: Actor, shipmentId: string) {
+function isStale(recordedAt: string | null | undefined, now: number) {
+  const age = now - Date.parse(recordedAt ?? "");
+  return !(age >= 0 && age <= ETA_MAX_LOCATION_AGE_MS);
+}
+
+async function readTrackingSnapshot(actor: Actor, shipmentId: string, collect: boolean, resolver?: ShipmentEtaResolver, signal?: AbortSignal, allowInference = true, accounting?: EtaAccounting) {
   const s = await authorizedShipment(actor, shipmentId);
   // PostgreSQL UUIDs are canonical; URL casing must not change cache or ETA keys.
   shipmentId = s.id;
@@ -45,81 +54,160 @@ export async function trackingSnapshot(actor: Actor, shipmentId: string) {
       location = { ...row, recordedAt: row.recordedAt.toISOString(), receivedAt: row.receivedAt.toISOString() };
     }
   }
-  const now = new Date();
-  const etas = await readLiveShipmentEtas(pool, [{ id: shipmentId, driverId: s.driver_id, currentStatus: s.current_status }], now);
-  return {
+  let now = new Date();
+  const { etas, observations } = await readShipmentEtaSnapshot(
+    pool, [{ id: shipmentId, driverId: s.driver_id, currentStatus: s.current_status }], now, true);
+  let input = shipmentEtaInputs([{ id: shipmentId, driverId: s.driver_id, currentStatus: s.current_status, version: s.version }], observations)[0];
+  const resolved = resolver && allowInference ? await resolver.resolve(input, signal) : undefined;
+  if (signal?.aborted) throw new ApiError(503, "SERVICE_UNAVAILABLE", "Tracking read cancelled");
+  if (resolver?.mode === "ai-first" && allowInference) {
+    const checked = await recheckShipmentEtaInputs(pool, actor.id, [input]);
+    const freshInput = checked.inputs[0];
+    if (freshInput.identity.version !== input.identity.version || freshInput.identity.driverId !== input.identity.driverId ||
+        freshInput.currentStatus !== input.currentStatus || freshInput.identity.destinationKey !== input.identity.destinationKey) {
+      // Recover authoritative status/frozen location once, without a second inference attempt.
+      return readTrackingSnapshot(actor, shipmentId, false, resolver, signal, false,
+        { reason: "invalid_identity" });
+    }
+    input = freshInput;
+  }
+  if (Date.now() >= actor.expiresAt) throw new ApiError(401, "UNAUTHORIZED", "Token expired");
+  now = new Date();
+  const selected = resolver?.select(input, resolved?.prediction, now);
+  const snapshot = {
     shipmentId, trackingCode: s.tracking_code, currentStatus: s.current_status,
     version: s.version, driverId: s.driver_id, estimatedDeliveryAt: etas.get(shipmentId)?.toISOString() ?? null,
-    location, stale: !location || now.getTime() - Date.parse(location.recordedAt) > 30_000,
+    [etaObservation]: (selected?.eventId ?? observations[0]?.eventId ?? null) as string | null,
+    [etaAccounting]: accounting ?? { reason: selected?.reason === "rule" ? resolved?.reason : selected?.reason },
+    ...(selected ? etaResponseFields(selected) : { etaSource: etas.has(shipmentId) ? "rule" as const : "unavailable" as const,
+      etaObservedAt: observations[0]?.recordedAt.toISOString() ?? null }),
+    location, stale: !location || now.getTime() - Date.parse(location.recordedAt) > ETA_MAX_LOCATION_AGE_MS,
     complete: terminal,
   };
+  return { snapshot, observations: collect ? observations : [] };
 }
 
-trackingRouter.get("/api/v1/shipments/:shipmentId/tracking", async (req, res) => {
-  try {
-    const actor = await authenticate(req);
-    res.json(await trackingSnapshot(actor, String(req.params.shipmentId)));
-  } catch (error) { sendTrackingError(res, error); }
-});
+export async function trackingSnapshot(actor: Actor, shipmentId: string, resolver?: ShipmentEtaResolver, signal?: AbortSignal) {
+  return (await readTrackingSnapshot(actor, shipmentId, false, resolver, signal)).snapshot;
+}
 
-trackingRouter.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, res) => {
+export function createTrackingRouter(shadow?: AiEtaShadow, streamOptions: {
+  subscribe?: () => Promise<void>; refreshMs?: number;
+} = {}, resolver?: ShipmentEtaResolver) {
+  const router = Router();
+  router.use((_req, res, next) => {
+    res.set("Cache-Control", "private, no-store");
+    next();
+  });
+  router.get("/api/v1/shipments/:shipmentId/tracking", async (req, res) => {
+    try {
+      const actor = await authenticate(req);
+      const signal = responseEtaSignal(res);
+      const { snapshot, observations } = await readTrackingSnapshot(actor, String(req.params.shipmentId), shadow?.enabled === true, resolver, signal);
+      if (signal.aborted || res.destroyed) return;
+      const connected = !res.destroyed;
+      res.once("finish", () => {
+        if (!signal.aborted && !res.destroyed) resolver?.recordPublication("tracking-rest", { etaSource: snapshot.etaSource }, snapshot[etaAccounting]);
+      });
+      res.json(snapshot);
+      if (connected) shadow?.submit(observations, res);
+    } catch (error) { if (!res.destroyed) sendTrackingError(res, error instanceof EtaReadAuthorizationError ? new ApiError(error.status, error.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN", "Read authorization changed") : error); }
+  });
+  return router.use(createStreamAndNearbyRoutes(streamOptions, resolver));
+}
+
+function createStreamAndNearbyRoutes(streamOptions: { subscribe?: () => Promise<void>; refreshMs?: number }, resolver?: ShipmentEtaResolver) {
+const streamAndNearbyRoutes = Router();
+streamAndNearbyRoutes.get("/api/v1/shipments/:shipmentId/tracking/stream", async (req, res) => {
   try {
     const actor = await authenticate(req);
-    let snapshot = await trackingSnapshot(actor, String(req.params.shipmentId));
+    const signal = responseEtaSignal(res);
+    // Shadow SSE stays rule-only; the shared resolver's shadow mode performs no inference.
+    let snapshot = await trackingSnapshot(actor, String(req.params.shipmentId), resolver, signal);
+    let generation = 0;
     const id = snapshot.shipmentId;
-    if (!snapshot.complete) await subscribeUpdates();
+    if (!snapshot.complete) await (streamOptions.subscribe ?? subscribeUpdates)();
     if (res.destroyed) return;
+    if (Date.now() >= actor.expiresAt) throw new ApiError(401, "UNAUTHORIZED", "Token expired");
     res.status(200).set({ "Content-Type": "text/event-stream", "Cache-Control": "private, no-store, no-transform",
       Connection: "keep-alive", "X-Accel-Buffering": "no" });
     res.flushHeaders();
     res.write("retry: 3000\n\n");
-    const send = (event: string, data: unknown) => {
-      if (res.destroyed || res.writableEnded) return;
-      if (res.writableLength > 64 * 1024) { res.end(); return; }
-      const eventId = `${snapshot.version}:${snapshot.location?.eventId ?? "none"}`;
-      res.write(`id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+    let etaExpiry: NodeJS.Timeout | undefined;
+    const clearExpiredEta = (now: number) => {
+      if (snapshot.complete || snapshot.currentStatus !== "IN_TRANSIT" || !snapshot.driverId ||
+          isStale(snapshot.etaObservedAt, now) ||
+          Date.parse(snapshot.estimatedDeliveryAt ?? "") < now) {
+        snapshot = { ...snapshot, [etaAccounting]: { ...snapshot[etaAccounting], reason: snapshot.estimatedDeliveryAt ? "ineligible" : snapshot[etaAccounting].reason },
+          estimatedDeliveryAt: null, etaSource: "unavailable", etaObservedAt: null, [etaObservation]: null };
+      }
     };
-    send("snapshot", snapshot);
-    if (snapshot.complete) { send("complete", snapshot); res.end(); return; }
+    const send = (event: string, readType: EtaReadType) => {
+      if (res.destroyed || res.writableEnded) return;
+      const now = Date.now();
+      if (now >= actor.expiresAt) { res.end(); return; }
+      if (res.writableLength > 64 * 1024) { res.end(); return; }
+      clearExpiredEta(now); clearTimeout(etaExpiry);
+      snapshot.stale = isStale(snapshot.location?.recordedAt, now);
+      const eventId = `${snapshot.version}:${snapshot.location?.eventId ?? "none"}`;
+      res.write(`id: ${eventId}\nevent: ${event}\ndata: ${JSON.stringify(snapshot)}\n\n`);
+      resolver?.recordPublication(readType, { etaSource: snapshot.etaSource }, snapshot[etaAccounting]);
+      if (snapshot.estimatedDeliveryAt && snapshot.etaObservedAt) {
+        const expires = Math.min(Date.parse(snapshot.estimatedDeliveryAt), Date.parse(snapshot.etaObservedAt) + ETA_MAX_LOCATION_AGE_MS);
+        etaExpiry = setTimeout(() => send("snapshot", "sse-expiry"), Math.max(1, expires - Date.now() + 1));
+      }
+    };
+    send("snapshot", "sse-initial");
+    if (snapshot.complete) { send("complete", "sse-complete"); res.end(); return; }
     const onPoint = (point: LiveLocation) => {
       if (snapshot.complete || res.writableEnded || res.destroyed) return;
       if (Date.now() >= actor.expiresAt) { res.end(); return; }
-      if (point.driverId !== snapshot.driverId || (snapshot.location && !isNewer(point, snapshot.location))) return;
+      if (point.shipmentId !== id || point.driverId !== snapshot.driverId || (snapshot.location && !isNewer(point, snapshot.location))) return;
+      generation++;
       // GPS pushes keep the last scheduled ETA and never wait for a database read.
-      snapshot = { ...snapshot, location: point, stale: Date.now() - Date.parse(point.recordedAt) > 30_000 };
-      send("snapshot", snapshot);
+      snapshot = { ...snapshot, location: point };
+      send("snapshot", "sse-push");
     };
     updates.on(id, onPoint);
     let polling = false;
     const poll = setInterval(() => {
       if (polling) return;
       polling = true;
+      const startedGeneration = generation;
       void (async () => {
         // Recheck account/ownership and recover missed RabbitMQ tracking updates.
         const freshActor = await authenticate(req);
-        const fresh = await trackingSnapshot(freshActor, id);
+        const fresh = await trackingSnapshot(freshActor, id, resolver, signal);
         if (res.destroyed || res.writableEnded) return;
         if (Date.now() >= actor.expiresAt) { res.end(); return; }
+        if (snapshot.complete || fresh.version < snapshot.version) return;
         // A push can overtake the poll. Preserve only the newer position for the
         // same assignment. Terminal snapshots always own the frozen location.
         const current = snapshot.location;
         if (!fresh.complete && fresh.driverId === snapshot.driverId && current &&
             (!fresh.location || isNewer(current, fresh.location))) {
           fresh.location = current;
-          fresh.stale = Date.now() - Date.parse(current.recordedAt) > 30_000;
+          if (generation !== startedGeneration && fresh.version === snapshot.version &&
+              fresh[etaObservation] !== current.eventId) {
+            fresh.estimatedDeliveryAt = snapshot.estimatedDeliveryAt;
+            fresh.etaSource = snapshot.etaSource; fresh.etaObservedAt = snapshot.etaObservedAt;
+            fresh[etaObservation] = snapshot[etaObservation];
+            fresh[etaAccounting] = snapshot[etaAccounting];
+          }
         }
         snapshot = fresh;
-        send("snapshot", snapshot);
-        if (snapshot.complete) { send("complete", snapshot); res.end(); }
+        send("snapshot", "sse-refresh");
+        if (snapshot.complete) { generation++; send("complete", "sse-complete"); res.end(); }
       })().catch(() => res.end()).finally(() => { polling = false; });
-    }, 5000);
-    const heartbeat = setInterval(() => { if (!res.destroyed) res.write(": heartbeat\n\n"); }, 15_000);
+    }, streamOptions.refreshMs ?? 5000);
+    const heartbeat = setInterval(() => { if (!res.destroyed && !res.writableEnded) { clearExpiredEta(Date.now()); res.write(": heartbeat\n\n"); } }, 15_000);
     const expiry = setTimeout(() => res.end(), Math.max(0, actor.expiresAt - Date.now()));
     res.on("close", () => {
       updates.off(id, onPoint);
-      clearInterval(poll); clearInterval(heartbeat); clearTimeout(expiry);
+      generation++;
+      clearInterval(poll); clearInterval(heartbeat); clearTimeout(expiry); clearTimeout(etaExpiry);
     });
-  } catch (error) { sendTrackingError(res, error); }
+  } catch (error) { if (!res.destroyed) sendTrackingError(res, error instanceof EtaReadAuthorizationError ? new ApiError(error.status, error.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN", "Read authorization changed") : error); }
 });
 
 const nearbySchema = z.object({
@@ -127,7 +215,7 @@ const nearbySchema = z.object({
   longitude: z.coerce.number().min(-180).max(180),
   radiusKm: z.coerce.number().positive().max(50).default(5),
 });
-trackingRouter.get("/api/v1/drivers/nearby", async (req, res) => {
+streamAndNearbyRoutes.get("/api/v1/drivers/nearby", async (req, res) => {
   try {
     const actor = await authenticate(req);
     if (!["ADMIN", "DISPATCHER"].includes(actor.role)) throw new ApiError(403, "FORBIDDEN", "Dispatcher access required");
@@ -152,3 +240,7 @@ trackingRouter.get("/api/v1/drivers/nearby", async (req, res) => {
     res.json({ data });
   } catch (error) { sendTrackingError(res, error); }
 });
+return streamAndNearbyRoutes;
+}
+
+export const trackingRouter = createTrackingRouter();

@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import jwt from "jsonwebtoken";
-import { gpsTestEnv } from "../gps-test-env";
+import { gpsTestEnv, isolatedBrowser } from "../gps-test-env";
 import { hashPassword } from "../../src/password";
 
 Object.assign(process.env, gpsTestEnv);
@@ -29,6 +29,14 @@ async function api(path: string, token: string, method = "GET", body?: unknown) 
 }
 
 test.beforeAll(async () => {
+  if (isolatedBrowser) {
+    expect(pool.options.host).toBe("127.0.0.1");
+    expect(Number(pool.options.port)).toBe(55434);
+    expect(pool.options.database).toBe(gpsTestEnv.POSTGRES_DB);
+    expect(process.env.REDIS_URL).toBe("redis://127.0.0.1:56380");
+    expect(new URL(process.env.RABBITMQ_URL!).port).toBe("55674");
+    expect(process.env.AI_ETA_ENABLED).toBe("false");
+  }
   await prepareGpsSchema(pool);
   await connectRedis();
   if (process.env.GPS_E2E_CONTAINERS === "1") return;

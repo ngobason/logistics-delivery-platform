@@ -1,8 +1,13 @@
 import { defineConfig } from "@playwright/test";
-import { gpsTestEnv } from "./test/gps-test-env";
+import { gpsTestEnv, isolatedBrowser } from "./test/gps-test-env";
 
 Object.assign(process.env, gpsTestEnv);
 const containerMode = process.env.GPS_E2E_CONTAINERS === "1";
+if (isolatedBrowser) {
+  for (const [key, value] of Object.entries(gpsTestEnv)) {
+    if (process.env[key] !== value) throw new Error("Inconsistent isolated browser environment");
+  }
+}
 export default defineConfig({
   testDir: "./test/browser",
   fullyParallel: false,

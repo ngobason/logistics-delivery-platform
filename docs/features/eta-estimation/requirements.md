@@ -2,10 +2,10 @@
 
 ## 1. Mục đích và phạm vi
 
-ETA Estimation ước tính thời gian còn lại và thời điểm giao hàng dự kiến từ vị trí hợp lệ của tài xế, điểm giao hàng, khoảng cách ước lượng và vận tốc di chuyển theo quy tắc. Kết quả hỗ trợ theo dõi vận đơn (UC05) và đánh giá nguy cơ giao trễ (UC07), tương ứng `BREQ-06`, `BREQ-09` và `FR-ETA-01`–`FR-ETA-05`.
+ETA Estimation ước tính thời gian còn lại và thời điểm giao hàng dự kiến từ vị trí hợp lệ của tài xế, điểm giao hàng, khoảng cách và vận tốc. Hợp đồng C4.9.1c bổ sung ba mode `rule`, `shadow`, `ai-first` với frozen model hiện có và rule fallback. Kết quả hỗ trợ UC05/UC07, tương ứng `BREQ-06`, `BREQ-09` và `FR-ETA-01`–`FR-ETA-05`. Đây là yêu cầu thiết kế, không phải xác nhận chức năng đã được triển khai hoặc kiểm thử.
 
 - **Thuộc phạm vi:** kiểm tra điều kiện tính ETA; xác định khoảng cách và tốc độ; tính thời gian còn lại; đánh giá chất lượng dữ liệu; cung cấp thời điểm dự kiến qua hợp đồng Shipment/Tracking hiện có; phối hợp đánh giá nguy cơ trễ.
-- **Không thuộc phạm vi:** học máy; dự báo giao thông trực tiếp; tối ưu phân công tài xế; thu thập hay sửa bản ghi GPS; định nghĩa trạng thái vận đơn mới; tự tạo endpoint, routing key, schema hoặc dịch vụ ngoài hợp đồng đã chốt.
+- **Không thuộc phạm vi:** huấn luyện/thay frozen model; dự báo giao thông trực tiếp; tối ưu phân công; sửa GPS; trạng thái, endpoint, routing key, migration hoặc hạ tầng mới. Inference chỉ dùng service và bounded client hiện có.
 - **Ranh giới:** GPS Ingestion/Processing là nguồn vị trí đã được kiểm tra; Live Tracking hiển thị vị trí và giá trị ETA được cung cấp; Delivery Exceptions xác định `lateRisk`/`isOverdue`; Notifications quyết định gửi cảnh báo qua giao diện tích hợp đã phê duyệt. Tuyến OSRM ở frontend là **đường đi tham khảo**, không tự trở thành ETA nghiệp vụ trong backend.
 
 ## 2. Actor, quyền truy cập và điều kiện tiên quyết
@@ -36,9 +36,9 @@ ETA không đưa ra API ghi mới cho các actor ở trên. Thời điểm giao 
 | `promisedDeliveryAt` | Datetime hoặc `null` | `shipments` | Dùng so sánh nguy cơ trễ, không bắt buộc để tính ETA |
 | Thời điểm đánh giá `now` | Datetime | Đồng hồ hệ thống được kiểm soát trong test | Dùng tính thời điểm ETA và `isOverdue` |
 
-**Đầu ra nghiệp vụ:** Thời gian còn lại (giây, không âm), thời điểm `estimatedDeliveryAt` (ISO 8601/UTC hoặc `null` khi không đủ dữ liệu), chỉ báo chất lượng/khả dụng trong tầng tính toán hoặc giao diện theo thiết kế được phê duyệt, và kết quả đánh giá `lateRisk`/`isOverdue` từ UC07. Hai API GET danh sách và chi tiết Shipment trả ETA tính khi đọc và hai cờ theo hợp đồng đã được duyệt. Các API lệnh và Tracking giữ hợp đồng hiện hành.
+**Đầu ra nghiệp vụ:** `estimatedDeliveryAt` giữ kiểu ISO 8601/UTC hoặc `null`; Shipment List/Detail và Tracking REST/SSE bổ sung metadata optional `etaSource` và `etaObservedAt` theo Mục 8. Shipment reads đánh giá `lateRisk` từ chính ETA được chọn và `isOverdue` độc lập. Command responses giữ ngữ nghĩa đã lưu; Tracking không thêm hai cờ trễ.
 
-**Phạm vi triển khai MVP hiện tại:** Chỉ lấy vị trí PostgreSQL đã commit và đúng cặp tài xế/vận đơn cho trạng thái `IN_TRANSIT`. Dùng tốc độ đo hợp lệ của điểm mới nhất, khoảng cách đường thẳng địa lý và thời điểm đánh giá của phản hồi. Thiếu dữ liệu trả `null`. GPS History và tốc độ dự phòng là các lựa chọn theo yêu cầu, chưa dùng trong luồng đọc này. Kiểm chứng luồng GPS thật, đồng bộ ETA trên Tracking và hiển thị Frontend còn chờ tích hợp.
+**Đầu vào chung được giữ nguyên:** Chỉ dùng canonical PostgreSQL GPS đã commit, đúng cặp tài xế/vận đơn `IN_TRANSIT`, tuổi đo 0–30 giây inclusive, tốc độ hữu hạn 5–120 km/h inclusive và khoảng cách PostGIS hợp lệ. Không dùng Redis/history hoặc tốc độ mặc định để cứu ETA thiếu đầu vào. Rule dùng evaluation time; AI dùng GPS recordedAt. Shadow hiện có không ảnh hưởng ETA công khai; thiết kế AI-first ở Mục 8 không phải bằng chứng runtime đã thay đổi.
 
 ## 4. Yêu cầu chức năng
 
@@ -51,7 +51,7 @@ ETA không đưa ra API ghi mới cho các actor ở trên. Thời điểm giao 
 | `ETA-REQ-05` | Khoảng cách còn lại phải được ước lượng bằng phương pháp không gian/định tuyến có căn cứ, hữu hạn và không âm; hệ số hiệu chỉnh hoặc dịch vụ định tuyến nếu có phải được phê duyệt và cấu hình rõ. | `FR-ETA-01` |
 | `ETA-REQ-06` | Tốc độ ước lượng phải dựa trên GPS hợp lệ khi đủ dữ liệu, hoặc giá trị dự phòng được cấu hình khi phù hợp; không sử dụng tốc độ âm, `NaN`, vô cực hoặc khoảng thời gian đo không hợp lệ. | `FR-ETA-02` |
 | `ETA-REQ-07` | Thuật toán không được chia cho 0, tạo thời gian âm hoặc trả `NaN`/`Infinity`; khi không đủ dữ liệu hợp lệ phải báo ETA không khả dụng thay vì bịa mốc thời gian. | `FR-ETA-02`, `FR-ETA-03`, `FR-ETA-05` |
-| `ETA-REQ-08` | Từ khoảng cách và vận tốc hợp lệ, tính thời gian còn lại và `estimatedDeliveryAt` tương ứng với thời điểm đánh giá; phép làm tròn phải ổn định, kiểm thử được. | `FR-ETA-03` |
+| `ETA-REQ-08` | Rule giữ `evaluationTime + round(durationSeconds * 1000)`; AI dùng `recordedAt + round(predictedSeconds * 1000)`. Hai mốc không được đồng nhất ngầm; kiểm tra freshness trước publish. | `FR-ETA-03`, `FR-ETA-05`; C4.9.1c |
 | `ETA-REQ-09` | ETA được cung cấp qua trường `estimatedDeliveryAt` đã có của Shipment/Tracking, theo quyền truy cập hiện hành; không tự tạo API riêng. | `FR-ETA-03`, `FR-UC05-02` |
 | `ETA-REQ-10` | Với vận đơn còn hiệu lực, kết quả ETA phải cung cấp đầu vào cho quy tắc `lateRisk` (ETA > hạn cam kết); `isOverdue` được xác định độc lập từ `now` và hạn cam kết. | `FR-ETA-04`, `FR-UC07-03` |
 | `ETA-REQ-11` | Khi vận đơn kết thúc hoặc thiếu hạn cam kết, không suy diễn nguy cơ trễ từ thông tin thiếu; không tạo trạng thái `LATE_RISK`. | `FR-ETA-04`, `FR-UC07-04`, `FR-UC07-06` |
@@ -62,11 +62,11 @@ ETA không đưa ra API ghi mới cho các actor ở trên. Thời điểm giao 
 
 ## 5. Quy tắc nghiệp vụ và bất biến
 
-1. ETA là dự báo theo quy tắc, không phải lời cam kết và không bắt buộc phải có cho mọi vận đơn.
+1. ETA là dự báo từ nguồn được chọn theo mode, không phải lời cam kết và không bắt buộc có cho mọi vận đơn.
 2. `estimatedDeliveryAt` và `promisedDeliveryAt` là hai mốc khác nhau; chỉ mốc cam kết dùng để đánh giá nguy cơ trễ.
 3. `lateRisk` đúng khi và chỉ khi vận đơn chưa kết thúc, có hạn cam kết và ETA hợp lệ **muộn hơn** hạn; bằng hạn không phải nguy cơ trễ. `isOverdue` đúng khi `now > promisedDeliveryAt` với vận đơn chưa kết thúc, bất kể ETA có hay không.
 4. GPS thiếu hoặc stale không được thể hiện thành ETA mới có độ tin cậy như dữ liệu trực tuyến; tốc độ mặc định không biến GPS không có thành dữ liệu vị trí hợp lệ.
-5. Tọa độ lấy từ `dropoff_geom` và vị trí chuẩn tắc đã được GPS Processing chấp nhận; cùng một điểm không được tạo kết quả lùi thời gian.
+5. Tọa độ lấy từ `dropoff_geom` và canonical GPS. Kết quả cũ không được ghi đè generation mới. Chuyển nguồn AI/rule có thể đổi ETA theo cả hai hướng; không áp monotonic clamp làm sai prediction.
 6. Sự thay đổi ETA không tự tạo `SHIPMENT_STATUS_CHANGED`, trạng thái `LATE_RISK`, sự kiện cảnh báo mới hoặc bản ghi lịch sử nghiệp vụ nếu chưa có hợp đồng được duyệt.
 7. Backend ETA và thời gian tuyến tham khảo từ OSRM trên frontend là hai kết quả độc lập; không được đồng nhất ngầm.
 8. Khi có thay đổi schema, API response, RabbitMQ event, chính sách ghi `late_risk` hoặc đường kích hoạt Notification, phải rà soát với các feature UC05, UC07, UC08 và nhóm phụ trách GPS/Tracking trước khi triển khai.
@@ -98,7 +98,7 @@ ETA không đưa ra API ghi mới cho các actor ở trên. Thời điểm giao 
 | `ETA-AC-06` | Khoảng cách không hợp lệ hoặc dịch vụ định tuyến lỗi | Ước lượng | Không tự bịa tuyến hoặc ETA; fallback chỉ theo quy tắc được phê duyệt | `ETA-REQ-05`, `07` | `ETA-TC-DISTANCE-01` |
 | `ETA-AC-07` | Các điểm GPS hợp lệ có vận tốc đo được phù hợp | Tính tốc độ | Kết quả tốc độ ước lượng dương, hữu hạn; không lấy mẫu trùng thời gian | `ETA-REQ-06` | `TC-ETA-01` |
 | `ETA-AC-08` | GPS mới nhưng tốc độ 0/thiếu, giá trị dự phòng cấu hình hợp lệ hoặc không có | Tính ETA | Dùng fallback đã duyệt hoặc trả không khả dụng; không chia cho 0 | `ETA-REQ-06`, `07` | `TC-ETA-02` |
-| `ETA-AC-09` | Khoảng cách và tốc độ hợp lệ, `now` cố định | Tính ETA | Thời gian còn lại ≥ 0 và `estimatedDeliveryAt = now + duration` trong sai số làm tròn đã chốt | `ETA-REQ-08` | `TC-ETA-01` |
+| `ETA-AC-09` | Khoảng cách và tốc độ hợp lệ, evaluation time cố định | Tính rule ETA | Thời gian còn lại ≥ 0 và ETA = evaluation time + duration làm tròn mili giây; AI anchor kiểm tra riêng ở `ETA-AI-AC-03` | `ETA-REQ-08` | `TC-ETA-01` |
 | `ETA-AC-10` | Có ETA hợp lệ và actor được phép xem vận đơn | Đọc Shipment/Tracking | Trả `estimatedDeliveryAt` qua contract hiện có, không cần API ETA mới | `ETA-REQ-09`, `14` | `ETA-TC-READ-01` |
 | `ETA-AC-11` | Shipment còn hiệu lực, ETA sau hạn cam kết, `now` trước hạn | Đánh giá trễ | `lateRisk=true`, `isOverdue=false`, không đổi status | `ETA-REQ-10`, `11` | `TC-ETA-03` |
 | `ETA-AC-12` | ETA bằng/trước hạn, hoặc không có ETA nhưng đã quá hạn | Đánh giá trễ | `lateRisk` và `isOverdue` theo hai phép so sánh độc lập | `ETA-REQ-10` | `TC-ETA-03` |
@@ -118,3 +118,34 @@ Các mã `ETA-TC-*` chỉ các kịch bản bổ sung. `TC-ETA-01`–`TC-ETA-04`
 - `ETA-AC-INTEGRATION-03` (FR-UC05-03/06/07): Given an open SSE stream, when GPS refreshes overlap or shipment becomes terminal, then older refreshes cannot replace newer snapshots and terminal handling remains effective.
 
 The approved Journey/live ETA integration in design.md supersedes earlier statements restricting GPS to internal reads or Tracking ETA to stored values.
+
+## 8. C4.9.1c — AI-first read contract
+
+Phần này mở rộng yêu cầu rule/Journey ở trên cho các read responses; không cho phép đổi pipeline GPS, command, Outbox hoặc Notification. Các mã bổ sung truy vết tới FRD hiện hành và quyết định C4.9.1c, không khẳng định FRD đã quy định thuật toán ML.
+
+| Requirement | Hành vi | Nguồn |
+|---|---|---|
+| `ETA-AI-REQ-01` | Mode hợp lệ tường minh ưu tiên legacy; không có mode và enabled=true vẫn shadow. Missing/disabled/invalid active config về rule, diagnostic chỉ field/reason chuẩn hóa. | FR-ETA-03/05; C4.9.1c |
+| `ETA-AI-REQ-02` | Rule không inference; shadow không thay public ETA; ai-first chọn prediction hợp lệ, lỗi tự fallback rule, không same-request retry. | FR-ETA-03/05; C4.9.1c |
+| `ETA-AI-REQ-03` | AI anchor tại recordedAt; duration 0–7200 giây inclusive được duyệt ở C4.9.2. Reject âm/non-finite/unsafe, >7200, arrival quá khứ và duration làm tròn bằng 0 khi distance > 0. Không clamp; rule không bị cap 7200. | FR-ETA-03/05; C4.9.1c/C4.9.2 |
+| `ETA-AI-REQ-04` | Authorize trước snapshot/cache/inference; cùng resolver cho List/Detail/Tracking REST và initial/scheduled SSE trong ai-first. Release connection trước AI await; revalidate freshness và identity trước publish. | FR-UC05-01/02/04, FR-ETA-05 |
+| `ETA-AI-REQ-05` | Cache success <=5 giây và <=GPS validity/arrival; tối đa 1000 entry. Pending unique observations <=100, waiter registrations <=1000/process; batch <=100, không queue vô hạn hoặc failure cache dài hạn. | FR-ETA-05; C4.9.1c |
+| `ETA-AI-REQ-06` | Waiter cancel độc lập; shutdown cancel toàn bộ. GPS callback không chờ DB/inference. Generation/assignment/terminal/disconnect guard ngăn áp kết quả cũ; clear ETA expired/ineligible. | FR-UC05-03/04/06/07, FR-ETA-05 |
+| `ETA-AI-REQ-07` | Hai metadata optional chỉ trên reads: source ai/rule/unavailable; observedAt là recordedAt của GPS tạo ETA hoặc null khi unavailable. Server mới phát cả hai; client chấp nhận server cũ thiếu metadata. | FR-UC05-02/05, FR-ETA-03/05; C4.9.1c |
+| `ETA-AI-REQ-08` | Public lateRisk dùng selected ETA; overdue độc lập. Notification tiếp tục rule trong GPS transaction; không inference hoặc enqueue từ read. Promise/persisted fields/state machine không đổi. | FR-ETA-04, FR-UC07-03/04/06 |
+| `ETA-AI-REQ-09` | Giữ frozen model, timezone Asia/Ho_Chi_Minh, timeout mặc định 50 ms đến khi đo. Thu aggregate outcomes/usage/fallback/percentiles/cache/dedup; không PII hoặc ID high-cardinality. Phân biệt accuracy, integration và reliability. | FR-ETA-03/05; NFR03; C4.9.1c |
+
+| Acceptance Criterion | Given | When | Then | Requirements / verification |
+|---|---|---|---|---|
+| `ETA-AI-AC-01` | Explicit rule/shadow/ai-first cùng legacy true/false/invalid | Parse config | Explicit valid mode ưu tiên; mode absent + true => shadow; unknown/empty mode hoặc invalid active config => rule, không lộ giá trị config | AI-REQ-01; ETA-AI-TC-CONFIG |
+| `ETA-AI-AC-02` | Authorized eligible observation, valid model result hoặc timeout/saturation/outage/invalid response | Resolve theo từng mode | Rule không gọi AI; shadow public rule; ai-first dùng AI hợp lệ hoặc fallback rule, không retry; request sau tự recover khi service phục hồi | AI-REQ-02; ETA-AI-TC-RESOLVE |
+| `ETA-AI-AC-03` | RecordedAt khác evaluation time, prediction hợp lệ/âm/zero/past/unsafe, bằng hoặc vượt 7200 giây | Tạo AI arrival | Anchor GPS, round một lần; 7200 hợp lệ nếu các guard khác đạt, >7200 fallback rule không clamp; rule không cap. Reject prediction không dùng được, không cộng latency/tuổi GPS lần nữa | AI-REQ-03; ETA-AI-TC-ANCHOR |
+| `ETA-AI-AC-04` | GPS thiếu/future/stale/sai driver/speed lỗi hoặc hết hạn trong lúc AI await | Chuẩn bị publish | Không dùng cache/prediction để cứu input; rule cũng không hợp lệ => ETA null, source unavailable, observedAt null | AI-REQ-04; ETA-AI-TC-FRESHNESS |
+| `ETA-AI-AC-05` | Concurrent List/Detail/REST/SSE cho cùng identity; cache/pending/waiter đạt cap | Resolve | Một flight/identity/process; batch đúng thứ tự <=100; capacity overflow fallback ngay; TTL/eviction/assignment/model đổi không tái dùng sai; waiter cancel không hủy consumer khác | AI-REQ-05/06; ETA-AI-TC-CONCURRENCY |
+| `ETA-AI-AC-06` | SSE push/poll overlap, assignment đổi, terminal hoặc consumer disconnect | AI hoàn thành hoặc GPS push | Không inference trong callback; giữ nguyên observation metadata của ETA cũ còn hợp lệ; clear expired/ineligible, không áp stale generation; terminal complete/close vẫn hoạt động | AI-REQ-06; ETA-AI-TC-SSE |
+| `ETA-AI-AC-07` | AI/rule/null read hoặc old server không metadata; command response | Render/serialize | Metadata nhất quán và optional; old server hiển thị ETA chung, không đoán nguồn; command giữ stored semantics, UI refetch read sau command | AI-REQ-07; ETA-AI-TC-COMPAT |
+| `ETA-AI-AC-08` | Selected ETA trước/bằng/sau promise; thiếu promise/terminal; historical rule notification khác AI risk | Đánh giá read và GPS trigger | Public risk theo selected ETA, overdue độc lập; terminal hai cờ false; không đổi notification rule/dedup/Outbox/persisted fields | AI-REQ-08; ETA-AI-TC-INVARIANTS |
+| `ETA-AI-AC-09` | Auth denied/inactive/not-owner; timeout/shutdown với nhiều waiters | Đọc hoặc cancel | Không inference/cache disclosure trước authorization; không giữ DB connection khi AI await; cancellation/shutdown bounded và không unhandled rejection | AI-REQ-04/06; ETA-AI-TC-LIFECYCLE |
+| `ETA-AI-AC-10` | Bounded load với batch 1/20/100, hit/miss và lỗi/recovery | Đo runtime và tổng Tracking request | Báo p50/p95/p99, throughput/error/fallback/cache/dedup cùng môi trường; đối chiếu NFR03 p95 <=150 ms, không suy accuracy từ success/latency | AI-REQ-09; ETA-AI-TC-PERFORMANCE |
+
+`AI-REQ-*` trong bảng là viết tắt của `ETA-AI-REQ-*`. Test IDs là tiêu chí, không phải kết quả đã chạy. C4.9.2 duyệt guard duration AI 0–7200 giây inclusive; guard này không phải SLA giao hàng hoặc cap cho rule ETA.

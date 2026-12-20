@@ -13,6 +13,14 @@ import { MockNotificationProvider } from "../src/notification-provider";
 import { assertNotificationTopology, READY_QUEUE, DEAD_QUEUE } from "../src/notification-topology";
 
 const url="amqp://notification_test:notification_test_local@127.0.0.1:55673/notification_retry_fix_test";
+const retryVhost = process.env.C456_RETRY_TEST_VHOST;
+if (retryVhost !== undefined) {
+  if (!/^c456-retry-[a-f0-9]{32}$/.test(retryVhost)) {
+    throw new Error("Invalid C456_RETRY_TEST_VHOST");
+  }
+}
+const selectedUrl = new URL(url);
+if (retryVhost !== undefined) selectedUrl.pathname = "/" + retryVhost;
 const delays=[100,150,200];
 async function until(fn:()=>boolean|Promise<boolean>) {
   const deadline=Date.now()+10000;
@@ -23,14 +31,14 @@ test("retry pre-call recovery and terminal recipient rejection: real PostgreSQL/
   for(const name of ["003_notification_delivery.sql","004_notification_handoff.sql"])
     await h.db.query(await readFile(resolve(__dirname,"../../../database/migrations",name),"utf8"));
   const {Broker}=require("../src/outbox-publisher") as typeof import("../src/outbox-publisher");
-  const broker=new Broker(undefined,()=>url);t.after(()=>broker.close());
+  const broker=new Broker(undefined,()=>selectedUrl.href);t.after(()=>broker.close());
   const channel=await broker.connect();await assertNotificationTopology(channel,delays);
   const customer=await h.actor("CUSTOMER"), other=await h.actor("CUSTOMER"), shipment=await h.createShipment(customer);
   const store=new NotificationStore(h.db,Buffer.alloc(32,21)), hs=new NotificationHandoffStore(h.db,Buffer.alloc(32,22));
   const publisher=new NotificationHandoffPublisher(hs,async()=>channel,1000,50);
   const deps=(provider:MockNotificationProvider)=>({store,db:h.db,provider,handoff:publisher,retryDelays:delays,findDelivery:(id:string)=>store.findDelivery(id)});
   const worker=(provider:MockNotificationProvider, db: ConsumerDependencies["db"] = h.db)=>
-    new NotificationConsumer({...deps(provider),db},{enabled:true,environment:"test",prefetch:1,reconnectMs:100,queue:READY_QUEUE},()=>new Broker(undefined,()=>url));
+    new NotificationConsumer({...deps(provider),db},{enabled:true,environment:"test",prefetch:1,reconnectMs:100,queue:READY_QUEUE},()=>new Broker(undefined,()=>selectedUrl.href));
   async function setup(){
     for(const q of [READY_QUEUE,DEAD_QUEUE,...[1,2,3].map(i=>`logistics.notifications.retry.${i}`)])await channel.purgeQueue(q);
     const input={eventId:randomUUID(),eventType:"DRIVER_ASSIGNED",schemaVersion:1,shipmentId:shipment.id,shipmentVersion:1,
@@ -45,7 +53,7 @@ test("retry pre-call recovery and terminal recipient rejection: real PostgreSQL/
   async function expire(id:string){await h.db.query("UPDATE notification_deliveries SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",[id]);}
 
   await t.test("pre-CALL_STARTED crash: expired CLAIMED becomes ABANDONED and the same retry redelivery succeeds",async()=>{
-    const {d,signal}=await setup();const crashed=new Broker(undefined,()=>url), crashedChannel=await crashed.connect();
+    const {d,signal}=await setup();const crashed=new Broker(undefined,()=>selectedUrl.href), crashedChannel=await crashed.connect();
     const msg=await crashedChannel.get(READY_QUEUE,{noAck:false});assert.ok(msg);
     const retry={handoffId:signal.id,generation:signal.generation};
     const claimed=await store.claim(d.id,retry);assert.ok(claimed);

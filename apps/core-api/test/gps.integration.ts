@@ -1,4 +1,6 @@
 import { testPostgresPort } from "./helpers/test-postgres-port";
+import { createCoreHarness } from "./helpers/core-integration";
+import { etaBroker, monitorInference } from "./helpers/eta-shadow-probe";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -20,21 +22,31 @@ Object.assign(process.env, {
   RABBITMQ_URL: "amqp://gps_test:gps_test_local@127.0.0.1:55672",
   JWT_SECRET: "gps-integration-test-secret-local-only",
 });
-const { pool } = require("../src/db") as typeof import("../src/db");
-const { app } = require("../src/server") as typeof import("../src/server");
-const { redis, connectRedis, closeTrackingCache } = require("../src/tracking-cache") as typeof import("../src/tracking-cache");
-const { connectGpsBroker, closeGpsPublisher, GPS_QUEUE, GPS_EXCHANGE, GPS_ROUTING_KEY } = require("../src/gps-broker") as typeof import("../src/gps-broker");
-const { processGpsBatch } = require("../src/gps-processor") as typeof import("../src/gps-processor");
-const { publishGpsConfirmed } = require("../src/gps-publish") as typeof import("../src/gps-publish");
-const trackingUpdates = require("../src/tracking-updates") as typeof import("../src/tracking-updates");
-
-async function eventually(check: () => Promise<boolean> | boolean, timeout = 15_000) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) { if (await check()) return; await delay(100); }
-  throw new Error("Condition did not become true before timeout");
-}
-
 test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, async t => {
+  if (!etaBroker) return runGps(t);
+  process.env.RABBITMQ_URL = etaBroker;
+  const probe = await monitorInference(t);
+  const h = await createCoreHarness(t);
+  assert.equal(h.applicationPool.options.database, h.db.options.database);
+  // Finish worker and Redis cleanup before the harness drops its database.
+  await t.test("isolated shadow regression", child => runGps(child, probe));
+});
+
+async function runGps(t: import("node:test").TestContext, probe?: Awaited<ReturnType<typeof monitorInference>>) {
+  const { pool } = require("../src/db") as typeof import("../src/db");
+  const { app } = require("../src/server") as typeof import("../src/server");
+  const { redis, connectRedis, closeTrackingCache } = require("../src/tracking-cache") as typeof import("../src/tracking-cache");
+  const { connectGpsBroker, closeGpsPublisher, GPS_QUEUE, GPS_EXCHANGE, GPS_ROUTING_KEY } = require("../src/gps-broker") as typeof import("../src/gps-broker");
+  const { processGpsBatch } = require("../src/gps-processor") as typeof import("../src/gps-processor");
+  const { publishGpsConfirmed } = require("../src/gps-publish") as typeof import("../src/gps-publish");
+  const trackingUpdates = require("../src/tracking-updates") as typeof import("../src/tracking-updates");
+
+  async function eventually(check: () => Promise<boolean> | boolean, timeout = 15_000) {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) { if (await check()) return; await delay(100); }
+    throw new Error("Condition did not become true before timeout");
+  }
+
   await prepareGpsSchema(pool);
   await connectRedis();
   const broker = await connectGpsBroker();
@@ -99,7 +111,7 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     await pool.query("DELETE FROM shipments WHERE id = $1", [shipmentId]);
     await pool.query("DELETE FROM drivers WHERE id = $1", [driverId]);
     await pool.query("DELETE FROM users WHERE id = ANY($1::uuid[])", [userIds]);
-    await pool.end();
+    if (!probe) await pool.end();
   });
   const point = (sequenceNumber: number, ago = 0) => ({ eventId: randomUUID(), shipmentId,
     latitude: 21 + sequenceNumber / 10000, longitude: 105, speedKmh: 25, heading: 90,
@@ -199,6 +211,8 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     assert.equal(journey.nextCursor, null);
 
   });
+  if (probe) await eventually(() => probe.calls === 2, 2000); // two eligible Tracking REST reads above
+  const beforeStream = probe?.calls;
   await t.test("uppercase shipmentId SSE pushes immediately and reconnect starts from the current durable snapshot", async () => {
     const controller = new AbortController(); controllers.push(controller);
     const seen: TrackingSnapshot[] = [];
@@ -260,6 +274,10 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
       await redis.hSet(cacheKey, "payload", cached);
     }
   });
+  if (probe) {
+    assert.equal(probe.calls, beforeStream);
+    t.diagnostic("Tracking REST positive controls = 2, SSE push/reconnect/poll inference requests = 0");
+  }
   await t.test("cache eviction falls back to PostGIS; replay repairs cache without duplicating history", async () => {
     await redis.del(`tracking:driver:${driverId}`);
     assert.equal((await (await request(path, customerId)).json()).location.eventId, latest.eventId);
@@ -413,7 +431,13 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     void reading.catch(() => undefined);
     await eventually(() => frames.length === 1);
     const initial = frames[0].data;
-    assert.ok(initial.estimatedDeliveryAt);
+    const etaTuple = ({ estimatedDeliveryAt, etaSource, etaObservedAt }: TrackingSnapshot) =>
+      ({ estimatedDeliveryAt, etaSource, etaObservedAt });
+    assert.equal(initial.location?.eventId, latest.eventId);
+    assert.ok(initial.estimatedDeliveryAt && Number.isFinite(Date.parse(initial.estimatedDeliveryAt)));
+    assert.ok(initial.etaSource === "rule" || initial.etaSource === "ai");
+    assert.equal(initial.etaObservedAt, latest.recordedAt);
+    const initialEta = etaTuple(initial);
     const lock = await pool.connect();
     // Hold the poll after it has read the shipment. RabbitMQ pushes must still arrive.
     async function waitForBlockedPoll() {
@@ -424,12 +448,13 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     }
     async function pushBurst(seq: number) {
       const offset = frames.length;
+      const expectedEta = etaTuple(frames[offset - 1].data);
       for (let i = 0; i < 3; i++) {
         const pushed = { ...point(seq + i, seq === 400 ? -35000 : 0), driverId, receivedAt: new Date().toISOString() };
         await trackingUpdates.publishTrackingUpdate(pushed);
         await eventually(() => frames.length > offset + i, 1500);
         assert.equal(frames[offset + i].data.location?.eventId, pushed.eventId);
-        assert.equal(frames[offset + i].data.estimatedDeliveryAt, frames[offset - 1].data.estimatedDeliveryAt);
+        assert.deepEqual(etaTuple(frames[offset + i].data), expectedEta);
       }
     }
     try {
@@ -440,8 +465,7 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
       await lock.query("ROLLBACK");
       await eventually(() => frames.length >= 5, 2000);
       assert.equal(frames[4].data.location?.eventId, frames[3].data.location?.eventId);
-      assert.ok(frames[4].data.estimatedDeliveryAt);
-      assert.notEqual(frames[4].data.estimatedDeliveryAt, initial.estimatedDeliveryAt);
+      assert.deepEqual(etaTuple(frames[4].data), initialEta);
 
       // The ingestion contract tolerates device clocks up to 60s ahead. A queued
       // point beyond the final completion time must not become the frozen position.
@@ -461,7 +485,7 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
       for (const { data } of frames.slice(-2)) {
         assert.equal(data.complete, true);
         assert.equal(data.location?.eventId, latest.eventId);
-        assert.equal(data.estimatedDeliveryAt, null);
+        assert.deepEqual(etaTuple(data), { estimatedDeliveryAt: null, etaSource: "unavailable", etaObservedAt: null });
       }
     } finally {
       await lock.query("ROLLBACK");
@@ -484,4 +508,4 @@ test("GPS pipeline with real PostGIS, RabbitMQ and Redis", { timeout: 90_000 }, 
     assert.equal(completed.complete, true);
   });
   assert.doesNotMatch(workerOutput, /GPS batch failed|unavailable/i);
-});
+}
