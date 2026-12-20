@@ -156,4 +156,47 @@ Errors on these routes use a JSON `code` and `message` without request values or
 | 503 | `INFERENCE_BUSY` | The current worker's prediction slot is occupied |
 | 500 | `PREDICTION_FAILED` | The estimator raised an error or returned malformed or non-finite output |
 
-The caller supplies local hour and weekday. Training used `Europe/Lisbon`. Vietnam local-time features can shift the relationship between time of day and trip duration, so the accepted Porto accuracy does not establish accuracy in Vietnam. Timezone conversion belongs to future Core integration. The service is configured for loopback use at this stage.
+The caller supplies local hour and weekday. Training used `Europe/Lisbon`; the C4.9.1c Core design below retains `Asia/Ho_Chi_Minh`. Vietnam local-time features can shift the relationship between time of day and trip duration, so accepted Porto accuracy does not establish accuracy in Vietnam. The local command above binds loopback; the existing Compose deployment uses its internal inference network. Neither deployment is changed by this documentation task.
+
+## C4.9.1c — Core AI-first design and read contract
+
+This describes the target read extension, not completed production implementation or test results. The frozen `v2-mae/hgb-b-mae`, artifact verification, four-feature inference schema, service and existing bounded Core HTTP client remain in use. Canonical behavior is in [ETA requirements](../../docs/features/eta-estimation/requirements.md#8-c491c--ai-first-read-contract), [design section 8](../../docs/features/eta-estimation/design.md#8-c491c--ai-first-architecture-and-runtime-semantics) and [implementation tasks](../../docs/features/eta-estimation/tasks.md#6-c491c--proposed-ai-first-implementation-and-focused-verification). This section does not authorize training, changing artifacts or running the commands above.
+
+### Modes and time semantics
+
+- `rule`: no inference; public ETA uses the existing distance/speed rule.
+- `shadow`: authorized REST inference without public ETA changes or synchronous response waiting; SSE stays rule-based.
+- `ai-first`: a valid prediction is authoritative for authorized List/Detail/Tracking REST and initial/scheduled SSE; timeout, saturation, outage, invalid response or unusable prediction automatically falls back to rule. Missing/stale/invalid shared input means null ETA, never stored fallback.
+
+Explicit exact `AI_ETA_MODE=rule|shadow|ai-first` wins over the legacy flag. Without a mode, exact `AI_ETA_ENABLED=true` remains shadow; missing/false is rule. Unknown/empty explicit mode or invalid active AI settings safely selects rule with only sanitized field/reason diagnostics. Active settings retain existing bounded validation, timeout default **50 ms** (allowed 1–1000 ms), max-in-flight default **1** (allowed 1–16) and deployment timezone `Asia/Ho_Chi_Minh`. No raw configuration values are logged.
+
+Time features describe the GPS observation in Vietnam local time, Monday=0. The prediction is a duration measured **from that GPS instant**:
+
+```text
+AI arrival = GPS recordedAt + round(predictedSeconds * 1000)
+Rule arrival = responseEvaluationTime + round(ruleSeconds * 1000)
+```
+
+Do not add HTTP latency/observation age again or re-anchor cache hits. Beyond strict client schema/version/count and <=16 KiB response checks, reject invalid/unsafe final timestamps, past AI arrival and duration rounded to zero for positive distance. Negative model outputs are clipped by the service, so the Core guard must reject inappropriate clipped zero too. No clamping to now. Eligibility remains matching committed PostgreSQL GPS for assigned IN_TRANSIT shipments, age 0–30 seconds inclusive at publication, valid distance/destination and measured speed 5–120 km/h inclusive.
+
+**Approved D-ETA-DURATION (C4.9.2):** authoritative AI duration is **0–7200 seconds inclusive** before rounding. Above 7200 triggers normal rule fallback without clamping. Zero for positive distance and past-arrival guards still apply. This is a model-scope guard informed by preprocessing's default two-hour whole-trip limit, not a delivery SLA, a change to Python inference or a cap on rule ETA. No new environment setting is added. C4.9.2 covers the Core foundation only; cache/dedup/batching and public route integration remain for C4.9.3. Full rationale is in design 8.3.
+
+### Runtime bounds and compatibility
+
+The shared process-owned resolver releases all database connections before inference, then performs a short authorized identity recheck and final freshness check before publish. Rule fallback uses still-valid input and the final response evaluation time. No inference occurs inside GPS transactions, subscriber callbacks, Outbox or Notification Worker.
+
+Success cache <=5 seconds and <=1000 entries, bounded by GPS validity/AI arrival; identity includes shipment/assignment/version/destination, GPS event/time/features, timezone/model/policy. Pending unique observations <=100 and waiter registrations <=1000 per process, batch <=100. Admit immediately or fall back, with no unbounded queue, same-request retry or long-lived failure caching. Shared flights deduplicate even when a single read joins an item in a List batch; cancellation is independent per waiter and global on shutdown. Client slots remain protected until transport cleanup settles. Python computation is not guaranteed to stop on HTTP cancellation. Multiple Core instances can duplicate inference or temporarily choose different sources; no new coordination infrastructure is introduced.
+
+SSE retains prompt GPS push, five-second polls, auth expiry, heartbeat/backpressure and terminal complete/close. Asynchronous results must pass generation/assignment/terminal/disconnect guards. Previous ETA may accompany a newer marker only with its original still-valid observation metadata; expired or ineligible ETA is cleared, including between frames by the UI. No synchronous inference in push/ACK handling.
+
+Reads add optional `etaSource` (`ai`, `rule`, `unavailable`) and nullable `etaObservedAt` (canonical GPS recordedAt). New servers emit both together; null ETA means unavailable/null. Existing `estimatedDeliveryAt` nullable date-time type and requiredness remain unchanged. Old clients may ignore metadata; new clients support old servers without it and display generic ETA. Command responses keep stored semantics; clients refetch reads instead of combining command ETA with old metadata. OSRM remains route reference information.
+
+Public `lateRisk` compares selected ETA to the unchanged promised timestamp; overdue is independent. Terminal/missing-promise risk flags stay false. Existing automatic Notification remains a rule-based GPS transaction decision with current dedup/terminal suppression. Historical rule notification and current AI public risk can differ in either direction; reads do not enqueue/retract notifications or persist estimates.
+
+### Evidence and measurement boundaries
+
+Aggregate inference/resolver outcomes, actual AI usage, fallback reasons, latency histograms/percentiles, model info and cache/dedup/admission counts use bounded labels only. Never log sensitive/high-cardinality IDs, coordinates, recipient data, tokens, request payloads or raw service errors. Inference batch success differs from eligible-item AI usage; cancellations without publication are separate. Paired rule/AI comparison uses a declared common observation anchor and is not accuracy evaluation.
+
+Before changing 50 ms, perform only the separately authorized finite experiment in ETA tasks: batch 1/20/100, hit/miss, REST/SSE concurrency, warm/restart, faults/recovery and candidate 50/100/150 ms budgets. Record end-to-end Tracking plus inference/resolver p50/p95/p99, throughput/errors, usage/fallback and resource/DB occupancy. Respect **NFR03 whole Tracking Read p95 <=150 ms**, including auth, DB and recheck; model-only timing does not establish this. Keep default unchanged until measurements justify a separately reviewed change.
+
+Porto trajectories, Lisbon hour/weekday, segment-derived speed, spherical Haversine and a final recorded fix assumed to be a known destination differ from Vietnam delivery operations, device speed and PostGIS geography. Frozen offline test metrics concern that dataset. Integration evidence concerns request/response/anchor/fallback correctness. Runtime reliability evidence concerns availability/latency/recovery. No one of these establishes unverified Vietnam production accuracy; representative actual delivery outcomes are required for that evaluation.

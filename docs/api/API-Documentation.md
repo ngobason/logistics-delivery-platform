@@ -246,13 +246,15 @@ Authorization: Bearer <access_token>
 
 **ETA và đánh giá trễ cho cả danh sách và chi tiết**
 
-| Trường bắt buộc | Ý nghĩa |
+| Trường (metadata có thể vắng mặt) | Ý nghĩa |
 |---|---|
-| `estimatedDeliveryAt` | Thời điểm giao dự kiến, dạng date-time hoặc `null`. Chỉ tính khi vận đơn `IN_TRANSIT` có GPS còn mới, đúng tài xế và vận đơn, cùng các đầu vào hợp lệ. GPS thiếu, cũ hoặc không dùng được trả `null`. Hai API đọc không dùng ETA đã lưu làm dự phòng. Đây là ước lượng theo khoảng cách đường thẳng địa lý. Quãng đường thực tế có thể dài hơn. |
+| `estimatedDeliveryAt` | Thời điểm giao dự kiến, dạng date-time hoặc `null`. Chỉ tính khi vận đơn `IN_TRANSIT` có GPS còn mới, đúng tài xế/vận đơn và đầu vào hợp lệ. Rule/shadow trả rule; ai-first ưu tiên AI hợp lệ, tự fallback rule. Không có đầu vào hợp lệ trả `null`, không dùng ETA đã lưu. Khoảng cách đầu vào là đường thẳng địa lý, không phải tuyến đường thực tế. |
+| `etaSource` | Optional enum `ai`, `rule`, `unavailable`, chỉ nguồn ETA thực sự được chọn, không phải mode/confidence. Server mới gửi cùng `etaObservedAt`; server cũ có thể thiếu cả hai. |
+| `etaObservedAt` | Optional date-time ISO UTC hoặc `null`: GPS `recordedAt` tạo ETA, không phải thời điểm inference/read. ETA có giá trị => nguồn ai/rule và observation có giá trị; ETA null => unavailable/null. |
 | `lateRisk` | Boolean. Với vận đơn chưa kết thúc có hạn cam kết, cờ bật khi ETA trả trong cùng phản hồi sau hạn. |
 | `isOverdue` | Boolean. Với vận đơn chưa kết thúc có hạn cam kết, cờ bật khi thời điểm đánh giá của server sau hạn, kể cả khi ETA là `null`. Hai cờ có thể cùng bằng `true`. |
 
-Phản hồi lệnh tạo, phân công và cập nhật trạng thái giữ ngữ nghĩa các trường đã lưu. Tracking REST/SSE dùng cùng helper ETA động; xem hợp đồng tích hợp GPS Journey và Tracking bên dưới.
+Phản hồi lệnh tạo, phân công và cập nhật trạng thái giữ ngữ nghĩa các trường đã lưu, không thêm metadata live ETA. UI refetch read endpoint sau lệnh để lấy ETA/risk mới; không ghép ETA đã lưu với source metadata cũ. Tracking REST/SSE dùng resolver chung theo hợp đồng C4.9.1c bên dưới. Metadata là mở rộng thiết kế hợp đồng, không khẳng định server tại checkpoint đã phát các trường mới.
 
 ### 4.3. Chi tiết vận đơn – `GET /api/v1/shipments/{shipmentId}`
 
@@ -686,12 +688,51 @@ backfilled points before the cursor require restarting the journey; they do not 
 GPS Processing's global eventId deduplication remains the source of duplicate prevention. Distinct events
 at the same coordinates remain distinct. Recorded and received times remain unchanged.
 
-Tracking REST, initial SSE and five-second polls use readLiveShipmentEtas(), as Shipment GET does. ETA is ISO UTC or
-null, only for IN_TRANSIT with matching committed driver/shipment GPS aged 0–30 seconds, measured speed
-5–120 km/h, and valid destination/distance. No stored ETA fallback. Calculation uses the response evaluation
-time, so separate requests can have different timestamps. SSE retains snapshot/complete, heartbeat,
-polling, expiry and RabbitMQ transport. Location pushes immediately reuse the last evaluated ETA. Active polls retain newer positions for the same driver.
-Terminal polls send the frozen snapshot, complete event and close the stream even during GPS traffic. Subscriber ACK remains after synchronous emit and does not wait for ETA queries/browser.
+Tracking REST and Shipment GET use the shared authorized ETA resolver defined in the C4.9.1c section below;
+ai-first initial SSE and five-second polls use it too. Rule/shadow SSE stays rule-based. ETA is ISO UTC or
+null, only for IN_TRANSIT with matching committed driver/shipment GPS aged 0–30 seconds inclusive,
+measured speed 5–120 km/h inclusive and valid destination/distance, revalidated before publication.
+No stored ETA fallback. Rule uses response evaluation time plus travel duration; AI uses GPS recordedAt
+plus predicted duration. Separate requests/instances can select different sources or timestamps.
+SSE retains snapshot/complete, heartbeat, polling, expiry and RabbitMQ transport. GPS pushes immediately
+reuse only a still-valid previous ETA with its original observation metadata; active polls retain newer
+positions for the same driver without relabelling that ETA. Expired/ineligible ETA is cleared.
+Terminal polls send frozen location and null ETA, complete event and close even during GPS traffic.
+Subscriber ACK remains after synchronous emit and does not wait for ETA queries/inference/browser.
 No writes, migration, new event type or lateRisk/isOverdue fields are introduced by this integration.
 
 Integration fixtures accept `CORE_TEST_POSTGRES_PORT` for an alternative loopback test PostgreSQL port (decimal integer 1–65535, default 55433). Core tests still create and drop only uniquely named disposable databases.
+
+### C4.9.1c — AI-first ETA read compatibility
+
+This is the target contract for a subsequent implementation; source/test availability at a checkpoint is not proof it is running. Applies to List items (`ShipmentRead`), Detail, Tracking REST and existing SSE snapshot/complete payloads. No endpoint, request field, event name or command-response extension is added.
+
+| Mode | Public behavior |
+|---|---|
+| rule | Rule ETA only; no inference |
+| shadow | Rule public ETA; authorized REST shadow inference does not delay/change responses |
+| ai-first | Valid AI authoritative ETA; timeout/saturation/unavailable/invalid/unusable prediction automatically falls back to rule; null if neither is valid |
+
+Exact valid `AI_ETA_MODE` takes precedence over legacy flags. With no mode, legacy `AI_ETA_ENABLED=true` remains shadow; absent/false means rule. Explicit unknown/empty mode or invalid active configuration safely selects rule with sanitized configuration diagnostics, not an HTTP error exposing configuration. Active AI uses the existing frozen `v2-mae/hgb-b-mae`, `Asia/Ho_Chi_Minh` feature timezone, bounded client and unchanged 50 ms timeout default pending measurement. A mode selected explicitly does not require legacy enabled=true.
+
+AI arrival is `GPS recordedAt + round(predictedSeconds * 1000)`; rule preserves `responseEvaluationTime + round(ruleSeconds * 1000)`. Reject non-finite/negative/unsafe output, invalid final timestamp, past AI arrival and duration rounded to zero for positive distance. Do not clamp to now. C4.9.2 approves authoritative AI duration **0–7200 seconds inclusive** before rounding, per D-ETA-DURATION in [ETA design](../features/eta-estimation/design.md#83-time-anchors-validation-and-approved-duration-limit). Above 7200 uses normal rule fallback; rule has no 7200-second cap. This is a model-scope guard, not a delivery SLA. No additional error response is exposed for AI fallback; route integration remains a later step.
+
+Authenticate/authorize before inference or cache use. Release database connections before bounded AI waiting; final identity/status authorization recheck and GPS freshness check prevent publishing captured results for changed/ineligible shipments. Rule fallback also requires still-valid input. No inference within transactions, GPS processing, Outbox or Notification Worker. The rule-only GPS helper is retained.
+
+The new optional fields are not added to required arrays in OpenAPI. New servers emit the pair consistently:
+
+| ETA | etaSource | etaObservedAt |
+|---|---|---|
+| Non-null selected AI arrival | ai | Canonical GPS recordedAt used by AI |
+| Non-null rule/fallback arrival | rule | Canonical GPS recordedAt used by rule |
+| null | unavailable | null |
+
+Observation timestamps use ISO UTC. Metadata is provenance, not confidence, and is not attached to command responses. Old clients may ignore it; new clients accept old servers without metadata and display a generic ETA label rather than guessing its origin. With metadata, display AI/rule/unavailable. UI keeps OSRM route duration separate.
+
+SSE `etaObservedAt` can be older than `location.recordedAt`: a GPS push never triggers synchronous inference or pretends the retained ETA was calculated for the new fix. Retain metadata together with its estimate; clear expired arrival, stale ETA observation or known ineligibility to null/unavailable/null. Client ages a retained ETA by its own observation timestamp separately from location.stale while awaiting refresh; it does not infer freshness from a newer marker. Preserve newer generations/assignments, terminal completion, token expiry and consumer disconnect guards during asynchronous resolution.
+
+Per-process success cache: <=5 seconds, <=1000 entries, bounded by GPS validity and AI arrival. Pending unique observations <=100 and waiter registrations <=1000; each inference batch <=100. Overflow/saturation falls back immediately, no unbounded queue, same-request retry or long-lived failure caching. One consumer cancellation does not cancel another's shared flight; shutdown cancels all. Cross-instance deduplication/identical responses are not guaranteed; no new infrastructure.
+
+Shipment public `lateRisk` compares selected ETA with promise; `isOverdue` uses server evaluation time independently. Equality is false; missing promise/terminal gives false flags. Promise, stored fields and command semantics do not change. Automated late-risk Notification remains a historical **rule-based GPS transaction** decision with existing deduplication/terminal suppression. It can disagree with current public AI risk; reads neither create nor retract notifications. Tracking does not gain risk fields.
+
+Operational reporting uses aggregate inference/resolver outcomes, actual AI usage and fallback rates with explicit eligible-item denominators, bounded fallback reasons, latency histograms/percentiles and cache/dedup/admission metrics. Do not log sensitive data or high-cardinality IDs. See [ETA design](../features/eta-estimation/design.md#87-observability-measurement-and-model-limitations) for measurement and rate definitions. End-to-end Tracking p95 <=150 ms (NFR03), including auth/DB/recheck, governs any future timeout tuning. Porto offline accuracy, system integration correctness and runtime reliability are separate evidence; none proves Vietnam production accuracy.

@@ -62,6 +62,14 @@ describe("App authentication", () => {
     vi.unstubAllGlobals();
   });
 
+  it("shows the actual read ETA source in the customer shipment list without changing its columns", async () => {
+    list = () => json({ data: [{ ...shipment, estimatedDeliveryAt: new Date(Date.now() + 300_000).toISOString(),
+      etaSource: "ai", etaObservedAt: new Date(Date.now() - 1000).toISOString() }], total: 1, offset: 0 });
+    render(<App />); submitLogin();
+    expect(await screen.findByText("ETA do AI dự báo")).toBeVisible();
+    expect(screen.getAllByRole("columnheader")).toHaveLength(6);
+  });
+
   it("uses the login profile for all four workspaces and sends the exact password and Bearer header", async () => {
     render(<App />);
     for (const role of ["CUSTOMER", "DISPATCHER", "DRIVER", "ADMIN"]) {

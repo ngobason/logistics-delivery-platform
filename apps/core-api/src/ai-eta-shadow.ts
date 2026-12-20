@@ -1,29 +1,24 @@
 import type { Response } from "express";
-import { createAiEtaClient, type AiEtaObservation, type AiEtaUnavailableReason } from "./ai-eta-client";
-import { readAiEtaConfig } from "./ai-eta-config";
-import type { ShipmentEtaObservation } from "./shipment-eta";
+import type { AiEtaUnavailableReason } from "./ai-eta-client";
+import { readAiEtaConfig, effectiveAiEtaMode } from "./ai-eta-config";
+import { createEtaObservability, createObservedEtaClient } from "./ai-eta-observability";
+import { createAiEtaTimeFeatures, shipmentEtaFeatures, type ShipmentEtaObservation } from "./shipment-eta";
+import { createShipmentEtaResolver } from "./shipment-eta-resolver";
+export { createAiEtaTimeFeatures } from "./shipment-eta";
 
 export interface AiEtaShadow {
   readonly enabled: boolean;
   submit(observations: readonly ShipmentEtaObservation[], response: Pick<Response, "destroyed" | "writableFinished" | "once" | "off">): void;
 }
 
-const weekdays = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-
-export function createAiEtaTimeFeatures(timeZone: string) {
-  const formatter = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "short", hour: "numeric", hourCycle: "h23" });
-  return (recordedAt: Date): Pick<AiEtaObservation, "hour_of_day" | "day_of_week"> => {
-    const parts = formatter.formatToParts(recordedAt);
-    return { hour_of_day: Number(parts.find(part => part.type === "hour")?.value),
-      day_of_week: weekdays.indexOf(parts.find(part => part.type === "weekday")?.value ?? "") };
-  };
-}
-
 type Outcome = "ok" | "unexpected_error" | AiEtaUnavailableReason;
 
 export function createAiEtaShadow(options: { env?: NodeJS.ProcessEnv; fetchRequest?: typeof fetch } = {}) {
   const config = readAiEtaConfig(options.env ?? process.env);
-  const client = createAiEtaClient(config, { fetchRequest: options.fetchRequest });
+  const metrics = createEtaObservability(effectiveAiEtaMode(config));
+  const client = createObservedEtaClient(config, metrics, options.fetchRequest);
+  // One process runtime owns the sole client/concurrency budget for REST, SSE and shadow work.
+  const resolver = createShipmentEtaResolver({ config, client, metrics });
   const timeFeatures = config.kind === "enabled" ? createAiEtaTimeFeatures(config.timezone) : undefined;
   const counts = new Map<Outcome, { count: number; totalElapsedMs: number }>();
   let closed = false;
@@ -34,9 +29,9 @@ export function createAiEtaShadow(options: { env?: NodeJS.ProcessEnv; fetchReque
   }
 
   const shadow: AiEtaShadow = {
-    enabled: timeFeatures !== undefined,
+    enabled: timeFeatures !== undefined && config.kind === "enabled" && config.mode === "shadow",
     submit(observations, response) {
-      if (!timeFeatures || closed || !observations.length || (response.destroyed && !response.writableFinished)) return;
+      if (!shadow.enabled || !timeFeatures || closed || !observations.length || (response.destroyed && !response.writableFinished)) return;
       const controller = new AbortController();
       function onClose() { if (!response.writableFinished) controller.abort(); }
       response.once("close", onClose);
@@ -45,7 +40,7 @@ export function createAiEtaShadow(options: { env?: NodeJS.ProcessEnv; fetchReque
           // Time features describe the measured GPS fix. Rule ETA still uses the read evaluation time.
           // Discard shadow predictions; diagnostics retain only aggregate outcomes and latency.
           const features = observations.flatMap(row => row.distanceMetres <= 20_015_114.442035925
-            ? [{ distance_metres: row.distanceMetres, speed_kmh: row.speedKmh, ...timeFeatures(row.recordedAt) }] : []);
+            ? [shipmentEtaFeatures(row, timeFeatures)] : []);
           if (!features.length) return;
           const result = await client.predict(features, controller.signal);
           record(result.kind === "ok" ? "ok" : result.reason, result.elapsedMs);
@@ -60,8 +55,10 @@ export function createAiEtaShadow(options: { env?: NodeJS.ProcessEnv; fetchReque
 
   return {
     shadow,
-    diagnostics: () => ({ configuration: config.kind === "invalid" ? { kind: config.kind, field: config.field } : { kind: config.kind },
-      outcomes: Object.fromEntries([...counts].map(([outcome, stats]) => [outcome, { ...stats }])) }),
-    close() { closed = true; client.close(); },
+    resolver,
+    diagnostics: () => ({ mode: resolver.mode,
+      configuration: config.kind === "invalid" ? { kind: config.kind, field: config.field } : { kind: config.kind },
+      outcomes: Object.fromEntries([...counts].map(([outcome, stats]) => [outcome, { ...stats }])), resolver: resolver.diagnostics(), operational: metrics.snapshot() }),
+    close() { if (closed) return; closed = true; resolver.close(); client.close(); },
   };
 }

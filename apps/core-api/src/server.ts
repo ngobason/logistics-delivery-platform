@@ -34,12 +34,12 @@ app.use(express.json());
 app.use(shipmentsRouter);
 app.use(dispatchRouter);
 app.use(statusRouter);
-app.use(createShipmentsReadRouter(aiEta.shadow));
-app.use(createShipmentsListRouter(aiEta.shadow));
+app.use(createShipmentsReadRouter(aiEta.shadow, aiEta.resolver));
+app.use(createShipmentsListRouter(aiEta.shadow, aiEta.resolver));
 app.use(shipmentsHistoryRouter);
 app.use(shipmentsJourneyRouter);
 app.use(gpsRouter);
-app.use(createTrackingRouter(aiEta.shadow));
+app.use(createTrackingRouter(aiEta.shadow, {}, aiEta.resolver));
 app.use(geocoding.router);
 
 app.get(["/health", "/api/v1/health"], (_req, res) => {
@@ -91,6 +91,7 @@ if (require.main === module) {
   function shutdown() {
     if (shuttingDown) return;
     shuttingDown = true;
+    void startCleanup("ai-eta-shadow", aiEta.close); // Stop admission before asynchronous HTTP/resource cleanup.
 
     const geocodingCleanup = startCleanup("geocoding-runtime", () => geocoding.close());
     void startCleanup("geocoding-observer", async () => {
@@ -103,7 +104,6 @@ if (require.main === module) {
       server.close(error => error ? reject(error) : resolve());
     }));
     void startCleanup("http-connections", () => server.closeAllConnections());
-    void startCleanup("ai-eta-shadow", aiEta.close);
     void startCleanup("gps-publisher", closeGpsPublisher);
     void startCleanup("tracking-cache", closeTrackingCache);
     void startCleanup("tracking-updates", closeTrackingUpdates);

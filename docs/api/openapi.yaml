@@ -940,7 +940,7 @@ components:
             code: NOT_FOUND
             message: Shipment was not found
     Conflict:
-      description: Version conflict, invalid state transition, or idempotency key reuse with a different 
+      description: Version conflict, invalid state transition, or idempotency key reuse with a different
         payload
       content:
         application/json:
@@ -1055,7 +1055,7 @@ components:
           description: Required when newStatus is FAILED_DELIVERY
     Shipment:
       type: object
-      required: [id, trackingCode, customerId, recipientName, recipientPhone, pickup, dropoff, weightKg, 
+      required: [id, trackingCode, customerId, recipientName, recipientPhone, pickup, dropoff, weightKg,
           currentStatus, lateRisk, version, createdAt, updatedAt]
       properties:
         id: {type: string, format: uuid}
@@ -1087,14 +1087,47 @@ components:
       description: >
         Authorized Shipment read result. estimatedDeliveryAt is the current computed live ETA
         for eligible IN_TRANSIT shipments with usable GPS inputs, or null when unavailable.
+        C4.9.1c read contract: rule and shadow return rule ETA; ai-first prefers a valid frozen-model
+        prediction and automatically falls back to rule. AI arrival is GPS recordedAt plus predicted
+        duration; rule arrival uses server evaluation time plus rule duration. GPS freshness is
+        revalidated before publication. Authoritative AI duration must be within 0-7200 seconds
+        inclusive before rounding; unusable predictions fall back without clamping. Rule is not capped.
+        There is no stored ETA fallback or read-triggered write.
         lateRisk compares that same ETA with promisedDeliveryAt. isOverdue compares the server
         evaluation time with promisedDeliveryAt independently of ETA availability.
+        Optional source metadata is emitted together by new servers; old servers may omit both.
+        Command responses retain stored-field semantics and do not acquire this metadata contract.
       allOf:
       - $ref: '#/components/schemas/Shipment'
       - type: object
         required: [estimatedDeliveryAt, isOverdue]
         properties:
           isOverdue: {type: boolean}
+          etaSource:
+            $ref: '#/components/schemas/EtaSource'
+          etaObservedAt:
+            $ref: '#/components/schemas/EtaObservedAt'
+    EtaSource:
+      type: string
+      readOnly: true
+      enum: [ai, rule, unavailable]
+      description: >
+        Optional read-only provenance of the selected public ETA, not configured mode or confidence.
+        New servers emit this with etaObservedAt. A non-null estimatedDeliveryAt has source ai or
+        rule and a non-null observation time; null ETA has source unavailable and null observation
+        time. Shadow returns rule when available. Legacy servers may omit metadata; clients must
+        not infer a source from its absence.
+    EtaObservedAt:
+      type: string
+      format: date-time
+      nullable: true
+      readOnly: true
+      description: >
+        Optional ISO UTC recordedAt of the canonical GPS observation used for the selected ETA;
+        null when unavailable. It is not inference completion time or the rule evaluation anchor.
+        SSE may show a newer location while retaining an ETA from this older still-valid observation;
+        location.recordedAt must not be substituted. Expired or ineligible ETA is cleared together
+        with its observation metadata. Clients age retained estimates separately from location.stale.
     ShipmentHistoryEvent:
       type: object
       required: [eventId, eventType, fromStatus, toStatus, occurredAt, reason]
@@ -1178,7 +1211,16 @@ components:
         recordedAt: {type: string, format: date-time}
         receivedAt: {type: string, format: date-time}
     TrackingSnapshot:
-      description: Live ETA uses the shared Shipment calculator; unavailable ETA is null, with no stored fallback.
+      description: >
+        C4.9.1c read contract: live ETA uses the shared authorized Shipment resolver. Rule/shadow
+        return rule ETA; ai-first prefers valid AI and automatically falls back to rule, otherwise
+        null, never stored ETA. AI arrival is GPS recordedAt plus duration; rule uses server
+        evaluation time plus duration. Optional etaSource and etaObservedAt have the same semantics
+        as ShipmentRead and are emitted together by new servers. Initial and scheduled ai-first
+        SSE snapshots resolve ETA; GPS pushes do not wait for inference and may retain a previous
+        still-valid ETA with its original observation time. Expired/ineligible ETA is cleared.
+        Terminal snapshots have null ETA, unavailable source and null observation time when metadata
+        is emitted. stale describes location freshness, not necessarily ETA observation freshness.
       type: object
       required: [shipmentId, trackingCode, currentStatus, version, driverId, estimatedDeliveryAt, location, stale, complete]
       properties:
@@ -1189,6 +1231,10 @@ components:
         version: {type: integer, minimum: 0}
         driverId: {type: string, format: uuid, nullable: true}
         estimatedDeliveryAt: {type: string, format: date-time, nullable: true}
+        etaSource:
+          $ref: '#/components/schemas/EtaSource'
+        etaObservedAt:
+          $ref: '#/components/schemas/EtaObservedAt'
         location:
           description: A valid GPS location, or null when no location is available
           oneOf:

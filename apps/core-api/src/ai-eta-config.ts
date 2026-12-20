@@ -1,9 +1,11 @@
-type AiEtaConfigField = "AI_ETA_ENABLED" | "AI_ETA_URL" | "AI_ETA_TIMEZONE" | "AI_ETA_TIMEOUT_MS" | "AI_ETA_MAX_IN_FLIGHT";
+type AiEtaConfigField = "AI_ETA_MODE" | "AI_ETA_ENABLED" | "AI_ETA_URL" | "AI_ETA_TIMEZONE" | "AI_ETA_TIMEOUT_MS" | "AI_ETA_MAX_IN_FLIGHT";
+
+export type AiEtaMode = "rule" | "shadow" | "ai-first";
 
 export type AiEtaConfig =
   | { readonly kind: "disabled" }
   | { readonly kind: "invalid"; readonly field: AiEtaConfigField }
-  | { readonly kind: "enabled"; readonly origin: string; readonly timezone: string;
+  | { readonly kind: "enabled"; readonly mode: "shadow" | "ai-first"; readonly origin: string; readonly timezone: string;
       readonly timeoutMs: number; readonly maxInFlight: number };
 
 function readOrigin(value: string | undefined): string | undefined {
@@ -36,9 +38,18 @@ function readPositiveInteger(value: string | undefined, fallback: number, maximu
 }
 
 export function readAiEtaConfig(env: Readonly<Record<string, string | undefined>>): AiEtaConfig {
-  const enabled = env.AI_ETA_ENABLED ?? "false";
-  if (enabled === "false") return { kind: "disabled" };
-  if (enabled !== "true") return { kind: "invalid", field: "AI_ETA_ENABLED" };
+  let mode: "shadow" | "ai-first";
+  const explicitMode = env.AI_ETA_MODE;
+  if (explicitMode !== undefined) {
+    if (explicitMode === "rule") return { kind: "disabled" };
+    if (explicitMode !== "shadow" && explicitMode !== "ai-first") return { kind: "invalid", field: "AI_ETA_MODE" };
+    mode = explicitMode;
+  } else {
+    const enabled = env.AI_ETA_ENABLED ?? "false";
+    if (enabled === "false") return { kind: "disabled" };
+    if (enabled !== "true") return { kind: "invalid", field: "AI_ETA_ENABLED" };
+    mode = "shadow";
+  }
 
   const origin = readOrigin(env.AI_ETA_URL);
   if (!origin) return { kind: "invalid", field: "AI_ETA_URL" };
@@ -48,5 +59,9 @@ export function readAiEtaConfig(env: Readonly<Record<string, string | undefined>
   if (timeoutMs === undefined) return { kind: "invalid", field: "AI_ETA_TIMEOUT_MS" };
   const maxInFlight = readPositiveInteger(env.AI_ETA_MAX_IN_FLIGHT, 1, 16);
   if (maxInFlight === undefined) return { kind: "invalid", field: "AI_ETA_MAX_IN_FLIGHT" };
-  return { kind: "enabled", origin, timezone, timeoutMs, maxInFlight };
+  return { kind: "enabled", mode, origin, timezone, timeoutMs, maxInFlight };
+}
+
+export function effectiveAiEtaMode(config: AiEtaConfig): AiEtaMode {
+  return config.kind === "enabled" ? config.mode : "rule";
 }

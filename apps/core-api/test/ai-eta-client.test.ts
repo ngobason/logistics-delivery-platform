@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { createAiEtaClient, type AiEtaClock, type AiEtaObservation, type AiEtaResult } from "../src/ai-eta-client";
-import { readAiEtaConfig } from "../src/ai-eta-config";
+import { effectiveAiEtaMode, readAiEtaConfig } from "../src/ai-eta-config";
 
 const env = { AI_ETA_ENABLED: "true", AI_ETA_URL: "http://127.0.0.1:8000/", AI_ETA_TIMEZONE: "Asia/Ho_Chi_Minh" };
 const enabled = readAiEtaConfig(env);
@@ -50,13 +50,36 @@ function expectUnavailable(result: AiEtaResult, reason: string, elapsedMs = 0) {
 
 test("configuration defaults to disabled and validates enabled defaults, named zones and trusted origins", () => {
   assert.deepEqual(readAiEtaConfig({}), { kind: "disabled" });
-  assert.deepEqual(enabled, { kind: "enabled", origin: "http://127.0.0.1:8000", timezone: "Asia/Ho_Chi_Minh",
+  assert.deepEqual(enabled, { kind: "enabled", mode: "shadow", origin: "http://127.0.0.1:8000", timezone: "Asia/Ho_Chi_Minh",
     timeoutMs: 50, maxInFlight: 1 });
   assert.deepEqual(readAiEtaConfig({ ...env, AI_ETA_URL: "https://[::1]:8443", AI_ETA_TIMEZONE: "Europe/Lisbon",
     AI_ETA_TIMEOUT_MS: "1000", AI_ETA_MAX_IN_FLIGHT: "16" }), {
-    kind: "enabled", origin: "https://[::1]:8443", timezone: "Europe/Lisbon", timeoutMs: 1000, maxInFlight: 16,
+    kind: "enabled", mode: "shadow", origin: "https://[::1]:8443", timezone: "Europe/Lisbon", timeoutMs: 1000, maxInFlight: 16,
   });
   assert.deepEqual(readAiEtaConfig({ ...env, AI_ETA_ENABLED: "false", AI_ETA_URL: "invalid" }), { kind: "disabled" });
+});
+
+test("explicit modes win; legacy enablement remains shadow and invalid active config safely selects rule", () => {
+  for (const flag of [undefined, "true", "false", "INVALID"]) {
+    assert.deepEqual(readAiEtaConfig({ AI_ETA_MODE: "rule", AI_ETA_ENABLED: flag, AI_ETA_URL: "invalid" }), { kind: "disabled" });
+    for (const mode of ["shadow", "ai-first"] as const) {
+      const config = readAiEtaConfig({ ...env, AI_ETA_ENABLED: flag, AI_ETA_MODE: mode });
+      assert.equal(effectiveAiEtaMode(config), mode);
+      assert.equal(config.kind, "enabled");
+    }
+  }
+  assert.equal(effectiveAiEtaMode(enabled), "shadow");
+  assert.equal(effectiveAiEtaMode(readAiEtaConfig({})), "rule");
+  for (const mode of ["", "AI-FIRST", " ai-first", "true", "invalid-sensitive-value"]) {
+    const config = readAiEtaConfig({ ...env, AI_ETA_MODE: mode });
+    assert.deepEqual(config, { kind: "invalid", field: "AI_ETA_MODE" });
+    assert.equal(effectiveAiEtaMode(config), "rule");
+  }
+  for (const field of ["AI_ETA_URL", "AI_ETA_TIMEZONE"] as const) {
+    const config = readAiEtaConfig({ ...env, AI_ETA_MODE: "ai-first", [field]: undefined });
+    assert.deepEqual(config, { kind: "invalid", field });
+    assert.equal(effectiveAiEtaMode(config), "rule");
+  }
 });
 
 test("configuration rejects unexpected values and reports just the field name", () => {

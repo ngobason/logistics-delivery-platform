@@ -1,23 +1,23 @@
 import "./ShipmentDeliveryAssessment.css";
+import { EtaDisplay } from "./EtaDisplay";
+import { formatDeliveryDate, type EtaMetadata } from "./eta-presentation";
 
-type Props = {
+type Props = EtaMetadata & {
   promisedDeliveryAt: string | null;
   estimatedDeliveryAt: string | null;
   lateRisk: boolean;
   isOverdue: boolean;
+  currentStatus?: string;
 };
-
-function formatDate(value: string | null): string {
-  if (!value) return "Chưa có dữ liệu";
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "Chưa có dữ liệu" : date.toLocaleString("vi-VN");
-}
 
 export function ShipmentDeliveryAssessment({
   promisedDeliveryAt,
   estimatedDeliveryAt,
   lateRisk,
   isOverdue,
+  etaSource,
+  etaObservedAt,
+  currentStatus,
 }: Props) {
   return (
     <section className="delivery-assessment" aria-label="Thời gian giao hàng">
@@ -25,11 +25,11 @@ export function ShipmentDeliveryAssessment({
       <dl>
         <div>
           <dt>Thời gian giao cam kết</dt>
-          <dd>{formatDate(promisedDeliveryAt)}</dd>
+          <dd>{formatDeliveryDate(promisedDeliveryAt)}</dd>
         </div>
         <div>
           <dt>Thời gian giao dự kiến (ETA)</dt>
-          <dd>{formatDate(estimatedDeliveryAt)}</dd>
+          <dd><EtaDisplay estimatedDeliveryAt={estimatedDeliveryAt} etaSource={etaSource} etaObservedAt={etaObservedAt} currentStatus={currentStatus} /></dd>
         </div>
       </dl>
       <ul className="delivery-assessment-alerts" aria-label="Cảnh báo giao hàng">

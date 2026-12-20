@@ -37,11 +37,39 @@ export type ApiResponse<T = Shipment> = { status: number; body: T };
 
 const testSecret = "core-http-integration-local-fixture-only";
 // Deliberately no overrides from .env, DATABASE_URL or production DB variables.
-// These are the same isolated server coordinates as test/compose.yaml on GPS.
-const testServer = {
-  host: "127.0.0.1", port: testPostgresPort(process.env.CORE_TEST_POSTGRES_PORT), user: "gps_test", password: "gps_test_local",
+// Optional endpoints are accepted only as explicit test-harness arguments or
+// CORE_TEST_* settings used by an isolated test Compose project.
+const testServerDefaults = {
+  user: "gps_test", password: "gps_test_local",
   connectionTimeoutMillis: 2000, query_timeout: 10_000,
 };
+
+export type CoreHarnessOptions = {
+  productionApp?: boolean;
+  testPostgresHost?: string;
+  testPostgresPort?: number;
+  redisUrl?: string;
+  rabbitUrl?: string;
+};
+
+function testHost(value: string): string {
+  if (value !== "127.0.0.1" && value !== "localhost" && value !== "postgres") {
+    throw new Error("Core test PostgreSQL host must be the isolated local test service");
+  }
+  return value;
+}
+
+function testServiceUrl(value: string, service: "redis" | "rabbitmq"): string {
+  let url: URL;
+  try { url = new URL(value); }
+  catch { throw new Error(`Core test ${service} URL is invalid`); }
+  const allowedHosts = new Set(["127.0.0.1", "localhost", service]);
+  const allowedProtocols = service === "redis" ? ["redis:", "rediss:"] : ["amqp:", "amqps:"];
+  if (!allowedHosts.has(url.hostname) || !allowedProtocols.includes(url.protocol)) {
+    throw new Error(`Core test ${service} URL must target the isolated local test service`);
+  }
+  return url.toString();
+}
 
 export function shipmentBody(overrides: Record<string, unknown> = {}) {
   return {
@@ -58,7 +86,18 @@ export function expectError(response: ApiResponse<unknown>, status: number, code
   assert.equal((response.body as { code: string }).code, code);
 }
 
-export async function createCoreHarness(t: TestContext, { productionApp = false } = {}) {
+export async function createCoreHarness(t: TestContext, options: CoreHarnessOptions = {}) {
+  const productionApp = options.productionApp ?? false;
+  const testServer = {
+    ...testServerDefaults,
+    host: testHost(options.testPostgresHost ?? process.env.CORE_TEST_POSTGRES_HOST ?? "127.0.0.1"),
+    port: options.testPostgresPort ?? testPostgresPort(process.env.CORE_TEST_POSTGRES_PORT),
+  };
+  if (!Number.isInteger(testServer.port) || testServer.port < 1 || testServer.port > 65535) {
+    throw new Error("Core test PostgreSQL port must be an integer between 1 and 65535");
+  }
+  const redisUrl = options.redisUrl === undefined ? "redis://127.0.0.1:1" : testServiceUrl(options.redisUrl, "redis");
+  const rabbitUrl = options.rabbitUrl === undefined ? "amqp://127.0.0.1:1" : testServiceUrl(options.rabbitUrl, "rabbitmq");
   const closeHooks: (() => Promise<void>)[] = [];
   const previousEnv = new Map<string, string | undefined>();
   function setEnv(values: Record<string, string>) {
@@ -130,8 +169,8 @@ export async function createCoreHarness(t: TestContext, { productionApp = false 
   if (productionApp) {
     setEnv({
       GEOCODING_PROVIDER: "disabled",
-      REDIS_URL: "redis://127.0.0.1:1",
-      RABBITMQ_URL: "amqp://127.0.0.1:1",
+      REDIS_URL: redisUrl,
+      RABBITMQ_URL: rabbitUrl,
     });
     for (const modulePath of [
       "../../src/db", "../../src/server", "../../src/geocoding-runtime",
@@ -319,7 +358,7 @@ export async function createCoreHarness(t: TestContext, { productionApp = false 
       await Promise.allSettled(pending);
     }
   }
-  return { app, base, db: databasePool, applicationPool, sign, actor, driver, request, createShipment, assign, inTransit,
+  return { app, base, server, db: databasePool, applicationPool, sign, actor, driver, request, createShipment, assign, inTransit,
     readSecret: () => testSecret,
     onClose(hook: () => Promise<void>) { closeHooks.push(hook); },
     counts, state, assertEvent, failOutbox, concurrent };

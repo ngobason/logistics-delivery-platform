@@ -1,6 +1,7 @@
 import { useSessionFetch } from "./auth-session";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ShipmentDeliveryAssessment } from "./ShipmentDeliveryAssessment";
+import type { EtaMetadata } from "./eta-presentation";
 
 type ShipmentStatus =
   | "CREATED"
@@ -10,7 +11,7 @@ type ShipmentStatus =
   | "DELIVERED"
   | "FAILED_DELIVERY";
 
-type DispatchShipment = {
+type DispatchShipment = EtaMetadata & {
   id: string;
   trackingCode: string;
   recipientName: string;
@@ -503,6 +504,9 @@ return (
                 <ShipmentDeliveryAssessment
                   promisedDeliveryAt={shipment.promisedDeliveryAt}
                   estimatedDeliveryAt={shipment.estimatedDeliveryAt}
+                  etaSource={shipment.etaSource}
+                  etaObservedAt={shipment.etaObservedAt}
+                  currentStatus={shipment.currentStatus}
                   lateRisk={shipment.lateRisk}
                   isOverdue={shipment.isOverdue}
                 />

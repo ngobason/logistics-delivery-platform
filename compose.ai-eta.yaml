@@ -31,6 +31,8 @@ services:
     command: ["node", "dist/server.js"]
     stop_grace_period: 30s
     environment:
+      # Pass through only when set; never inject a rule/empty default over legacy enablement.
+      AI_ETA_MODE:
       AI_ETA_ENABLED: "${AI_ETA_ENABLED:-false}"
       AI_ETA_URL: "${AI_ETA_URL:-http://ai-eta:8000}"
       AI_ETA_TIMEZONE: "${AI_ETA_TIMEZONE:-Asia/Ho_Chi_Minh}"

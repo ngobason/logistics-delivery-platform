@@ -3,7 +3,8 @@ import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { divIcon } from "leaflet";
 import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
 import driverMarkerSvg from "./assets/driver-marker.svg?raw";
-import { readTrackingStream, type TrackingSnapshot } from "./tracking-stream";
+import { readTrackingStream, reconcileTrackingSnapshot, type TrackingSnapshot } from "./tracking-stream";
+import { EtaDisplay } from "./EtaDisplay";
 import { statusLabels } from "./shipment-status";
 import { isCoordinates, type Coordinates } from "./delivery-route";
 import { useDeliveryRoute } from "./use-delivery-route";
@@ -77,9 +78,10 @@ function JourneyLayer({ points }: { points: GpsJourneyPoint[] }) {
   </>;
 }
 
-export function TrackingMap({ shipmentId, token, destination, onVersionChange }: {
+export function TrackingMap({ shipmentId, token, destination, onVersionChange, onEtaChange }: {
   shipmentId: string; token: string; destination: { address: string; coordinates: Coordinates };
   onVersionChange: (version: number) => void;
+  onEtaChange?: () => void;
 }) {
   const apiFetch = useSessionFetch();
   const [snapshot, setSnapshot] = useState<TrackingSnapshot | null>(null);
@@ -139,6 +141,9 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
   const notifyVersionChange = useEffectEvent((version: number) => onVersionChange(version));
   const version = snapshot?.version;
   useEffect(() => { if (version !== undefined) notifyVersionChange(version); }, [version]);
+  const notifyEtaChange = useEffectEvent(() => onEtaChange?.());
+  const etaArrival = snapshot?.estimatedDeliveryAt, etaSource = snapshot?.etaSource, etaObservedAt = snapshot?.etaObservedAt;
+  useEffect(() => { if (etaArrival !== undefined) notifyEtaChange(); }, [etaArrival, etaSource, etaObservedAt]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -163,15 +168,7 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange }:
           setError("");
           setConnection(event === "complete" ? "Đã kết thúc giao hàng" : "Đang nhận trực tiếp");
           onJourneyLive(data.location);
-          setSnapshot(previous => {
-            if (previous && data.version < previous.version) return previous;
-            if (previous?.location && data.location && data.version === previous.version) {
-              const a = previous.location, b = data.location;
-              if (Date.parse(b.recordedAt) < Date.parse(a.recordedAt) ||
-                (b.recordedAt === a.recordedAt && b.sequenceNumber < a.sequenceNumber)) return previous;
-            }
-            return data;
-          });
+          setSnapshot(previous => reconcileTrackingSnapshot(previous, data));
         });
         if (complete || controller.signal.aborted) return;
         throw new Error("Kết nối bị gián đoạn");
@@ -345,7 +342,8 @@ if (pending && !skipTailRefresh) {
     <div className="tracking-info">
       <p>{point ? `Cập nhật: ${new Date(point.recordedAt).toLocaleString("vi-VN")}` : "Chưa nhận được vị trí GPS của vận đơn này."}</p>
       {point && !snapshot?.complete && stale && <p className="tracking-stale">Vị trí đã cũ — đang chờ tín hiệu mới từ tài xế.</p>}
-      {snapshot?.estimatedDeliveryAt && <p>Dự kiến giao: {new Date(snapshot.estimatedDeliveryAt).toLocaleString("vi-VN")}</p>}
+      {snapshot && <p>Dự kiến giao: <EtaDisplay estimatedDeliveryAt={snapshot.estimatedDeliveryAt} etaSource={snapshot.etaSource}
+        etaObservedAt={snapshot.etaObservedAt} currentStatus={snapshot.currentStatus} now={now} showObservation /></p>}
       {point && !snapshot?.complete && <div className="route-info" role="status">
         {planned.loading && <p>Đang tìm đường đến điểm giao…</p>}
         {planned.route && <p><span className="route-line-key" aria-hidden="true" />Đường đi dự kiến · {(planned.route.distanceMeters / 1000).toLocaleString("vi-VN", { maximumFractionDigits: 1 })} km · khoảng {Math.max(1, Math.ceil(planned.route.durationSeconds / 60))} phút</p>}

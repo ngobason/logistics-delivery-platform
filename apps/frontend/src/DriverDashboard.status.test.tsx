@@ -35,6 +35,22 @@ describe("DriverDashboard status mutation synchronization", () => {
     vi.stubGlobal("crypto", { randomUUID: () => `status-test-key-${++keyCount}` });
   });
 
+  it("never merges stored command ETA with live AI metadata when the read refresh fails", async () => {
+    const live = { ...activeShipment, etaSource: "ai", etaObservedAt: new Date().toISOString(),
+      estimatedDeliveryAt: new Date(Date.now() + 300_000).toISOString() };
+    let lists = 0;
+    vi.stubGlobal("fetch", vi.fn().mockImplementation((_url: string, options?: RequestInit) => {
+      if (options?.method === "PATCH") return Promise.resolve(response({ ...activeShipment, currentStatus: "DELIVERED", version: 5,
+        estimatedDeliveryAt: "2099-01-01T00:00:00Z" }));
+      return Promise.resolve(++lists === 1 ? shipmentPage([live]) : response({ message: "Unavailable" }, 503));
+    }));
+    render(<DriverDashboard token="test-token" />);
+    expect(await screen.findByText("ETA do AI dự báo")).toBeInTheDocument();
+    const card = cardFor("TEST001"); fireEvent.click(within(card).getByRole("button", { name: /giao hàng/i }));
+    await waitFor(() => expect(within(card).getByText(statusLabels.DELIVERED)).toBeInTheDocument());
+    expect(within(card).queryByText("ETA do AI dự báo")).toBeNull(); expect(within(card).getByText("ETA chưa khả dụng")).toBeInTheDocument();
+  });
+
   it("renders authoritative DELIVERED response immediately and ignores an older list version", async () => {
     let listCalls = 0;
     const delivered = { ...activeShipment, currentStatus: "DELIVERED", version: 5,
