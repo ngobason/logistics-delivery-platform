@@ -468,7 +468,25 @@ Kết quả nghiệm thu chỉ áp dụng cho private Rule ETA runtime và Mock 
 
 Thực hiện trong cửa sổ đã được phê duyệt. Giữ SSH `/32`, tunnel và project `logistics-delivery-cloud`. Nginx host kết thúc TLS, chuyển web tới `127.0.0.1:5173` và `/api/` trực tiếp tới Core qua bridge `https-edge`. Không công bố cổng Core. Với Shadow, giữ các lớp AI hiện có và thêm `compose.https.yaml` ngay trước `compose.cloud.yaml`. Ví dụ dưới đây dùng stack Rule.
 
-**Bridge và làm mới upstream.** Kiểm tra `ip -4 route`, tuyến VNet/VPN và dải Docker network. Chọn subnet RFC1918 không chồng lấn và hai IP khác nhau cho gateway và Core. Điền ba biến bridge trong tệp runtime được bảo vệ. Để `CLOUD_HTTPS_GATEWAY_VERIFIED` trống. Dùng cùng hàm dưới đây cho mọi lần tạo lại Core, kể cả quay lui. Khởi động lại frontend để Nginx phân giải IP mới của Core, rồi kiểm tra API qua frontend. Dừng quy trình nếu probe thất bại.
+**Archive phát hành từ Windows.** Hook `infra/nginx/reload-after-renewal.sh` phải giữ LF để Ubuntu thực thi shebang. [Git attributes](../../.gitattributes) áp dụng `text eol=lf` riêng cho hook, kể cả khi `core.autocrlf=true`. Tạo archive từ revision phát hành có chứa attribute này. Trước khi chuyển archive, kiểm tra byte của chính entry trong archive, vì blob Git hoặc working tree dùng LF vẫn có thể bị Git archive chuyển sang CRLF nếu thiếu attribute. Ví dụ với ZIP trên PowerShell, đặt `$release` là revision đã duyệt và `$archivePath` là đường dẫn ZIP mới ngoài repository.
+
+```powershell
+git archive --format=zip "--output=$archivePath" $release
+if ($LASTEXITCODE -ne 0) { throw 'Release archive failed.' }
+@'
+import sys
+from zipfile import ZipFile
+
+with ZipFile(sys.argv[1]) as archive:
+    hook = archive.read("infra/nginx/reload-after-renewal.sh")
+if not hook.startswith(b"#!/bin/sh\n") or b"\r" in hook or not hook.endswith(b"\n"):
+    sys.exit("Renewal hook in archive must contain LF only.")
+print("Renewal hook archive bytes verified.")
+'@ | python - $archivePath
+if ($LASTEXITCODE -ne 0) { throw 'Release archive has invalid hook bytes.' }
+```
+
+**Bridge và làm mới upstream.** Kiểm tra `ip -4 route`, tuyến VNet/VPN và dải Docker network. Chọn subnet RFC1918 không chồng lấn và hai IP khác nhau cho gateway và Core. Điền ba biến bridge trong tệp runtime được bảo vệ. Để `CLOUD_HTTPS_GATEWAY_VERIFIED` trống. Dùng cùng hàm dưới đây cho mọi lần tạo lại Core, kể cả quay lui. Khởi động lại frontend để Nginx phân giải IP mới của Core. `restart frontend` có thể trả về trước khi frontend sẵn sàng. Chờ HTTP 200 từ API health qua frontend nội bộ bằng tối đa 10 lần thử, mỗi lần có timeout 3 giây và nghỉ 1 giây giữa các lần thử (tối đa khoảng 39 giây cho mỗi probe). Dừng quy trình nếu hết thời gian. HTTPS edge trả 404 cho health, vì vậy dùng đúng đường dẫn loopback nội bộ `127.0.0.1:5173/api/v1/health`.
 
 ```bash
 base=(sudo env LOGIN_TRUSTED_PROXY_IP= docker compose \
@@ -477,25 +495,56 @@ base=(sudo env LOGIN_TRUSTED_PROXY_IP= docker compose \
 https=("${base[@]}" -f compose.https.yaml -f compose.cloud.yaml)
 private=("${base[@]}" -f compose.cloud.yaml)
 
+wait_http_code() {
+  local expected="$1" attempt code
+  shift
+  for attempt in {1..10}; do
+    if code=$(curl --noproxy '*' --silent --show-error --connect-timeout 2 --max-time 3 \
+      -o /dev/null -w '%{http_code}' "$@") && [ "$code" = "$expected" ]; then
+      return 0
+    fi
+    if [ "$attempt" -lt 10 ]; then sleep 1; fi
+  done
+  printf 'Readiness probe did not return HTTP %s within the retry window.\n' "$expected" >&2
+  return 1
+}
+
 refresh_core_path() {
   "$@" config --quiet || return 1
   "$@" up -d --no-deps --no-build --pull never --wait --wait-timeout 60 core-api || return 1
   "$@" restart frontend || return 1
-  curl --noproxy '*' --fail --silent --show-error --retry 6 --retry-delay 1 \
-    --retry-all-errors --max-time 4 http://127.0.0.1:5173/api/v1/health >/dev/null
+  wait_http_code 200 http://127.0.0.1:5173/api/v1/health
 }
 
 refresh_core_path "${https[@]}" || exit 1
 ```
 
-**Kích hoạt site Nginx.** Cài Nginx, Certbot và dnsutils khi TCP 80/443 trên NSG còn đóng. Cài mỗi bản site mới vào tệp riêng, giữ tệp của site đang hoạt động để quay lui. Hàm sau gỡ symlink mặc định của Ubuntu trước khi chạy `nginx -t` và khôi phục cả hai symlink nếu kích hoạt thất bại.
+**Kích hoạt site Nginx.** Cài Nginx, Certbot và dnsutils khi TCP 80/443 trên NSG còn đóng. FQDN dài `logistics-delivery-platform.eastasia.cloudapp.azure.com` cần bucket hash lớn hơn cấu hình mặc định trên VM. Sao lưu `/etc/nginx/nginx.conf` và dùng `sudoedit /etc/nginx/nginx.conf` để đặt directive sau bên trong khối `http { ... }`, trước khi kích hoạt site HTTP đầu tiên. Giá trị 128 đã được xác nhận trên VM. Nếu directive đã tồn tại, sửa giá trị hiện có để tránh khai báo trùng.
+
+```nginx
+server_names_hash_bucket_size 128;
+```
+
+Cài mỗi bản site mới vào tệp riêng, giữ tệp của site đang hoạt động để quay lui. Hàm sau gỡ symlink mặc định của Ubuntu trước khi chạy `nginx -t`. `systemctl reload nginx` có thể trả về trước khi worker mới phục vụ request. Sau start hoặc reload, chờ phản hồi mong đợi qua socket loopback với đúng hostname, dùng `wait_http_code` đã định nghĩa ở trên. Site challenge-only phải trả 404 cho trang gốc. Site HTTPS phải trả 200 cho frontend, 401 cho API chưa xác thực và 308 cho HTTP redirect. Mỗi probe có cửa sổ thử lại hữu hạn và TLS luôn xác minh hostname/chứng chỉ. Các probe xác nhận readiness của đường phục vụ. Gate renewal ở dưới tiếp tục kiểm chứng thế hệ worker và chứng chỉ thực tế. Nếu kích hoạt hoặc readiness thất bại, khôi phục symlink và trạng thái dịch vụ trước đó. Kiểm tra lại cấu hình và probe phù hợp với site cũ trước khi tiếp tục, khôi phục bản sao `nginx.conf` nếu lỗi nằm ở cấu hình chính.
 
 ```bash
+fqdn=logistics-delivery-platform.eastasia.cloudapp.azure.com
+
+probe_challenge_site() {
+  wait_http_code 404 --resolve "$fqdn:80:127.0.0.1" "http://$fqdn/"
+}
+
+probe_https_site() {
+  wait_http_code 200 --resolve "$fqdn:443:127.0.0.1" "https://$fqdn/" &&
+    wait_http_code 401 --resolve "$fqdn:443:127.0.0.1" "https://$fqdn/api/v1/shipments?limit=1" &&
+    wait_http_code 308 --resolve "$fqdn:80:127.0.0.1" "http://$fqdn/"
+}
+
 activate_cloud_site() (
   set -u
-  local candidate="$1" site=/etc/nginx/sites-enabled/logistics-cloud.conf
+  local candidate="$1" readiness="$2" site=/etc/nginx/sites-enabled/logistics-cloud.conf
   local packaged=/etc/nginx/sites-enabled/default old_site='' old_default=''
-  local was_active=0 reload_attempted=0 packaged_target
+  local was_active=0 reload_attempted=0 start_attempted=0 packaged_target
 
   sudo test -f "$candidate" || exit 1
   if sudo test -L "$site"; then
@@ -535,6 +584,9 @@ activate_cloud_site() (
       if [ "$reload_attempted" = 1 ]; then
         sudo nginx -t && sudo systemctl reload nginx ||
           printf '%s\n' 'Previous site restored on disk; confirm Nginx service state' >&2
+      elif [ "$start_attempted" = 1 ]; then
+        sudo systemctl stop nginx ||
+          printf '%s\n' 'Previous site restored on disk; confirm Nginx is stopped' >&2
       fi
     fi
     exit "$rc"
@@ -548,13 +600,15 @@ activate_cloud_site() (
     reload_attempted=1
     sudo systemctl reload nginx || exit 1
   else
+    start_attempted=1
     sudo systemctl start nginx || exit 1
   fi
+  "$readiness" || exit 1
 )
 
 sudo install -d -m 0755 /var/www/logistics-acme/.well-known/acme-challenge || exit 1
 sudo install -m 0644 infra/nginx/cloud-http.conf /etc/nginx/sites-available/logistics-cloud.http.conf || exit 1
-activate_cloud_site /etc/nginx/sites-available/logistics-cloud.http.conf || exit 1
+activate_cloud_site /etc/nginx/sites-available/logistics-cloud.http.conf probe_challenge_site || exit 1
 ```
 
 **Lập plan ingress trên PowerShell.** Dùng thư mục Terraform của VM đã triển khai, state hiện hữu và tệp tfvars được bảo vệ. Thư mục lưu plan phải tồn tại ngoài repository và có ACL giới hạn. Chọn `AcmeOnly` để mở 80 và đóng 443, `AdminHttps` để mở 443 cho quản trị viên, hoặc `Closed` để đóng cả hai. Tạo và duyệt riêng từng saved plan. Đoạn dưới không áp dụng plan.
@@ -653,6 +707,64 @@ function New-D25IngressPlan {
 
 Chạy `New-D25IngressPlan` với phase và đường dẫn đã xác nhận. Riêng `AdminHttps` cần thêm `-AdminHttpsSshTarget` là đích quản trị VM có host key đã kiểm tra và quyền `sudo -n` cho trình xác minh đã cài. Hàm yêu cầu bằng chứng mới qua phiên SSH này trước khi lập plan. Kết quả đã lưu, hook bị bỏ qua, hoặc dry-run/hook thất bại đều không cho qua. Review plan và log trong thư mục được bảo vệ, gồm source, priority, SSH và các rule deny. Nếu bước kiểm tra báo lỗi, không dùng plan đó. Chỉ sau quyết định riêng mới áp dụng đúng plan đã duyệt. Không in JSON hoặc secrets của plan vào log chia sẻ.
 
+**Đồng bộ state khi AzureRM chuẩn hóa giá trị.** Nếu `New-D25IngressPlan` báo drift, dừng và xem plan/log trong thư mục được bảo vệ. Trong quá trình D2.5 đã sử dụng quy trình lập, duyệt và áp dụng riêng saved plan `-refresh-only` để đồng bộ state khi AzureRM chuẩn hóa biểu diễn giá trị. Ví dụ AzureRM có thể trả description NSG chưa đặt dưới dạng `null` hoặc chuỗi rỗng. So sánh với cấu hình và trạng thái tài nguyên dự kiến, xác nhận từng thay đổi chỉ là chuẩn hóa của provider, gồm cả những thay đổi output nếu có. Nếu phát hiện thay đổi thực tế ngoài dự kiến (source, port, priority, rule, NIC, VM hoặc tài nguyên khác), dừng để điều tra và xử lý theo quyết định riêng.
+
+Dùng đúng subscription, state, provider đã khóa phiên bản và tfvars của deployment. Đặt `$Tfvars` và `$PlanDirectory` như khi gọi `New-D25IngressPlan` (thư mục ngoài repository, ACL hạn chế). Xác định `$CurrentPhase` theo ingress đang triển khai đã xác minh, ví dụ `AdminHttps` khi HTTPS quản trị đang hoạt động. Không có thao tác Terraform đồng thời trong khi sao lưu, duyệt và đồng bộ state. Đoạn dưới chỉ sao lưu state cục bộ và lập plan riêng.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+$root = (Resolve-Path -LiteralPath 'infra/terraform').Path
+$tfvarsPath = (Resolve-Path -LiteralPath $Tfvars).Path
+$protectedDir = (Resolve-Path -LiteralPath $PlanDirectory).Path
+$repo = (Resolve-Path -LiteralPath '.').Path.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+$planDir = $protectedDir.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+if ($planDir.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase) -or
+    -not (Test-Path -LiteralPath $protectedDir -PathType Container) -or
+    -not (Test-Path -LiteralPath $tfvarsPath -PathType Leaf)) {
+    throw 'Use a protected tfvars file and external plan directory.'
+}
+if ($CurrentPhase -cnotin @('Closed', 'AcmeOnly', 'AdminHttps')) {
+    throw 'Confirm the currently deployed ingress phase before refreshing state.'
+}
+$state = Join-Path $root 'terraform.tfstate'
+if (-not (Test-Path -LiteralPath $state -PathType Leaf)) { throw 'Existing deployment state is required.' }
+$refreshPlan = Join-Path $protectedDir ("d25-refresh-{0}.tfplan" -f [guid]::NewGuid())
+Copy-Item -LiteralPath $state -Destination "$refreshPlan.state-backup"
+
+$http = ($CurrentPhase -ne 'Closed').ToString().ToLowerInvariant()
+$https = ($CurrentPhase -eq 'AdminHttps').ToString().ToLowerInvariant()
+& terraform "-chdir=$root" plan -refresh-only -input=false -detailed-exitcode -no-color `
+    "-var-file=$tfvarsPath" "-var=enable_http_ingress=$http" `
+    "-var=enable_https_ingress=$https" "-var=https_admin_only=true" `
+    "-out=$refreshPlan" *> "$refreshPlan.log"
+$refreshExit = $LASTEXITCODE
+if ($refreshExit -notin 0, 2) { throw 'Refresh-only plan failed; inspect the protected log.' }
+
+& terraform "-chdir=$root" show -no-color $refreshPlan *> "$refreshPlan.review.log"
+if ($LASTEXITCODE -ne 0) { throw 'Could not read refresh-only plan.' }
+$json = @(& terraform "-chdir=$root" show -json $refreshPlan 2>$null)
+if ($LASTEXITCODE -ne 0) { throw 'Could not read refresh-only plan JSON.' }
+$json | Set-Content -LiteralPath "$refreshPlan.review.json" -Encoding utf8
+$refresh = ($json -join [Environment]::NewLine) | ConvertFrom-Json
+if ($refresh.errored -or $refresh.complete -ne $true -or
+    ($refreshExit -eq 2 -and $refresh.applyable -ne $true) -or
+    @($refresh.resource_changes | Where-Object { ($_.change.actions -join ',') -ne 'no-op' }).Count -gt 0) {
+    throw 'Refresh-only plan is incomplete or contains infrastructure changes.'
+}
+```
+
+Duyệt nội dung `resource_drift`, `output_changes` và log ở thư mục được bảo vệ, đối chiếu từng thay đổi như trên. Nếu exit code bằng 0 thì state không cần đồng bộ. Chỉ khi exit code bằng 2 và saved refresh-only plan đã được duyệt riêng là đồng bộ chuẩn hóa state, người vận hành mới áp dụng chính tệp đó. Thao tác này cập nhật state/outputs. Giữ bản sao state và plan trong vùng bảo vệ vì có thể chứa giá trị nhạy cảm.
+
+```powershell
+# Chỉ chạy sau phê duyệt riêng saved refresh-only plan.
+if ($refreshExit -ne 2) { throw 'No refresh-only state synchronization is required.' }
+& terraform "-chdir=$root" apply -input=false $refreshPlan *> "$refreshPlan.apply.log"
+if ($LASTEXITCODE -ne 0) { throw 'State synchronization failed; inspect the protected log.' }
+```
+
+Sau đồng bộ, bỏ qua mọi ingress plan đã tạo trước đó và chạy lại `New-D25IngressPlan` với phase đích để tạo saved plan mới. Hàm vẫn phải từ chối mọi `resource_drift`, plan không hoàn chỉnh, thay đổi ngoài NSG, thay thế tài nguyên và thay đổi rule ngoài bốn rule web, giữ nguyên ngoại lệ biểu diễn description `null`/chuỗi rỗng trong phép so sánh. Gate renewal mới vẫn bắt buộc cho `AdminHttps`. Nếu drift hoặc thay đổi ngoài phạm vi vẫn còn, dừng. Không dùng `-refresh=false`, `-target`, sửa state thủ công hoặc nới điều kiện guard để vượt qua review.
+
 **Cấp chứng chỉ trước khi mở 443.** Sau khi site HTTP challenge-only đã hoạt động, xác minh DNS A trỏ đúng IPv4 và không có AAAA ngoài cấu hình. Chỉ tiếp tục sau khi plan `AcmeOnly` đã được duyệt và thực hiện. Kiểm tra một tệp ACME mẫu qua HTTP từ ngoài mạng rồi gỡ tệp. Dry-run phải thành công trước khi yêu cầu chứng chỉ production.
 
 ```bash
@@ -708,7 +820,13 @@ else
   exit 1
 fi
 rm -f -- "$rendered" || exit 1
-activate_cloud_site "$site" || exit 1
+python3 - <<'PY' || exit 1
+from pathlib import Path
+hook = Path("infra/nginx/reload-after-renewal.sh").read_bytes()
+if not hook.startswith(b"#!/bin/sh\n") or b"\r" in hook or not hook.endswith(b"\n"):
+    raise SystemExit("Invalid renewal-hook line endings; use the verified release archive.")
+PY
+activate_cloud_site "$site" probe_https_site || exit 1
 sudo install -m 0755 infra/nginx/reload-after-renewal.sh \
   /etc/letsencrypt/renewal-hooks/deploy/logistics-reload-nginx || exit 1
 sudo systemctl enable --now certbot.timer || exit 1
@@ -719,7 +837,7 @@ Trình xác minh chạy `certbot renew --dry-run --run-deploy-hooks` với đún
 
 Hook còn mở kết nối TLS mới đến `127.0.0.1:443` với SNI và xác minh hostname, chuỗi tin cậy và chứng chỉ leaf khớp `cert.pem` của lineage. Dry-run dùng chứng chỉ hiện hành. Hook chỉ ghi `nginx-reload-confirmed` và `tls-peer-ok` sau khi cả hai kiểm tra đạt. Receipt phải là file thường chỉ root truy cập và có đúng một chuỗi kết quả cho lần chạy hiện tại. Hàm `AdminHttps` tự chạy gate này. Trước khi mở 443, xác nhận trên Ubuntu bằng `sudo /etc/letsencrypt/renewal-hooks/deploy/logistics-reload-nginx --verify`. Chỉ lập plan khi lần kiểm tra mới trả về `D25_RENEWAL_HOOK_VERIFIED`.
 
-**Kiểm tra khi NSG 443 còn đóng.** Probe từ VM với đúng hostname. Health route chỉ dùng qua đường nội bộ. HTTP giữ challenge và redirect cố định cho authority hợp lệ.
+**Kiểm tra khi NSG 443 còn đóng.** Probe từ VM với đúng hostname sau khi `probe_https_site` thành công. Health route chỉ dùng qua đường nội bộ. Frontend `/health` và API health trả 404 tại HTTPS edge theo thiết kế, nên các probe readiness dùng cổng riêng của frontend hoặc Core trong mạng nội bộ. HTTP giữ challenge và redirect cố định cho authority hợp lệ.
 
 ```bash
 tls_code() {
@@ -747,7 +865,7 @@ core_pid=$(sudo docker inspect --format '{{.State.Pid}}' "$core_id") || exit 1
 sudo nsenter -t "$core_pid" -n ss -Hnt state established '( sport = :3000 )'
 ```
 
-Chạy `ss` khi SSE tổng hợp qua HTTPS đang mở và xác nhận peer Core đúng gateway. Nếu dùng quan sát SYN thay thế, chỉ lọc cổng 3000 và không ghi payload. Sau khi xác minh peer **và phê duyệt bật tin cậy**, đặt đúng giá trị `CLOUD_HTTPS_GATEWAY_VERIFIED=1` trong tệp runtime rồi chạy `refresh_core_path "${https[@]}" || exit 1`. Mọi giá trị khác đều giữ trust trống. Xác minh header giả mạo không đổi IP bucket, login và SSE giữ hành vi cũ, browser tải SPA và CSP chặn tile/routing bên ngoài. Không in token, header xác thực hoặc snapshot vào log.
+Chạy `ss` khi SSE tổng hợp qua HTTPS đang mở và xác nhận peer Core đúng gateway. Nếu dùng quan sát SYN thay thế, chỉ lọc cổng 3000 và không ghi payload. Sau khi xác minh peer **và phê duyệt bật tin cậy**, đặt đúng giá trị `CLOUD_HTTPS_GATEWAY_VERIFIED=1` trong tệp runtime rồi chạy `refresh_core_path "${https[@]}" || exit 1`. Mọi giá trị khác đều giữ trust trống. Xác minh header giả mạo không đổi IP bucket bằng số request tổng hợp tối thiểu và đối chiếu counter Redis theo chế độ chỉ đọc. Login và SSE phải giữ hành vi cũ. Browser phải tải được SPA và thực thi CSP đối với tile/routing bên ngoài. Ghi riêng những request provider thực tế đã được kích hoạt và kết quả quan sát. Không in token, header xác thực hoặc snapshot vào log.
 
 **Kiểm thử qua NSG giới hạn.** Chỉ chạy hàm lập plan `AdminHttps` sau khi kiểm tra loopback đạt. Duyệt plan nếu gate renewal thành công. Kiểm tra chứng chỉ và redirect từ IP quản trị, và xác nhận IP ngoài allowlist không truy cập được 443. Giữ 80 cho ACME và lên lịch VM hoạt động trước kỳ gia hạn. Mở HTTPS cho Internet hoặc bỏ ACL Nginx cần quyết định phát hành riêng.
 
@@ -872,6 +990,30 @@ rollback_cloud_edge || exit 1
 ```
 
 `Closed` để Nginx và timer tắt cả khi boot. `AcmeOnly` chỉ bật lại site HTTP challenge-only và timer cho webroot. Cả hai gỡ hook reload và TLS site đang bật trước khi bỏ bridge. Không cài lại TLS site hoặc hook bằng job khởi động. Sau lần reboot được phê duyệt, nạp lại các hàm kiểm tra với đúng `rollback_mode` và chạy riêng `verify_edge_rollback`. Không chạy lại hàm sửa cấu hình để chứng minh cấu hình đã tồn tại qua reboot. Kiểm tra private API qua SSH tunnel. Giữ nguyên project, volume và broker. Không dùng `down -v` trong quy trình quay lui.
+
+### 10.4. Kết quả nghiệm thu HTTPS giới hạn (D2.5)
+
+Ngày kiểm thử: 2026-12-21. Môi trường Azure East Asia dùng application image revision `ae7ebdb` và HTTPS configuration release `9b10f0c`. FQDN `logistics-delivery-platform.eastasia.cloudapp.azure.com`. HTTPS chỉ dành cho IP quản trị được allowlist trong NSG và ACL của Nginx. Core tin cậy peer gateway `172.30.42.1`.
+
+| Hạng mục | Kết quả đã xác minh trên live VM |
+|---|---|
+| TLS | PASS — chứng chỉ Let's Encrypt hợp lệ, hostname và chuỗi tin cậy được xác minh |
+| Renewal deploy hook | PASS — dry-run và gate xác minh reload trả `D25_RENEWAL_HOOK_VERIFIED` |
+| HTTPS ingress giới hạn | PASS — truy cập từ IP quản trị, frontend HTTP 200, API thiếu xác thực HTTP 401, HTTP redirect |
+| Đăng nhập qua HTTPS từ IP quản trị bên ngoài | PASS |
+| Truy cập 443 từ mạng mobile-data ngoài allowlist | PASS — kết nối bị chặn |
+| CSP | PASS — browser thực thi chính sách CSP tại HTTPS edge |
+| Forwarded-header spoofing | PASS — header giả mạo không thay đổi danh tính IP dùng cho login rate limit |
+| Authenticated SSE qua host Nginx | PASS — stream theo dõi tổng hợp được nhận qua HTTPS |
+| Health tại HTTPS edge | PASS — `/health`, `/health/db` và `/api/v1/health` trả 404 |
+
+Phạm vi và giới hạn của bằng chứng:
+
+- CSP được kiểm chứng trong trình duyệt. Không có request thực tế tới OSRM provider được kích hoạt trong lần kiểm thử, vì vậy hành vi của OSRM khi request routing phát sinh chưa được nghiệm thu.
+- Kiểm tra forwarded headers xác minh danh tính rate-limit. Chưa kiểm thử đạt ngưỡng rate limit hoặc hành vi HTTP 429 khi vượt ngưỡng.
+- Backend reverse geocoding vẫn tắt. Frontend health `/health` bị chặn tại HTTPS edge theo thiết kế, dùng đường nội bộ cho monitoring/readiness.
+- Native rollback qua reboot chưa hoàn thành. Cần cửa sổ được phê duyệt để thực hiện rollback theo mục 10.3, xác minh cổng 443 đã đóng và cấu hình trên đĩa, sau đó reboot và chạy riêng `verify_edge_rollback` cùng private API probe.
+- Kết quả áp dụng cho HTTPS giới hạn quản trị viên. Trạng thái phát hành công khai vẫn chưa được phê duyệt hoặc nghiệm thu.
 
 ## 11. Kiểm tra tự động qua CI
 
