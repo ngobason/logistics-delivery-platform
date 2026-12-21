@@ -1015,6 +1015,37 @@ Phạm vi và giới hạn của bằng chứng:
 - Native rollback qua reboot chưa hoàn thành. Cần cửa sổ được phê duyệt để thực hiện rollback theo mục 10.3, xác minh cổng 443 đã đóng và cấu hình trên đĩa, sau đó reboot và chạy riêng `verify_edge_rollback` cùng private API probe.
 - Kết quả áp dụng cho HTTPS giới hạn quản trị viên. Trạng thái phát hành công khai vẫn chưa được phê duyệt hoặc nghiệm thu.
 
+### 10.5. Kết quả nghiệm thu Azure AI ETA Shadow (D2.6.6)
+
+Release runtime `9b10f0c`, project Compose `logistics-delivery-cloud`. Core dùng image `logistics-core-api:ae7ebdb`, AI dùng image `logistics-ai-eta:9b10f0c`. Smoke run ID `fac93d0b-fd67-40e0-b9be-0cf272f9c756`. Shipment tổng hợp `66efa6c0-bb40-423e-9cf8-a0ab4580ffe5`.
+
+| Hạng mục | Kết quả nghiệm thu |
+|---|---|
+| Runtime và readiness | PASS — 9 service chạy, 7 service có trạng thái health `healthy`, bao gồm frontend và AI |
+| Frozen model và cô lập | PASS — xác minh tính toàn vẹn của frozen model, bind mount chỉ đọc, tiến trình inference chạy bằng UID non-root và bridge inference riêng |
+| Cấu hình hiệu lực | PASS — Shadow, Rule ETA quyết định kết quả trả về, ngân sách inference 50 ms và tối đa 1 yêu cầu đang xử lý |
+| Inference trực tiếp | PASS — model thật xử lý batch 2 dòng, cả 4 request không hợp lệ đều trả HTTP 422 |
+| Core Shadow | PASS — quan sát Core thực sự gửi `POST /predict` trên mạng riêng. Bắt đầu nhận HTTP 200 sau 7,05 ms khi AI khỏe và 6,94 ms sau khôi phục |
+| Tracking REST | PASS — quan sát thời gian đầu cuối 12,9 ms khi AI khỏe, 4,7 ms khi AI bị pause và 5,6 ms sau khôi phục. API công khai chỉ trả Rule ETA |
+| Tài khoản và vận đơn | PASS — xác thực 4 vai trò demo, vận đơn tổng hợp hoàn tất đến `DELIVERED` |
+| GPS và SSE | PASS — điểm GPS được lưu đúng một lần, SSE đã xác thực chuyển điểm GPS và Rule ETA |
+| Outbox và Mock Notification | PASS — 5 bản ghi Outbox đúng kỳ vọng được publish, không ghi nhận lần retry. 3 mốc Mock Notification đúng kỳ vọng được gửi một lần mỗi mốc |
+| Gián đoạn và khôi phục AI | PASS — chỉ pause AI, Core tiếp tục trả Rule ETA, khôi phục cùng container AI và kiểm tra readiness cuối đạt |
+| HTTPS giới hạn | Quan sát của người vận hành — máy trạm quản trị truy cập được, điện thoại qua dữ liệu di động không truy cập được. Chưa có phép đo độc lập để quy kết kết quả cho NSG |
+
+**Harness đã chạy trên VM.** SHA-256 `14a61b124491ea05a5a18ccacece0d3d6e5c535c0cc85d7fb3ff161c82709b58`. Ba hiệu chỉnh trên VM áp dụng cho bản thực thi này.
+
+1. Xử lý trường `Health` tùy chọn trong kết quả `docker inspect` để đọc được cả container có và không có health check.
+2. Kiểm tra thư mục release theo từng service. Core và AI đến từ `9b10f0c`. Bảy service còn lại được tái sử dụng từ `ae7ebdb`. Bốn file Compose dùng chung được xác minh giống nhau giữa hai release gồm `compose.yaml`, `compose.gps.yaml`, `compose.notification.yaml` và `compose.cloud.yaml`.
+3. Kiểm tra đủ 7 trạng thái health. Thông báo thành công của harness vẫn ghi 6, trong khi bản đã chạy thực sự bắt buộc và xác minh 7 trạng thái `healthy`.
+
+**Giới hạn nghiệm thu.**
+
+- Chưa quan sát được Core kiểm tra toàn bộ response body, kết quả hoàn tất nội bộ hay kết quả timeout nội bộ. Mốc HTTP 200 trên mạng chỉ đo đến khi phản hồi bắt đầu. Tổng thời gian inference chưa được đo.
+- Chưa đo tải hoặc xác lập độ chính xác của AI trên dữ liệu giao hàng thực tế. F05 về paired telemetry còn mở.
+- F06 về phạm vi áp dụng của advisory còn mở. Lockfile Core chứa `semver` `7.8.5`. Handoff C4.5 ghi nhận `GHSA-rfgr-cjwv-66j6`. Cần xác minh riêng phạm vi ảnh hưởng trước khi nghiệm thu bảo mật.
+- Native rollback HTTPS an toàn qua reboot vẫn hoãn đến D5. Chưa xác lập mức sẵn sàng phát hành công khai.
+
 ## 11. Kiểm tra tự động qua CI
 
 Workflow `.github/workflows/ci.yml` sử dụng GitHub Actions trên Pull Request và thực thi:
