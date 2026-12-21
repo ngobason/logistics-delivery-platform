@@ -400,6 +400,35 @@ Khi triển khai trên máy chủ ngoài môi trường phát triển, cần th�
 
 Các cổng ứng dụng trong `compose.yaml` hiện được bind vào loopback (`127.0.0.1`). Để truy cập từ bên ngoài máy chủ, phải cấu hình lớp reverse proxy và chính sách mạng thích hợp; không nên đổi trực tiếp các cổng dịch vụ dữ liệu sang public.
 
+### 10.1. Docker Compose trên Azure VM (D2.4)
+
+Dùng project cố định `logistics-delivery-cloud` cho cả hai chế độ trên cùng VM. Project giữ ba named volume `postgres_data`, `redis_data`, `rabbitmq_data` trên OS disk và dùng RabbitMQ node `rabbit@rabbitmq`. Dùng cùng project khi cập nhật hoặc đổi chế độ. Lớp `compose.cloud.yaml` luôn đứng cuối và bỏ các cổng host của PostgreSQL, Redis, RabbitMQ và Core. Frontend chỉ bind `127.0.0.1:5173`, phục vụ `/api/` và SSE qua Nginx hiện có. Truy cập riêng qua SSH tunnel, ví dụ `ssh -N -L 127.0.0.1:5173:127.0.0.1:5173 <vm-user>@<vm-host>`, rồi mở `http://127.0.0.1:5173` trên máy quản trị. Giữ HTTP/HTTPS ingress trên Azure tắt trong bước này.
+
+Chuẩn bị `/etc/logistics-delivery/cloud.env` từ [mẫu cloud](../../.env.cloud.example) với quyền đọc giới hạn cho quản trị viên. Điền `CLOUD_CORE_IMAGE_TAG` bằng mã phiên bản bản phát hành, thông tin đăng nhập PostgreSQL và RabbitMQ, `JWT_SECRET` và hai khóa HMAC Notification ổn định. Dùng `RABBITMQ_VHOST=/` và tài khoản broker có quyền cần thiết trên vhost này. Các giá trị trống bắt buộc sẽ làm Compose báo lỗi. Giữ tệp runtime ngoài repository và build context. Compose truyền các giá trị này qua môi trường container, vì vậy giới hạn quyền truy cập Docker và không in cấu hình đã render vào log.
+
+Chạy từ thư mục gốc repository trên Ubuntu. Chọn `rule` cho tám service hoặc `shadow` cho chín service.
+
+```bash
+mode=rule
+cloud=(sudo docker compose --env-file /etc/logistics-delivery/cloud.env \
+  -p logistics-delivery-cloud -f compose.yaml -f compose.gps.yaml -f compose.notification.yaml)
+build_services=(core-api frontend)
+if [ "$mode" = shadow ]; then
+  cloud+=(-f compose.ai-eta.yaml -f compose.cloud.ai-eta.yaml)
+  build_services+=(ai-eta)
+fi
+cloud+=(-f compose.cloud.yaml)
+"${cloud[@]}" config --quiet
+```
+
+- **Rule:** Core chỉ dùng Rule ETA. **Shadow:** Lớp cloud riêng cho AI bổ sung chính sách restart/log, cố định `AI_ETA_MODE=shadow` và URL inference nội bộ. Rule ETA vẫn quyết định ETA trả về. Trước khi khởi động shadow, cung cấp `AI_ETA_MODEL_HOST_PATH` tuyệt đối đến artifact `v2-mae/hgb-b-mae` đã xác minh kích thước và SHA-256, cho UID `10001` quyền đọc. Compose mount file chỉ đọc và inference tiếp tục kiểm tra artifact khi khởi động. Xác nhận `/readyz` trong mạng nội bộ.
+- **Lần đầu hoặc nâng cấp:** Dùng `"${cloud[@]}" up -d --wait postgres redis rabbitmq` để chuẩn bị hạ tầng. Trước khi khởi động ứng dụng, áp dụng migration `001`–`005` theo thứ tự còn thiếu, xác minh schema và AMQP/vhost, rồi chuẩn bị tài khoản và dữ liệu demo tổng hợp theo mục 3. Probe hạ tầng chỉ kiểm tra khả dụng của service. Compose không thực thi migration hoặc tự cấp tài khoản.
+- **Khởi động ứng dụng:** Trong quy trình build tại chỗ, dùng `"${cloud[@]}" build "${build_services[@]}"` rồi `"${cloud[@]}" up -d --no-build --remove-orphans`. Core là build duy nhất của image dùng chung cho API, Outbox, GPS và Notification. `--remove-orphans` dọn container AI nếu chuyển từ shadow về rule trong cùng project. Sau khi VM khởi động lại, chạy lại `up` với đúng cấu hình và image đã chuẩn bị, kiểm tra `ps`, login, GPS/SSE, tiến độ Outbox/Mock Notification và readiness AI nếu dùng shadow.
+- **Vận hành:** Notification giữ `NODE_ENV=test`, Mock Provider, 75 giây dừng và `restart: "no"`. Lệnh `up` toàn stack khởi động runner dưới sự kiểm soát của người vận hành sau khi schema và broker sẵn sàng. Kiểm tra lỗi startup trước khi khởi động lại runner. Các service còn lại dùng `unless-stopped`. Log `json-file` giới hạn `10m` mỗi file và tối đa `3` file cho từng container. Core giữ 30 giây dừng có kiểm soát.
+- **Dừng trước khi deallocate:** Dừng frontend và Core bằng `"${cloud[@]}" stop frontend core-api`, sau đó chạy `"${cloud[@]}" stop` để dừng các thành phần còn lại với thời gian shutdown đã cấu hình. Kiểm tra service đã dừng trước khi deallocate. Giữ named volumes, sao lưu ngoài VM và kiểm thử khôi phục trước khi nâng cấp.
+
+Reverse geocoding phía Core được cố định ở chế độ tắt. Bản đồ và routing trong trình duyệt có phụ thuộc bên ngoài hiện hữu. Khi kiểm thử riêng, dùng dữ liệu tổng hợp và chặn hoặc mock các request này. Trước phát hành công khai, cần phê duyệt các phụ thuộc trình duyệt hoặc áp dụng chính sách chặn phù hợp, hoàn tất quản lý secrets và image CI/CD, kiểm tra TLS, forwarded headers, SSE, rollback và phục hồi trên VM.
+
 ## 11. Kiểm tra tự động qua CI
 
 Workflow `.github/workflows/ci.yml` sử dụng GitHub Actions trên Pull Request và thực thi:

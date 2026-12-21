@@ -1,0 +1,14 @@
+# Use only with compose.ai-eta.yaml, before the common cloud overlay.
+services:
+  ai-eta:
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  core-api:
+    environment:
+      AI_ETA_MODE: shadow
+      AI_ETA_URL: http://ai-eta:8000
