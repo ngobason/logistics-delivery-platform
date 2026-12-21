@@ -1,0 +1,4 @@
+# Illustrative only. Put approved values in a protected, ignored terraform.tfvars.
+subscription_id         = "11111111-2222-3333-4444-555555555555"
+storage_account_name    = "logisticsstageexample"
+operator_ipv4_addresses = ["203.0.113.10"] # Documentation address; replace with real approved public egress IP.

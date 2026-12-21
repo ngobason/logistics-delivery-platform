@@ -1334,3 +1334,139 @@ Run during an approved operator window. Record date, reviewed revision, deployed
 | Publication / repository owner, frontend owner, security reviewer | Verify active `main` and `azure-v*` creation/update/deletion rulesets, required reviewers/CI and environment tag restrictions with no self-review, read-only fork PR, no secrets/write token on untrusted PR, private GHCR packages and pull-only VM access, action SHA pins, approved exact run/digest/manifest checksum. Obtain frontend dependency/CSP disposition, Core F06 exact candidate/deployed verification, AI pip/base image and OS advisory review. Record approvals separately before publication and VM rollout. |
 
 D4 source audit and local acceptance preparation cover the reviewed baseline and the demo logging remediation. New live security acceptance, exact image verification, publication/public release approval and D3/D5 workload/recovery acceptance remain pending. Coordinate the frontend findings through its owner, production hardening through Core and database/broker owners, and host/NSG/TLS/repository settings through the respective operators.
+
+## 14. D5.1 – Azure Blob artifact storage and D5.2 preparation
+
+### 14.1. Storage infrastructure and authorized access
+
+Review [the separate Terraform root](../../infra/terraform-storage/README.md) and [cloud deployment decision](../architecture/Cloud-Deployment-Decision.md) before provisioning. `logistics-stage-d-storage-rg` contains a single East Asia Standard LRS StorageV2 Hot account and two private containers. Its Terraform state is independent of the compute root. The Storage firewall allows only the approved public IPv4 egress of the operator workstation, with HTTPS/TLS 1.2 required, anonymous and Shared Key access disabled, and no trusted-service bypass. Use the existing SSH path for VM transfer and an interactive Entra Azure CLI session for Blob access. The VM is in the same region, where a public IP allowlist cannot authorize its direct Storage traffic. [Storage firewall limitations](https://learn.microsoft.com/en-us/azure/storage/common/storage-network-security-limitations)
+
+Provisioning, firewall changes, role assignment and live transfers require the approved D5.2 window, Azure owner, VM operator and database owner. Confirm actual subscription, region, globally unique account name, provider registration, policy, budget and restricted state directory. The Azure owner grants the existing uploader `Storage Blob Data Contributor` at the appropriate individual container scope and retrieval-only operators `Storage Blob Data Reader`. Role assignment commands and validation are in the Terraform README. Retire temporary grants or workstation IP changes through the approved access process. [Entra authorization](https://learn.microsoft.com/en-us/azure/storage/blobs/assign-azure-role-data-access)
+
+### 14.2. Protected operator workspace and artifact transfer
+
+Run the reviewed `infra/storage/artifacts.py` with Python 3.11+, Azure CLI and OpenSSH on the approved workstation. Use an encrypted, local NTFS or Linux filesystem supporting hard links. Create a new private workspace per operation outside the repository and synchronized folders. On Linux use `umask 077` and `mktemp -d` in a protected local directory. On Windows use an encrypted volume and verify the directory DACL before writing any artifact. Example from PowerShell, assuming the operator's profile is on an approved encrypted filesystem.
+
+```powershell
+$workspace = Join-Path $env:LOCALAPPDATA ('logistics-artifacts-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $workspace -ErrorAction Stop | Out-Null
+$operator = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+icacls $workspace /grant:r "${operator}:(OI)(CI)F" | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Workspace grant failed' }
+icacls $workspace /inheritance:r | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Workspace inheritance change failed' }
+icacls $workspace
+```
+
+Confirm the owner and ACL allow only the authorized operator and approved system administrators, and newly created files inherit that ACL. Use a canonical real directory without reparse points. On POSIX the tool checks workspace ownership and denies group/other access. Windows ACL verification is an operator prerequisite. Protect the Azure CLI configuration/cache and Terraform state, avoid shell tracing, `--debug`, transcripts and raw command logs. Use the existing authenticated Azure CLI session (`az login` if expired), verify the selected tenant/subscription privately, and set `$subscription` and `$account` to the reviewed storage-root values. The transfer tool explicitly uses `--auth-mode login` and discards raw Azure CLI diagnostics. It validates account, subscription, kind and artifact identity before executing the CLI. It uses a private temporary subdirectory, checks bytes and SHA-256, performs a conditional non-overwriting block blob upload, downloads the stored blob for readback verification, and publishes a verified download under a new local filename atomically. A failed transfer can leave a remotely committed blob after a timeout or failed readback. Use a fresh download and verify the existing approved identity before deciding to retry. Do not rename mismatched content to bypass verification.
+
+Backup names are derived from the UTC capture timestamp, SHA-256 and byte count as `backups/postgres/<YYYYMMDDTHHMMSSZ>/<sha256>-<bytes>.dump`. Record these values, the source environment, PostgreSQL/PostGIS version, approved release/schema revision and completion status in a separate protected operator record. Use the identity independently measured at the dump source for retrieval. Model names are `models/v2-mae/hgb-b-mae/<sha256>-<bytes>.joblib`, derived from the reviewed [inference configuration](../../apps/ai-eta/inference/config.py). The script accepts simple local `.dump` or `.joblib` filenames in the private workspace and derives the remote path itself. A different model requires the corresponding approved source revision. SHA-256 authenticates bytes against the independently approved identity. Preserve this record outside Blob Storage and restrict changes to it.
+
+### 14.3. PostgreSQL/PostGIS backup and off-VM transfer
+
+Perform a logical backup during an approved low-load window. Check free disk on VM and workstation (including temporary upload/readback copies) and confirm the operational PostgreSQL container, database and release with the database owner. Use the existing restricted SSH session on Ubuntu. In Bash, the following sequence selects exactly one running PostgreSQL container from the established cloud Compose project by label and creates a new private directory. It uses the database account already configured within that container and does not emit its password. Redirect diagnostics to the protected directory for inspection by the database owner if needed.
+
+```bash
+set -euo pipefail
+umask 077
+mapfile -t pg_ids < <(sudo docker ps --no-trunc \
+  --filter label=com.docker.compose.project=logistics-delivery-cloud \
+  --filter label=com.docker.compose.service=postgres --format '{{.ID}}')
+test "${#pg_ids[@]}" -eq 1
+pg="${pg_ids[0]}"
+backup_dir=$(mktemp -d /var/tmp/logistics-backup.XXXXXXXX)
+version=$(date -u +%Y%m%dT%H%M%SZ)
+printf 'Private staging directory: %s\nVersion: %s\n' "$backup_dir" "$version"
+sudo docker exec "$pg" sh -ec 'exec pg_dump --no-password --format=custom --username="$POSTGRES_USER" --dbname="$POSTGRES_DB"' \
+  > "$backup_dir/db.dump" 2> "$backup_dir/dump.log"
+sudo docker exec -i "$pg" pg_restore --list < "$backup_dir/db.dump" \
+  > /dev/null 2> "$backup_dir/archive.log"
+test -s "$backup_dir/db.dump"
+sha256sum < "$backup_dir/db.dump"
+stat -c 'Bytes: %s' "$backup_dir/db.dump"
+```
+
+Use the existing SSH host key trust and approved VM address. From the workstation's new private directory, confirm `db.dump` is absent and copy the exact VM file using SCP. `$vm`, `$remoteDir`, `$version`, `$sha` and `$bytes` are the approved SSH target, staging directory and independently recorded capture identity. Never copy the runtime env file or use PowerShell text redirection for the binary archive.
+
+```powershell
+if (Test-Path -LiteralPath (Join-Path $workspace 'db.dump')) { throw 'Destination exists' }
+scp "${vm}:${remoteDir}/db.dump" (Join-Path $workspace 'db.dump')
+if ($LASTEXITCODE -ne 0) { throw 'SCP failed' }
+python -B infra/storage/artifacts.py upload backup --account $account --subscription $subscription --workspace $workspace --file db.dump --version $version --sha256 $sha --size $bytes
+if ($LASTEXITCODE -ne 0) { throw 'Backup upload or readback failed' }
+python -B infra/storage/artifacts.py download backup --account $account --subscription $subscription --workspace $workspace --file restore.dump --version $version --sha256 $sha --size $bytes
+if ($LASTEXITCODE -ne 0) { throw 'Backup retrieval failed' }
+```
+
+Use the retrieved `restore.dump` for the isolated restore test. The custom dump covers a consistent logical snapshot of one PostgreSQL database, including schema, data and extension declarations. Cluster roles/passwords, server settings, WAL/PITR, Redis and RabbitMQ are separate recovery concerns. Keep controlled migration files and approved role/credential provisioning instructions available. Listing the archive confirms format readability. D5.2 must restore it and verify data/schema to establish recoverability.
+
+For D5.2, arrange a quiesced-writer test window with the database owner if exact source-to-restore counts are required. Capture the same aggregate queries used in §14.5 on the source before the dump, using `psql -X -v ON_ERROR_STOP=1` with `PGOPTIONS='-c default_transaction_read_only=on'` inside the identified PostgreSQL container, and keep the protected result with the backup identity. If writes continue during capture, compare known synthetic test records and schema checks against the dump's snapshot and document the timing instead of asserting count equality.
+
+### 14.4. Frozen AI ETA model
+
+Obtain the approved `v2-mae/hgb-b-mae` artifact from the trusted model owner or approved protected VM path. Copy it into a new private workstation directory as `frozen.joblib` using the same restricted access and SCP precautions. The current inference config specifies 815,539 bytes and SHA-256 `81b7f01f3c094598d4e6409161a6c0939ba580a3acd30f15b4e6f0265416e5e9`. The transfer tool compares against that configuration without executing or deserializing the model.
+
+```powershell
+python -B infra/storage/artifacts.py upload model --account $account --subscription $subscription --workspace $workspace --file frozen.joblib
+if ($LASTEXITCODE -ne 0) { throw 'Model upload or readback failed' }
+python -B infra/storage/artifacts.py download model --account $account --subscription $subscription --workspace $workspace --file retrieved.joblib
+if ($LASTEXITCODE -ne 0) { throw 'Model retrieval failed' }
+```
+
+For eventual VM recovery, create a fresh mode-0700 staging directory over SSH and SCP the retrieved model into that directory. Recheck `sha256sum` and `stat -c %s` on the VM against the independently approved inference config. The existing root-managed, read-only bind mount and UID 10001 access procedure (§10.1, §10.5 and §10.6) apply when separately approving a release. Stage a new protected versioned host path, preserving the deployed and rollback model paths. Verify `/readyz` in Shadow after authorized deployment.
+
+### 14.5. D5.2 isolated restore rehearsal (pending execution)
+
+Prefer a protected separate Linux Docker host/workstation with adequate disk and a trusted locally available `postgis/postgis:16-3.4` image matching the source's PostgreSQL/PostGIS version. A VM rehearsal requires explicit capacity and test-window approval. Transfer only the verified `restore.dump` to a fresh private directory on that host. Reconfirm the recorded SHA-256 and bytes after any transfer. Use a disposable Docker container with no networking, ports, Compose project, host mount or operational volume. Docker creates its own anonymous PostgreSQL volume and removes it when the isolated container stops. Local trust authentication is limited to this isolated test container. Keep logs (potentially containing database details) private. Set `approved_image` to the locally verified image ID, and `restore_file` to the verified unique file in the private workspace. Run the following in Bash after confirming backup identity and available space.
+
+```bash
+(
+set -euo pipefail
+umask 077
+test -s "$restore_file"
+test -n "$approved_image"
+test_dir=$(mktemp -d /var/tmp/logistics-restore.XXXXXXXX)
+printf 'Private restore diagnostics directory: %s\n' "$test_dir"
+cid=$(sudo docker run --detach --rm --pull=never --network none \
+  --label logistics.purpose=d5-isolated-restore \
+  --log-driver none -e POSTGRES_HOST_AUTH_METHOD=trust \
+  -e POSTGRES_USER=postgres -e POSTGRES_DB=postgres "$approved_image")
+trap 'sudo docker stop "$cid" > /dev/null 2>&1 || true' EXIT
+ready=false
+for attempt in $(seq 1 60); do
+  if sudo docker exec "$cid" sh -ec '[ "$(cat /proc/1/comm)" = postgres ] && pg_isready -U postgres -d postgres' > /dev/null 2>&1; then
+    ready=true
+    break
+  fi
+  sleep 2
+done
+test "$ready" = true
+sudo docker exec "$cid" createdb -U postgres --template=template0 restore_test \
+  > "$test_dir/create.log" 2>&1
+sudo docker exec -i "$cid" pg_restore -U postgres --dbname=restore_test \
+  --no-owner --no-acl --exit-on-error --single-transaction < "$restore_file" \
+  > "$test_dir/restore.log" 2>&1
+sudo docker exec "$cid" psql -X -U postgres -d restore_test -v ON_ERROR_STOP=1 -At \
+  -c "SELECT extversion FROM pg_extension WHERE extname='postgis';" \
+  -c 'SELECT count(*) FROM public.shipments;' \
+  -c 'SELECT count(*) FROM public.shipment_events;' \
+  -c 'SELECT count(*) FROM public.driver_location_history;' \
+  -c "SELECT count(*) FROM public.driver_location_history WHERE ST_SRID(location::geometry) <> 4326 OR GeometryType(location::geometry) <> 'POINT';" \
+  > "$test_dir/checks.log" 2>&1
+)
+```
+
+The container ID comes from the fresh `docker run`; all restore commands target that ID and the newly created `restore_test` database. Do not substitute a Compose service or operational database connection, use `--clean`, mount existing volumes or attach an existing network. Inspect the protected checks, compare expected counts and schema/migration objects for the recorded source snapshot, spatial extension and data checks (including representative synthetic shipment/GPS data and geometry/SRID checks), constraints/indexes and restore elapsed time. Use approved aggregates and record only pass/fail or safe counts in evidence. `pg_restore --no-owner --no-acl` intentionally exercises recovery into a disposable database with its own local role. An actual recovery requires separate role and permission restoration and validation. Stop the disposable container by its captured ID when verified or on failure (the EXIT trap covers normal shell exit). Confirm that the test container and anonymous volume have been removed before cleanup. Never restore into the operational database.
+
+### 14.6. Retention, cleanup and cost
+
+- Take a backup at least weekly while the demo environment is active, before material schema/release changes and before long deallocation. The database owner defines the recovery point and confirms the last verified backup remains within the 30-day window. For deallocation exceeding that window, obtain approval for extended retention or a protected independent retained copy before stopping. The lifecycle rule deletes only backup block blobs under `backups/postgres/` older than 30 days by modification time, including aged snapshots. Seven-day blob/container soft delete adds recovery time and billed bytes. Lifecycle processing is asynchronous, so regularly check age and capacity. [Azure lifecycle behavior](https://learn.microsoft.com/en-us/azure/storage/blobs/lifecycle-management-policy-faq)
+- Keep the approved model and rollback versions as long as referenced. Review the exact blob name, SHA-256 and size, release references, verified independent copy and deletion approval before removing an obsolete model or exceptional backup. The default cleanup mechanism for backups is the lifecycle policy. For an individually approved exceptional deletion, retrieve the current ETag using `az storage blob show --account-name $account --subscription $subscription --container-name $approvedContainer --name $approvedBlob --auth-mode login --query properties.etag -o tsv` in the protected session and confirm the identity. Use `az storage blob delete` with the same exact account/container/name, `--auth-mode login --if-match $approvedEtag --only-show-errors --output none` only after approval. Avoid batch deletion, wildcard paths, container/account deletion and permanent-delete options. Soft-deleted blobs can be recovered during the seven-day window by the authorized owner. [Blob CLI](https://learn.microsoft.com/en-us/cli/azure/storage/blob) · [Soft delete](https://learn.microsoft.com/en-us/azure/storage/blobs/soft-delete-blob-overview)
+- After successful verified upload/readback and retrieval, clear unnecessary workstation and VM staging files by their exact paths, including partial files, restricted diagnostics and isolated restore logs. Review the retained recovery copy and operational record before clearing a dump. Remove empty staging directories explicitly. Use encrypted local storage throughout, restrict logs and shell history, and never publish backups, model bytes, credentials, raw CLI/Docker output, full SQL or row payloads in Git or CI evidence.
+- Reserve USD 2/month for initial demo artifact storage. At an illustrative USD 0.03/GiB-month, six retained 1 GiB backups cost USD 0.18/month of capacity and forty cost USD 1.20/month. Account for soft-deleted copies, read/write/list operations and transferred bytes (including VM-to-workstation SCP and upload readback). Azure's lifecycle policy has no separate fee. Confirm current East Asia pricing and actual charges before and during D5.2. The preexisting USD 25.25–29.45/month basic infrastructure estimate plus USD 2 gives USD 27.25–31.45 before remaining traffic, disk, registry and monitoring costs. Compare the total against NFR11 (USD 45/month) and available credit. [Official Blob pricing](https://azure.microsoft.com/en-us/pricing/details/storage/blobs/) · [Lifecycle billing](https://learn.microsoft.com/en-us/azure/storage/blobs/lifecycle-management-overview)
+
+For example, after the backup and restore checks have been accepted, a VM operator can remove the exact generated dump and its two diagnostic files with `rm -- "$backup_dir/db.dump" "$backup_dir/dump.log" "$backup_dir/archive.log"`, then `rmdir -- "$backup_dir"` after confirming the directory is empty. On Windows, use `Remove-Item -LiteralPath (Join-Path $workspace 'db.dump')` and the equivalent for the specific retrieved copy, then remove the directory without recursion after confirming it is empty. Inspect any abandoned `transfer-*` subdirectory from a forcibly interrupted process and remove only its known staging files. Do not reuse or clean a directory containing an active transfer or another operator's artifacts.
+
+### 14.7. Local and live acceptance evidence
+
+Local verification uses the Terraform README commands and `python -B -m unittest discover -s infra/storage -p 'test_*.py' -v` with synthetic bytes and a fake Blob service. During D5.2, record an approved storage-only plan and independently verify the effective account kind/SKU, TLS, firewall and private container settings, Shared Key disabled, scoped RBAC and lifecycle/soft-delete settings. Verify login-based upload/download from an allowed external IP and rejection from an unapproved IP, rejection of anonymous and unauthorized principals, correct artifact identity and collision rejection for an existing exact blob name. Record the backup timestamp, size/checksum, validated download, isolated restore results and timing, model checksum/readiness evidence when deployed under separate approval, cleanup criteria and measured costs. D5.1 is local preparation. Azure resource provisioning, live Blob transfer, recovery and NFR acceptance remain pending.
