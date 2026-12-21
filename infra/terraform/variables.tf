@@ -78,9 +78,16 @@ variable "enable_http_ingress" {
 }
 
 variable "enable_https_ingress" {
-  description = "Allow public TCP 443 for HTTPS ingress."
+  description = "Allow TCP 443 from the source selected by https_admin_only."
   type        = bool
   default     = false
+  nullable    = false
+}
+
+variable "https_admin_only" {
+  description = "Restrict enabled HTTPS to admin_ssh_cidr. Disable only after public release approval."
+  type        = bool
+  default     = true
   nullable    = false
 }
 

@@ -464,6 +464,408 @@ Demo driver được chuẩn bị bằng SQL có giới hạn phạm vi, sau khi
 
 Kết quả nghiệm thu chỉ áp dụng cho private Rule ETA runtime và Mock Notification. AI Shadow runtime, HTTPS công khai, live notification provider, backup/restore và NFR dưới tải thực tế chưa được nghiệm thu. Recovery test thực hiện khi stack không có workload đang xử lý.
 
+### 10.3. HTTPS giới hạn trên Azure VM (D2.5)
+
+Thực hiện trong cửa sổ đã được phê duyệt. Giữ SSH `/32`, tunnel và project `logistics-delivery-cloud`. Nginx host kết thúc TLS, chuyển web tới `127.0.0.1:5173` và `/api/` trực tiếp tới Core qua bridge `https-edge`. Không công bố cổng Core. Với Shadow, giữ các lớp AI hiện có và thêm `compose.https.yaml` ngay trước `compose.cloud.yaml`. Ví dụ dưới đây dùng stack Rule.
+
+**Bridge và làm mới upstream.** Kiểm tra `ip -4 route`, tuyến VNet/VPN và dải Docker network. Chọn subnet RFC1918 không chồng lấn và hai IP khác nhau cho gateway và Core. Điền ba biến bridge trong tệp runtime được bảo vệ. Để `CLOUD_HTTPS_GATEWAY_VERIFIED` trống. Dùng cùng hàm dưới đây cho mọi lần tạo lại Core, kể cả quay lui. Khởi động lại frontend để Nginx phân giải IP mới của Core, rồi kiểm tra API qua frontend. Dừng quy trình nếu probe thất bại.
+
+```bash
+base=(sudo env LOGIN_TRUSTED_PROXY_IP= docker compose \
+  --env-file /etc/logistics-delivery/cloud.env -p logistics-delivery-cloud \
+  -f compose.yaml -f compose.gps.yaml -f compose.notification.yaml)
+https=("${base[@]}" -f compose.https.yaml -f compose.cloud.yaml)
+private=("${base[@]}" -f compose.cloud.yaml)
+
+refresh_core_path() {
+  "$@" config --quiet || return 1
+  "$@" up -d --no-deps --no-build --pull never --wait --wait-timeout 60 core-api || return 1
+  "$@" restart frontend || return 1
+  curl --noproxy '*' --fail --silent --show-error --retry 6 --retry-delay 1 \
+    --retry-all-errors --max-time 4 http://127.0.0.1:5173/api/v1/health >/dev/null
+}
+
+refresh_core_path "${https[@]}" || exit 1
+```
+
+**Kích hoạt site Nginx.** Cài Nginx, Certbot và dnsutils khi TCP 80/443 trên NSG còn đóng. Cài mỗi bản site mới vào tệp riêng, giữ tệp của site đang hoạt động để quay lui. Hàm sau gỡ symlink mặc định của Ubuntu trước khi chạy `nginx -t` và khôi phục cả hai symlink nếu kích hoạt thất bại.
+
+```bash
+activate_cloud_site() (
+  set -u
+  local candidate="$1" site=/etc/nginx/sites-enabled/logistics-cloud.conf
+  local packaged=/etc/nginx/sites-enabled/default old_site='' old_default=''
+  local was_active=0 reload_attempted=0 packaged_target
+
+  sudo test -f "$candidate" || exit 1
+  if sudo test -L "$site"; then
+    old_site=$(sudo readlink -- "$site") || exit 1
+  elif sudo test -e "$site"; then
+    printf '%s\n' 'Existing cloud site is not a symlink' >&2
+    exit 1
+  fi
+  if sudo test -L "$packaged"; then
+    old_default=$(sudo readlink -- "$packaged") || exit 1
+    packaged_target=$(sudo readlink -f -- "$packaged") || exit 1
+    if [ "$packaged_target" != /etc/nginx/sites-available/default ]; then
+      printf '%s\n' 'Unexpected default site; review it before activation' >&2
+      exit 1
+    fi
+  elif sudo test -e "$packaged"; then
+    printf '%s\n' 'Existing default site is not a symlink' >&2
+    exit 1
+  fi
+  if sudo systemctl is-active --quiet nginx; then was_active=1; fi
+
+  restore_link() {
+    if [ -n "$2" ]; then sudo ln -sfn -- "$2" "$1"; else sudo rm -f -- "$1"; fi
+  }
+
+  restore_on_failure() {
+    rc=$?
+    trap - EXIT
+    if [ "$rc" -ne 0 ]; then
+      restored=1
+      restore_link "$site" "$old_site" || restored=0
+      restore_link "$packaged" "$old_default" || restored=0
+      if [ "$restored" = 0 ]; then
+        printf '%s\n' 'Nginx rollback failed; verify enabled sites before restarting' >&2
+        exit 1
+      fi
+      if [ "$reload_attempted" = 1 ]; then
+        sudo nginx -t && sudo systemctl reload nginx ||
+          printf '%s\n' 'Previous site restored on disk; confirm Nginx service state' >&2
+      fi
+    fi
+    exit "$rc"
+  }
+
+  trap restore_on_failure EXIT
+  if [ -n "$old_default" ]; then sudo unlink -- "$packaged" || exit 1; fi
+  sudo ln -sfn -- "$candidate" "$site" || exit 1
+  sudo nginx -t || exit 1
+  if [ "$was_active" = 1 ]; then
+    reload_attempted=1
+    sudo systemctl reload nginx || exit 1
+  else
+    sudo systemctl start nginx || exit 1
+  fi
+)
+
+sudo install -d -m 0755 /var/www/logistics-acme/.well-known/acme-challenge || exit 1
+sudo install -m 0644 infra/nginx/cloud-http.conf /etc/nginx/sites-available/logistics-cloud.http.conf || exit 1
+activate_cloud_site /etc/nginx/sites-available/logistics-cloud.http.conf || exit 1
+```
+
+**Lập plan ingress trên PowerShell.** Dùng thư mục Terraform của VM đã triển khai, state hiện hữu và tệp tfvars được bảo vệ. Thư mục lưu plan phải tồn tại ngoài repository và có ACL giới hạn. Chọn `AcmeOnly` để mở 80 và đóng 443, `AdminHttps` để mở 443 cho quản trị viên, hoặc `Closed` để đóng cả hai. Tạo và duyệt riêng từng saved plan. Đoạn dưới không áp dụng plan.
+
+```powershell
+function New-D25IngressPlan {
+    param(
+        [Parameter(Mandatory)][ValidateSet('AcmeOnly', 'AdminHttps', 'Closed')][string]$Phase,
+        [Parameter(Mandatory)][string]$Tfvars,
+        [Parameter(Mandatory)][string]$PlanDirectory,
+        [string]$AdminHttpsSshTarget
+    )
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $root = (Resolve-Path -LiteralPath 'infra/terraform').Path
+    $state = Join-Path $root 'terraform.tfstate'
+    if (-not (Test-Path -LiteralPath $state -PathType Leaf)) { throw 'Existing deployment state is required.' }
+    $tfvarsPath = (Resolve-Path -LiteralPath $Tfvars).Path
+    $protectedDir = (Resolve-Path -LiteralPath $PlanDirectory).Path
+    if (-not (Test-Path -LiteralPath $tfvarsPath -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $protectedDir -PathType Container)) {
+        throw 'Use an existing protected tfvars file and plan directory.'
+    }
+    $repo = (Resolve-Path -LiteralPath '.').Path.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    $planDir = $protectedDir.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    if ($planDir.StartsWith($repo, [StringComparison]::OrdinalIgnoreCase)) {
+        throw 'The protected plan directory must be outside the repository.'
+    }
+
+    if ($Phase -eq 'AdminHttps') {
+        if ($AdminHttpsSshTarget -cnotmatch '^(?:[A-Za-z0-9._][A-Za-z0-9._-]*@)?logistics-delivery-platform\.eastasia\.cloudapp\.azure\.com$') {
+            throw 'Provide the canonical Azure SSH hostname, optionally prefixed with the VM user.'
+        }
+        $receipt = @(& ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -n -- $AdminHttpsSshTarget `
+            'sudo -n /etc/letsencrypt/renewal-hooks/deploy/logistics-reload-nginx --verify' 2>$null)
+        if ($LASTEXITCODE -ne 0 -or $receipt.Count -ne 1 -or $receipt[0] -cne 'D25_RENEWAL_HOOK_VERIFIED') {
+            throw 'AdminHttps blocked: fresh deploy-hook validation and reload evidence is required.'
+        }
+    }
+
+    $stateAddresses = @(& terraform "-chdir=$root" state list 2>$null)
+    if ($LASTEXITCODE -ne 0 -or $stateAddresses -cnotcontains 'azurerm_network_security_group.app' -or
+        $stateAddresses -cnotcontains 'azurerm_linux_virtual_machine.app') {
+        throw 'State does not contain the expected NSG and VM.'
+    }
+
+    $http = ($Phase -ne 'Closed').ToString().ToLowerInvariant()
+    $https = ($Phase -eq 'AdminHttps').ToString().ToLowerInvariant()
+    $planPath = Join-Path $protectedDir ("d25-{0}-{1}.tfplan" -f $Phase, [guid]::NewGuid())
+    $planArgs = @(
+        "-chdir=$root", 'plan', '-input=false', '-detailed-exitcode', '-no-color',
+        "-var-file=$tfvarsPath", "-out=$planPath", "-var=enable_http_ingress=$http",
+        "-var=enable_https_ingress=$https", '-var=https_admin_only=true'
+    )
+    & terraform @planArgs *> "$planPath.log"
+    if ($LASTEXITCODE -notin 0, 2) { throw 'Terraform plan failed; inspect the protected log.' }
+
+    $json = @(& terraform "-chdir=$root" show -json $planPath 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read the saved plan.' }
+    $plan = ($json -join [Environment]::NewLine) | ConvertFrom-Json
+    $changes = @($plan.resource_changes | Where-Object { ($_.change.actions -join ',') -ne 'no-op' })
+    if ($plan.errored -or $plan.complete -ne $true -or ($changes.Count -gt 0 -and $plan.applyable -ne $true) -or
+        $changes.Count -gt 1 -or @($plan.resource_drift | Where-Object { $_ }).Count -gt 0 -or
+        ($changes.Count -eq 1 -and ($changes[0].address -cne 'azurerm_network_security_group.app' -or
+         ($changes[0].change.actions -join ',') -ne 'update'))) {
+        throw 'Only a complete in-place NSG update or no-op is permitted.'
+    }
+    if ($changes.Count -eq 1) {
+        $change = $changes[0].change
+        foreach ($property in $change.before.PSObject.Properties) {
+            if ($property.Name -eq 'security_rule') { continue }
+            $afterValue = $change.after.PSObject.Properties[$property.Name].Value
+            if ((ConvertTo-Json -InputObject $property.Value -Depth 20 -Compress) -cne
+                (ConvertTo-Json -InputObject $afterValue -Depth 20 -Compress)) {
+                throw 'An NSG setting other than security rules changed; review the protected plan.'
+            }
+        }
+        $webRules = @('PublicHttp', 'DenyOtherHttp', 'PublicHttps', 'DenyOtherHttps')
+        $beforeOther = @($change.before.security_rule | Where-Object { $_.name -notin $webRules } | Sort-Object name)
+        $afterOther = @($change.after.security_rule | Where-Object { $_.name -notin $webRules } | Sort-Object name)
+        if ((ConvertTo-Json -InputObject $beforeOther -Depth 20 -Compress) -cne
+            (ConvertTo-Json -InputObject $afterOther -Depth 20 -Compress)) {
+            throw 'Existing non-web NSG rules changed; review the protected plan.'
+        }
+    }
+    Write-Host "Saved $Phase plan for separate review: $planPath"
+}
+```
+
+Chạy `New-D25IngressPlan` với phase và đường dẫn đã xác nhận. Riêng `AdminHttps` cần thêm `-AdminHttpsSshTarget` là đích quản trị VM có host key đã kiểm tra và quyền `sudo -n` cho trình xác minh đã cài. Hàm yêu cầu bằng chứng mới qua phiên SSH này trước khi lập plan. Kết quả đã lưu, hook bị bỏ qua, hoặc dry-run/hook thất bại đều không cho qua. Review plan và log trong thư mục được bảo vệ, gồm source, priority, SSH và các rule deny. Nếu bước kiểm tra báo lỗi, không dùng plan đó. Chỉ sau quyết định riêng mới áp dụng đúng plan đã duyệt. Không in JSON hoặc secrets của plan vào log chia sẻ.
+
+**Cấp chứng chỉ trước khi mở 443.** Sau khi site HTTP challenge-only đã hoạt động, xác minh DNS A trỏ đúng IPv4 và không có AAAA ngoài cấu hình. Chỉ tiếp tục sau khi plan `AcmeOnly` đã được duyệt và thực hiện. Kiểm tra một tệp ACME mẫu qua HTTP từ ngoài mạng rồi gỡ tệp. Dry-run phải thành công trước khi yêu cầu chứng chỉ production.
+
+```bash
+fqdn=logistics-delivery-platform.eastasia.cloudapp.azure.com
+dig +short A "$fqdn"
+dig +short AAAA "$fqdn"
+
+issue_cloud_certificate() {
+  sudo certbot certonly --webroot -w /var/www/logistics-acme --cert-name "$fqdn" -d "$fqdn" \
+    --dry-run || return 1
+  sudo certbot certonly --webroot -w /var/www/logistics-acme --cert-name "$fqdn" -d "$fqdn"
+}
+
+issue_cloud_certificate || exit 1
+```
+
+**Render và kích hoạt TLS.** Chuẩn bị log vòng đời của Nginx master trên VM trước khi kích hoạt TLS. Tạo thư mục bằng `sudo install -d -o root -g root -m 0700 /var/log/nginx/logistics-reload`. Sao lưu `/etc/nginx/nginx.conf` và thêm `error_log /var/log/nginx/logistics-reload/master.log notice;` ở cấp main, bên ngoài `http`. Giữ cấu hình error log hiện tại trong `http` để log riêng chỉ theo dõi master. Chạy `sudo nginx -t` trước khi kích hoạt site và khôi phục bản sao nếu kiểm tra lỗi. Site activation bên dưới nạp cấu hình log cùng site TLS. Sắp xếp đổi cấu hình, reload thủ công và xoay log riêng vào thời điểm hook không chạy.
+
+Export riêng các giá trị IP đã kiểm tra, không `source` tệp chứa secrets. Đặt `HTTPS_ADMIN_CIDR` đúng bằng `admin_ssh_cidr` đã được phê duyệt.
+
+```bash
+export CLOUD_HTTPS_SUBNET CLOUD_HTTPS_GATEWAY CLOUD_HTTPS_CORE_IP HTTPS_ADMIN_CIDR
+rendered=$(mktemp) || exit 1
+if python3 - "$rendered" <<'PY'
+from ipaddress import IPv4Address, IPv4Network
+from pathlib import Path
+import os
+import sys
+
+try:
+    subnet = IPv4Network(os.environ["CLOUD_HTTPS_SUBNET"])
+    gateway = IPv4Address(os.environ["CLOUD_HTTPS_GATEWAY"])
+    core = IPv4Address(os.environ["CLOUD_HTTPS_CORE_IP"])
+    admin = IPv4Network(os.environ["HTTPS_ADMIN_CIDR"])
+    if (admin.prefixlen != 32 or gateway == core or
+            any(ip not in subnet or ip in (subnet.network_address, subnet.broadcast_address)
+                for ip in (gateway, core))):
+        raise ValueError
+except (KeyError, ValueError):
+    sys.exit("Invalid bridge IPv4 settings or administrator /32")
+
+site = Path("infra/nginx/cloud-https.conf.template").read_text()
+for key, value in (("CLOUD_HTTPS_GATEWAY", gateway), ("CLOUD_HTTPS_CORE_IP", core),
+                   ("HTTPS_ADMIN_CIDR", admin)):
+    site = site.replace("${" + key + "}", str(value))
+Path(sys.argv[1]).write_text(site)
+PY
+then
+  site="/etc/nginx/sites-available/logistics-cloud.https.${rendered##*.}.conf"
+  sudo install -m 0644 "$rendered" "$site" || { rm -f -- "$rendered"; exit 1; }
+else
+  rm -f -- "$rendered"
+  exit 1
+fi
+rm -f -- "$rendered" || exit 1
+activate_cloud_site "$site" || exit 1
+sudo install -m 0755 infra/nginx/reload-after-renewal.sh \
+  /etc/letsencrypt/renewal-hooks/deploy/logistics-reload-nginx || exit 1
+sudo systemctl enable --now certbot.timer || exit 1
+sudo systemctl list-timers --all certbot.timer || exit 1
+```
+
+Trình xác minh chạy `certbot renew --dry-run --run-deploy-hooks` với đúng tên chứng chỉ. Mỗi lần chạy tạo thư mục mới dưới `/run` chỉ root truy cập. Sau `nginx -t`, hook ghi nhận PID và thời điểm bắt đầu của master và thế hệ worker hiện tại. Trong cửa sổ 15 giây, hook đối chiếu log mới của chính master với các worker mới đang chạy. Master phải ghi nhận reconfigure và khởi động cả thế hệ worker mới. Worker cũ đang đóng kết nối SSE có thể tiếp tục drain. Master đổi, reload bị từ chối, thiếu bằng chứng hoặc hết thời gian đều chặn gate.
+
+Hook còn mở kết nối TLS mới đến `127.0.0.1:443` với SNI và xác minh hostname, chuỗi tin cậy và chứng chỉ leaf khớp `cert.pem` của lineage. Dry-run dùng chứng chỉ hiện hành. Hook chỉ ghi `nginx-reload-confirmed` và `tls-peer-ok` sau khi cả hai kiểm tra đạt. Receipt phải là file thường chỉ root truy cập và có đúng một chuỗi kết quả cho lần chạy hiện tại. Hàm `AdminHttps` tự chạy gate này. Trước khi mở 443, xác nhận trên Ubuntu bằng `sudo /etc/letsencrypt/renewal-hooks/deploy/logistics-reload-nginx --verify`. Chỉ lập plan khi lần kiểm tra mới trả về `D25_RENEWAL_HOOK_VERIFIED`.
+
+**Kiểm tra khi NSG 443 còn đóng.** Probe từ VM với đúng hostname. Health route chỉ dùng qua đường nội bộ. HTTP giữ challenge và redirect cố định cho authority hợp lệ.
+
+```bash
+tls_code() {
+  curl --noproxy '*' --silent --show-error --max-time 5 \
+    --resolve "$fqdn:443:127.0.0.1" -o /dev/null -w '%{http_code}' "$@"
+}
+[ "$(tls_code "https://$fqdn/")" = 200 ] || exit 1
+[ "$(tls_code "https://$fqdn/api/v1/shipments?limit=1")" = 401 ] || exit 1
+for path in /health /health/db /api/v1/health; do
+  [ "$(tls_code "https://$fqdn$path")" = 404 ] || exit 1
+done
+[ "$(tls_code -H 'Host:' "https://$fqdn/")" = 400 ] || exit 1
+[ "$(tls_code -H "Host: $fqdn:8443" "https://$fqdn/")" = 400 ] || exit 1
+[ "$(tls_code --request-target "https://$fqdn/" -H 'Host: other.invalid' "https://$fqdn/")" = 400 ] || exit 1
+[ "$(tls_code --request-target "https://$fqdn:8443/" "https://$fqdn/")" = 421 ] || exit 1
+redirect=$(curl --noproxy '*' --silent --show-error --max-time 5 --resolve "$fqdn:80:127.0.0.1" \
+  -o /dev/null -w '%{http_code} %{redirect_url}' "http://$fqdn/?d25=probe") || exit 1
+[ "$redirect" = "308 https://$fqdn/?d25=probe" ] || exit 1
+
+ip -4 route get "$CLOUD_HTTPS_CORE_IP" || exit 1
+curl --noproxy '*' --fail --interface "$CLOUD_HTTPS_GATEWAY" \
+  "http://$CLOUD_HTTPS_CORE_IP:3000/health" || exit 1
+core_id=$("${https[@]}" ps -q core-api) || exit 1
+core_pid=$(sudo docker inspect --format '{{.State.Pid}}' "$core_id") || exit 1
+sudo nsenter -t "$core_pid" -n ss -Hnt state established '( sport = :3000 )'
+```
+
+Chạy `ss` khi SSE tổng hợp qua HTTPS đang mở và xác nhận peer Core đúng gateway. Nếu dùng quan sát SYN thay thế, chỉ lọc cổng 3000 và không ghi payload. Sau khi xác minh peer **và phê duyệt bật tin cậy**, đặt đúng giá trị `CLOUD_HTTPS_GATEWAY_VERIFIED=1` trong tệp runtime rồi chạy `refresh_core_path "${https[@]}" || exit 1`. Mọi giá trị khác đều giữ trust trống. Xác minh header giả mạo không đổi IP bucket, login và SSE giữ hành vi cũ, browser tải SPA và CSP chặn tile/routing bên ngoài. Không in token, header xác thực hoặc snapshot vào log.
+
+**Kiểm thử qua NSG giới hạn.** Chỉ chạy hàm lập plan `AdminHttps` sau khi kiểm tra loopback đạt. Duyệt plan nếu gate renewal thành công. Kiểm tra chứng chỉ và redirect từ IP quản trị, và xác nhận IP ngoài allowlist không truy cập được 443. Giữ 80 cho ACME và lên lịch VM hoạt động trước kỳ gia hạn. Mở HTTPS cho Internet hoặc bỏ ACL Nginx cần quyết định phát hành riêng.
+
+**Quay lui bảo mật.** Chọn `Closed` để bỏ edge hoặc `AcmeOnly` để giữ HTTP-01. Dừng edge ngay để cắt HTTPS/SSE đang mở, vì NSG có trạng thái kết nối. Tắt timer, dừng Certbot đang chạy và gỡ hook reload trước khi đổi site. Sau đó xác minh cấu hình trên đĩa và cổng thực tế trước khi bỏ bridge. Tạo và duyệt riêng plan NSG tương ứng. `Closed` đóng cả hai cổng. `AcmeOnly` chỉ giữ 80. Không dùng plan cũ để quay lui.
+
+```bash
+rollback_mode=Closed # hoặc AcmeOnly
+enabled=/etc/nginx/sites-enabled
+edge_site="$enabled/logistics-cloud.conf"
+challenge_site=/etc/nginx/sites-available/logistics-cloud.http.conf
+deploy_hook=/etc/letsencrypt/renewal-hooks/deploy/logistics-reload-nginx
+
+verify_no_tls_sockets() {
+  local live_tls tls_listener
+  live_tls=$(sudo ss -Htn state established '( sport = :443 )') || return 1
+  tls_listener=$(sudo ss -Hltn '( sport = :443 )') || return 1
+  [ -z "$live_tls" ] && [ -z "$tls_listener" ]
+}
+
+verify_edge_disk() {
+  local sites effective
+  sites=$(sudo find "$enabled" -mindepth 1 -maxdepth 1 -printf '%f\n') || return 1
+  sudo test ! -e "$deploy_hook" && sudo test ! -L "$deploy_hook" || return 1
+  case "$rollback_mode" in
+    Closed) [ -z "$sites" ] || return 1 ;;
+    AcmeOnly)
+      [ "$sites" = logistics-cloud.conf ] && sudo test -L "$edge_site" &&
+        [ "$(sudo readlink -f -- "$edge_site")" = "$challenge_site" ] &&
+        sudo cmp -s -- infra/nginx/cloud-http.conf "$challenge_site" || return 1 ;;
+    *) return 1 ;;
+  esac
+  effective=$(sudo nginx -T) || return 1
+  printf '%s\n' "$effective" | awk -v mode="$rollback_mode" '
+    { sub(/#.*/, ""); config = config " " $0 }
+    END {
+      while (match(config, /(^|[;{}])[[:space:]]*listen[[:space:]]+[^;]*;/)) {
+        directive = substr(config, RSTART, RLENGTH)
+        config = substr(config, RSTART + RLENGTH - 1)
+        sub(/^[;{}]?[[:space:]]*/, "", directive)
+        gsub(/[[:space:]]+/, " ", directive)
+        if (directive != "listen 80;" && directive != "listen 80 default_server;") exit 1
+        count++
+      }
+      exit (count != (mode == "Closed" ? 0 : 2))
+    }'
+}
+
+verify_acme_webroot() {
+  local renewal=/etc/letsencrypt/renewal cli=/etc/letsencrypt/cli.ini other_hooks lineages
+  lineages=$(sudo find "$renewal" -maxdepth 1 -name '*.conf' -printf '%f\n') || return 1
+  [ "$lineages" = logistics-delivery-platform.eastasia.cloudapp.azure.com.conf ] || return 1
+  other_hooks=$(sudo find -L /etc/letsencrypt/renewal-hooks -type f -perm /111 -print -quit) || return 1
+  [ -z "$other_hooks" ] || return 1
+  if ! sudo test -e "$cli"; then cli=/dev/null; fi
+  sudo awk '
+    /^[[:space:]]*(pre|post|renew|deploy)[_-]hook[[:space:]]*=/ { exit 1 }
+    /^[[:space:]]*installer[[:space:]]*=/ && !/=[[:space:]]*(None)?[[:space:]]*$/ { exit 1 }
+    /^[[:space:]]*authenticator[[:space:]]*=/ {
+      if (FILENAME != ARGV[1] || $0 !~ /=[[:space:]]*webroot[[:space:]]*$/) exit 1
+      webroot++
+    }
+    END { if (webroot != 1) exit 1 }
+  ' "$renewal/$lineages" "$cli"
+}
+
+verify_edge_rollback() {
+  local listeners
+  verify_edge_disk && verify_no_tls_sockets || return 1
+  listeners=$(sudo ss -Hltn '( sport = :80 )') || return 1
+  if [ "$rollback_mode" = Closed ]; then
+    [ -z "$listeners" ] &&
+      [ "$(sudo systemctl is-enabled nginx.service 2>/dev/null)" = disabled ] &&
+      [ "$(sudo systemctl is-active nginx.service 2>/dev/null)" = inactive ] &&
+      [ "$(sudo systemctl is-enabled certbot.timer 2>/dev/null)" = disabled ] &&
+      [ "$(sudo systemctl is-active certbot.timer 2>/dev/null)" = inactive ] &&
+      [ "$(sudo systemctl is-active certbot.service 2>/dev/null)" = inactive ] || return 1
+  else
+    verify_acme_webroot && [ -n "$listeners" ] &&
+      [ "$(sudo systemctl is-enabled nginx.service 2>/dev/null)" = enabled ] &&
+      [ "$(sudo systemctl is-enabled certbot.timer 2>/dev/null)" = enabled ] &&
+      sudo systemctl is-active --quiet nginx.service &&
+      sudo systemctl is-active --quiet certbot.timer || return 1
+    [ "$(curl --noproxy '*' --silent --show-error --max-time 5 -o /dev/null -w '%{http_code}' \
+      --resolve logistics-delivery-platform.eastasia.cloudapp.azure.com:80:127.0.0.1 \
+      http://logistics-delivery-platform.eastasia.cloudapp.azure.com/)" = 404 ] || return 1
+  fi
+  curl --noproxy '*' --fail --silent --show-error --max-time 5 \
+    http://127.0.0.1:5173/api/v1/health >/dev/null
+}
+
+rollback_cloud_edge() {
+  case "$rollback_mode" in Closed|AcmeOnly) ;; *) return 1 ;; esac
+  if sudo systemctl is-active --quiet nginx; then
+    sudo systemctl kill --kill-whom=all --signal=SIGTERM nginx.service || return 1
+  fi
+  sudo systemctl disable --now nginx.service || return 1
+  verify_no_tls_sockets || return 1
+  sudo systemctl disable --now certbot.timer || return 1
+  sudo systemctl stop certbot.service || return 1
+  sudo rm -f -- "$deploy_hook" || return 1
+  if sudo test -L "$edge_site"; then
+    sudo unlink -- "$edge_site" || return 1
+  elif sudo test -e "$edge_site"; then
+    return 1
+  fi
+
+  if [ "$rollback_mode" = AcmeOnly ]; then
+    sudo install -m 0644 infra/nginx/cloud-http.conf "$challenge_site" || return 1
+    sudo ln -s -- "$challenge_site" "$edge_site" || return 1
+    verify_acme_webroot || return 1
+  fi
+  verify_edge_disk || return 1
+  if [ "$rollback_mode" = AcmeOnly ]; then
+    sudo systemctl enable --now nginx.service || return 1
+    sudo systemctl enable --now certbot.timer || return 1
+  fi
+  refresh_core_path "${private[@]}" || return 1
+  verify_edge_rollback
+}
+
+rollback_cloud_edge || exit 1
+```
+
+`Closed` để Nginx và timer tắt cả khi boot. `AcmeOnly` chỉ bật lại site HTTP challenge-only và timer cho webroot. Cả hai gỡ hook reload và TLS site đang bật trước khi bỏ bridge. Không cài lại TLS site hoặc hook bằng job khởi động. Sau lần reboot được phê duyệt, nạp lại các hàm kiểm tra với đúng `rollback_mode` và chạy riêng `verify_edge_rollback`. Không chạy lại hàm sửa cấu hình để chứng minh cấu hình đã tồn tại qua reboot. Kiểm tra private API qua SSH tunnel. Giữ nguyên project, volume và broker. Không dùng `down -v` trong quy trình quay lui.
+
 ## 11. Kiểm tra tự động qua CI
 
 Workflow `.github/workflows/ci.yml` sử dụng GitHub Actions trên Pull Request và thực thi:

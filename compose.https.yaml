@@ -1,0 +1,31 @@
+# Use before compose.cloud.yaml in the private Rule or Shadow configuration.
+services:
+  core-api:
+    environment:
+      LOGIN_TRUSTED_PROXY_IP: ""
+      CLOUD_HTTPS_GATEWAY: "${CLOUD_HTTPS_GATEWAY:?Set CLOUD_HTTPS_GATEWAY}"
+      CLOUD_HTTPS_GATEWAY_VERIFIED: "${CLOUD_HTTPS_GATEWAY_VERIFIED:-}"
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export LOGIN_TRUSTED_PROXY_IP=""
+        if [ "$${CLOUD_HTTPS_GATEWAY_VERIFIED:-}" = 1 ]; then
+          export LOGIN_TRUSTED_PROXY_IP="$${CLOUD_HTTPS_GATEWAY:?Set CLOUD_HTTPS_GATEWAY}"
+        fi
+        exec "$$@"
+      - --
+    networks:
+      default:
+        gw_priority: 1
+      https-edge:
+        ipv4_address: "${CLOUD_HTTPS_CORE_IP:?Set CLOUD_HTTPS_CORE_IP}"
+
+networks:
+  https-edge:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: "${CLOUD_HTTPS_SUBNET:?Set CLOUD_HTTPS_SUBNET}"
+          gateway: "${CLOUD_HTTPS_GATEWAY:?Set CLOUD_HTTPS_GATEWAY}"

@@ -7,4 +7,5 @@ os_disk_size_gib     = 64
 public_ip_dns_label  = "logistics-stage-d-example"
 enable_http_ingress  = false
 enable_https_ingress = false
+https_admin_only     = true
 admin_username       = "logisticsops"

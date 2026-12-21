@@ -72,6 +72,18 @@ resource "azurerm_network_security_group" "app" {
   }
 
   security_rule {
+    name                       = "DenyOtherHttp"
+    priority                   = 125
+    direction                  = "Inbound"
+    access                     = "Deny"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "80"
+    source_address_prefix      = "*"
+    destination_address_prefix = "*"
+  }
+
+  security_rule {
     name                       = "PublicHttps"
     priority                   = 130
     direction                  = "Inbound"
@@ -79,7 +91,20 @@ resource "azurerm_network_security_group" "app" {
     protocol                   = "Tcp"
     source_port_range          = "*"
     destination_port_range     = "443"
-    source_address_prefix      = "Internet"
+    source_address_prefix      = (var.enable_https_ingress && var.https_admin_only) ? var.admin_ssh_cidr : "Internet"
+    destination_address_prefix = "*"
+  }
+
+  # Override Azure's default VNet allow for HTTPS outside the selected scope.
+  security_rule {
+    name                       = "DenyOtherHttps"
+    priority                   = 140
+    direction                  = "Inbound"
+    access                     = "Deny"
+    protocol                   = "Tcp"
+    source_port_range          = "*"
+    destination_port_range     = "443"
+    source_address_prefix      = "*"
     destination_address_prefix = "*"
   }
 }
