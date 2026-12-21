@@ -86,7 +86,6 @@ export function WorkspaceShell({
     if (workspace.current) observer.observe(workspace.current);
     return () => observer.disconnect();
   }, []);
-  const groups = [...new Set(items.map((item) => item.group))];
   return (
     <div
       className={`workspace-shell ${collapsed ? "sidebar-collapsed" : ""} ${drawer ? "drawer-open" : ""}`}
@@ -127,12 +126,8 @@ export function WorkspaceShell({
           </button>
         </div>
         <nav>
-          {groups.map((group) => (
-            <div className="nav-group" key={group}>
-              <p className="nav-group-label">{group}</p>
-              {items
-                .filter((item) => item.group === group)
-                .map((item) => (
+          <div className="nav-group">
+              {items.map((item) => (
                   <a
                     key={item.label}
                     href={`#${item.href}`}
@@ -158,8 +153,7 @@ export function WorkspaceShell({
                     )}
                   </a>
                 ))}
-            </div>
-          ))}
+          </div>
         </nav>
         <div className="sidebar-footer">
           <a

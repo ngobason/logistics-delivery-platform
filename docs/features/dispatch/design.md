@@ -234,3 +234,22 @@ Kiểm thử phải xác nhận các ràng buộc transaction, kiểm soát cậ
 | Tìm tài xế gần điểm lấy | `apps/core-api/src/tracking-routes.ts`, `tracking-auth.ts`, `tracking-cache.ts` | Redis Geo chỉ tìm ứng viên, không tự gán tài xế | `DP-REQ-02` |
 
 Các file Tracking và API nearby phụ thuộc mã nguồn GPS tương ứng; trước khi triển khai phải kiểm tra nhánh làm việc và hợp đồng hiện có. Không tự tạo lại module Tracking khi chưa có trong checkout. `npm test` tại Core API không phải bằng chứng đầy đủ cho UC02; kiểm thử DB/Redis thực tế cần bài integration riêng như `apps/core-api/test/dispatch.integration.ts` và `npx tsx --test test/dispatch.integration.ts` sau khi tạo file và cấu hình môi trường test.
+
+
+## Thiết kế bổ sung phục vụ UI được duyệt
+
+### Chi tiết vận hành được duyệt — DP-DETAIL
+
+`driver-detail.ts` gắn vào router Dispatch sau route tĩnh available; bỏ qua tên nearby để giữ GPS router hiện hành. `GET /api/v1/drivers/{driverId}` dùng auth HS256 và role active từ DB, chỉ Dispatcher/Admin; target active DRIVER, sai UUID 400, target không hợp lệ 404. CTE profile/work/active đọc cùng snapshot. Work dùng shipments.driver_id hiện tại; active là ASSIGNED/PICKED_UP/IN_TRANSIT, tối đa 10 theo createdAt giảm dần rồi id tăng dần. Counts gồm total/active/delivered/failedDelivery. drivers.updated_at chỉ là thời điểm cập nhật hồ sơ. Response no-store, không trả thông tin tài khoản riêng, không gọi provider, không thêm schema/index hoặc ghi dữ liệu. Hợp đồng tại OpenAPI.
+
+Frontend mở modal riêng từ danh sách/hộp chọn/preview tổng quan. Abort khi đổi identity/đóng, key theo session/id/retry để không render response cũ. Modal chi tiết không gọi callback chọn/phân công. Các section chính xếp dọc theo DOM, giữ component Tracking/History và SSE.
+
+### Tìm kiếm danh sách
+
+Áp dụng `DP-SEARCH-REQ-01/02` và AC tương ứng. Thêm query `q` cho API đọc danh sách hiện có; giữ nguyên response, auth, RBAC, object scope và tất cả lệnh ghi. Dùng `list-search.ts` để chuẩn hóa Unicode, bỏ dấu tiếng Việt và escape LIKE literal; SQL sử dụng parameter binding. Không thêm extension, schema hoặc migration. Count/page cùng áp dụng điều kiện tìm kiếm; Shipment List áp dụng lại `q` ở final read trong mode AI-first, không thay quy tắc tính/chọn ETA.
+
+UI tìm phía server, 10 tài xế hoặc trang vận đơn theo limit hiện hành. Không quét/tải toàn bộ các trang tài xế khi mở màn; debounce tìm tên/biển số 300ms, hủy và bỏ kết quả cũ, reset offset khi đổi query. Hộp chọn ghi rõ vận đơn, chọn ứng viên chỉ cập nhật lựa chọn của đúng đơn; lệnh phân công vẫn phải bấm xác nhận với body/key/version như cũ.
+
+Ranh giới hiệu năng: response và DOM có phân trang hữu hạn; tìm substring hiện quét các dòng đủ quyền bằng SQL, chưa thêm index tìm kiếm hoặc cam kết p95 ở quy mô chưa đo. Nếu cần index/extension sau đo tải, phải có quyết định dữ liệu riêng.
+
+Available Drivers hỗ trợ thêm `vehicleType` exact-match, áp dụng trong CTE eligible cùng q và điều kiện active/AVAILABLE; total và page dùng cùng statement snapshot.

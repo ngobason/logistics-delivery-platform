@@ -201,7 +201,7 @@ paths:
         CUSTOMER sees owned shipments, DRIVER sees shipments assigned to their driver profile,
         and DISPATCHER or ADMIN sees all shipments. A driver without a profile receives 403.
         A driver with a profile and no assignments receives an empty page. The role comes from the
-        active database account. Total is calculated after authorization and status filtering
+        active database account. Total is calculated after authorization, status and search filtering
         and before pagination. Sorted by createdAt descending, then ID descending.
         Declared query parameters must be single valid values.
         For limit and offset, use 0 or a sequence of digits starting with 1-9,
@@ -225,6 +225,14 @@ paths:
           minimum: 0
           maximum: 2147483647
           default: 0
+      - name: q
+        in: query
+        description: >-
+          Optional literal substring of tracking code, recipient name or recipient phone.
+          Trimmed, case- and Vietnamese-diacritic-insensitive. Empty/whitespace means no search.
+          Percent, underscore and backslash are literal. Repeated values and control characters return 400.
+          Applied within the authorized scope before total and pagination, including the final ETA read recheck.
+        schema: {type: string, maxLength: 100}
       responses:
         '200':
           description: Paginated shipment list
@@ -706,7 +714,7 @@ paths:
       description: >-
         Requires a valid HS256 JWT with a UUID subject and an active DISPATCHER or ADMIN account.
         The database supplies the role. Includes only active DRIVER accounts with an AVAILABLE driver profile.
-        Only limit and offset are accepted. Repeated, empty, invalid or unknown parameters are rejected.
+        Only limit, offset, q and vehicleType are accepted. Repeated, invalid or unknown parameters are rejected. Empty limit, offset or vehicleType is rejected; empty q means no search.
         For limit and offset, use 0 or a sequence of digits starting with 1-9,
         within the range for each parameter. Values such as 01, +1, 1.0 and 1e0 are rejected.
         Sorted by full name ascending, then driver profile ID ascending. The page and total use the same
@@ -718,6 +726,18 @@ paths:
       - name: offset
         in: query
         schema: {type: integer, minimum: 0, maximum: 2147483647, default: 0}
+      - name: q
+        in: query
+        description: >-
+          Optional literal substring of driver full name or license plate.
+          Trimmed, case- and Vietnamese-diacritic-insensitive. Empty/whitespace means no search.
+          Percent, underscore and backslash are literal. Repeated values and control characters return 400.
+          Eligibility and search are applied before total and pagination.
+        schema: {type: string, maxLength: 100}
+      - name: vehicleType
+        in: query
+        description: Optional exact vehicle type, trimmed, nonblank, without control characters; repeated values return 400.
+        schema: {type: string, minLength: 1, maxLength: 50}
       responses:
         '200':
           description: Page and total eligible driver count before pagination
@@ -738,6 +758,34 @@ paths:
         '400': {$ref: '#/components/responses/InvalidCoreRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
+  /api/v1/drivers/{driverId}:
+    get:
+      tags: [Drivers]
+      operationId: getDriverOperationalDetail
+      summary: Read driver profile and current operational facts
+      description: >-
+        Active DISPATCHER or ADMIN only; the database supplies the caller role.
+        Target must be an active DRIVER account. AVAILABLE, BUSY and OFFLINE profiles can be read.
+        Profile, counts and up to ten newest active shipments use one database snapshot.
+        Counts use the current driver_id on shipments, not historical assignments or a quality rating.
+        No availability, assignment, GPS, review or approval state is changed. Cache-Control is no-store.
+      parameters:
+      - name: driverId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Driver operational detail
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DriverOperationalDetail'}
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/CoreServerError'}
         '503': {$ref: '#/components/responses/DatabaseUnavailable'}
   /api/v1/geocode/reverse:
@@ -1136,6 +1184,41 @@ components:
         vehicleType: {type: string, nullable: true}
         licensePlate: {type: string, nullable: true}
         availabilityStatus: {type: string, enum: [AVAILABLE]}
+    DriverOperationalDetail:
+      type: object
+      additionalProperties: false
+      required: [driverId, fullName, vehicleType, licensePlate, availabilityStatus, updatedAt, shipmentCounts, activeShipments]
+      properties:
+        driverId: {type: string, format: uuid}
+        fullName: {type: string}
+        vehicleType: {type: string, nullable: true}
+        licensePlate: {type: string, nullable: true}
+        availabilityStatus: {type: string, enum: [AVAILABLE, BUSY, OFFLINE]}
+        updatedAt: {type: string, format: date-time, description: 'Profile update time, not a GPS observation or availability audit timestamp.'}
+        shipmentCounts:
+          type: object
+          additionalProperties: false
+          required: [total, active, delivered, failedDelivery]
+          properties:
+            total: {type: integer, minimum: 0}
+            active: {type: integer, minimum: 0, description: ASSIGNED plus PICKED_UP plus IN_TRANSIT.}
+            delivered: {type: integer, minimum: 0}
+            failedDelivery: {type: integer, minimum: 0}
+        activeShipments:
+          type: array
+          maxItems: 10
+          description: Active assignments ordered by createdAt descending then ID ascending.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, trackingCode, currentStatus, pickupAddress, dropoffAddress, createdAt]
+            properties:
+              id: {type: string, format: uuid}
+              trackingCode: {type: string}
+              currentStatus: {type: string, enum: [ASSIGNED, PICKED_UP, IN_TRANSIT]}
+              pickupAddress: {type: string}
+              dropoffAddress: {type: string}
+              createdAt: {type: string, format: date-time}
     ShipmentStatus:
       type: string
       enum: [CREATED, ASSIGNED, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED_DELIVERY]

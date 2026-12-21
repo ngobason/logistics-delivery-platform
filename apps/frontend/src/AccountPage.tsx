@@ -241,10 +241,6 @@ export function AccountPage({
     );
   return (
     <section className="account-page" aria-label="Tài khoản của tôi">
-      <div className="page-heading">
-        <h2>Tài khoản của tôi</h2>
-        <p>Quản lý thông tin cá nhân và bảo mật đăng nhập.</p>
-      </div>
       {loading ? (
         <p className="shipment-panel empty-state" role="status">
           Đang tải thông tin tài khoản…

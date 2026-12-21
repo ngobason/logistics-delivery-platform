@@ -34,7 +34,7 @@
 
 .driver-shipment-info {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 18px;
 }
 
@@ -172,3 +172,19 @@
 }
 
 .driver-shipment-heading h3 { overflow-wrap: anywhere; }
+
+/* Keep the driver's next action close to the shipment information. */
+.driver-shipment-list { gap: 12px; padding: 16px; }
+.driver-shipment-card { padding: 16px; border-radius: 10px; }
+.driver-shipment-heading { margin-bottom: 14px; gap: 8px; }
+.driver-shipment-heading h3 { margin: 0; font-size: 15px; }
+.driver-shipment-info { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.driver-shipment-info strong { font-size: 13px; }
+.driver-shipment-info span { font-size: 11px; }
+.driver-shipment-card .delivery-assessment { padding: 12px 0; margin: 14px 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+.driver-shipment-card .delivery-assessment h4 { display: none; }
+.driver-shipment-card .delivery-assessment dd { font-size: 12px; }
+.driver-shipment-card .delivery-alert { padding: 4px 8px; font-size: 11px; }
+.driver-shipment-card .driver-actions { margin-top: 12px; }
+.driver-actions button.danger-button { color: #a5213a; background: #fff4f5; border: 1px solid #e8b5bf; }
+@media (max-width: 767px) { .driver-shipment-list { padding: 12px; } }

@@ -1,138 +1,60 @@
-.dispatcher-dashboard {
-  margin: 0;
-}
-.dispatch-totals {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px 32px;
-  padding: 16px 20px;
-  margin-bottom: 24px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  background: white;
-  color: var(--muted);
-  font-size: 13px;
-}
-.dispatch-totals strong {
-  font-size: 20px;
-  margin-right: 6px;
-  color: var(--text);
-}
-.dispatch-totals > span:last-child:not(:nth-child(2)) {
-  margin-left: auto;
-}
-.dispatcher-shipment-list {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 20px;
-}
+.dispatcher-dashboard { margin: 0; }
+.dispatch-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); padding-right: 16px; }
+.dispatch-toolbar .workspace-tabs { border-bottom: 0; min-width: 0; }
+.dispatch-toolbar > button { flex-shrink: 0; }
+.dispatch-content { padding: 16px; }
+.dispatcher-shipment-list { display: grid; grid-template-columns: 1fr; gap: 12px; }
 .dispatcher-shipment-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px 28px;
   min-width: 0;
-  padding: 20px;
+  padding: 16px 20px;
   background: white;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 10px;
 }
-.highlight-card {
-  border-color: var(--primary);
-  box-shadow: 0 0 0 3px #2158de15;
-}
-.dispatcher-shipment-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 20px;
-}
-.dispatcher-shipment-top strong {
-  font-size: 15px;
-  overflow-wrap: anywhere;
-}
-.dispatcher-shipment-top .status-tag {
-  flex-shrink: 0;
-}
-.dispatch-recipient {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 16px 0;
-  font-size: 13px;
-  margin-top: 16px;
-  border-top: 1px solid var(--border);
-}
-.dispatch-recipient small {
-  display: block;
-  color: var(--muted);
-  margin-top: 2px;
-}
-.dispatcher-shipment-card .delivery-assessment {
-  margin: 0;
-  padding: 16px 0;
-  border: 0;
-  border-top: 1px solid var(--border);
-  border-radius: 0;
-  background: transparent;
-}
-.dispatcher-shipment-card .delivery-assessment h4 {
-  font-size: 12px;
-}
-.dispatcher-shipment-card .delivery-assessment dl {
-  gap: 12px;
-}
-.dispatcher-shipment-card .delivery-assessment dt,
-.dispatcher-shipment-card .delivery-assessment dd {
-  font-size: 11px;
-}
-.dispatcher-shipment-card .delivery-assessment-alerts {
-  font-size: 10px;
-}
-.dispatcher-assignment {
-  border-top: 1px solid var(--border);
-  padding-top: 16px;
-}
-.dispatcher-assignment label {
-  display: block;
-  font-weight: 600;
-  font-size: 12px;
-  margin-bottom: 8px;
-}
-.dispatcher-assignment > div {
-  display: flex;
-  gap: 8px;
-}
-.dispatcher-assignment select {
-  flex: 1;
-  width: 0;
-  font-size: 12px;
-}
-.dispatcher-assignment button {
-  font-size: 12px;
-  padding-inline: 12px;
-}
+.dispatcher-shipment-card > * { min-width: 0; }
+.highlight-card { border-color: var(--primary); box-shadow: 0 0 0 3px #2158de15; }
+.dispatcher-shipment-top { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.dispatcher-shipment-top strong { font-size: 14px; overflow-wrap: anywhere; }
+.dispatcher-shipment-top .status-tag { flex-shrink: 0; }
+.dispatcher-shipment-card > .journey-addresses { grid-column: 1; }
+.dispatch-recipient { grid-column: 1; display: grid; gap: 12px; font-size: 13px; }
+.dispatch-recipient > div { min-width: 0; }
+.dispatch-recipient strong { display: block; font-size: 13px; overflow-wrap: anywhere; }
+.dispatch-field-label { display: block; color: var(--muted); font-size: 11px; margin-bottom: 4px; }
+.dispatch-recipient small { display: block; color: var(--muted); margin-top: 2px; }
+.dispatcher-shipment-card .delivery-assessment { grid-column: 1; margin: 0; padding: 14px 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; }
+.dispatcher-shipment-card .delivery-assessment h4 { display: none; }
+.dispatcher-shipment-card .delivery-assessment dl { gap: 12px; }
+.dispatcher-shipment-card .delivery-assessment dt { font-size: 11px; }
+.dispatcher-shipment-card .delivery-assessment dd { font-size: 12px; }
+.dispatcher-shipment-card .delivery-assessment-alerts { margin-top: 10px; gap: 6px; }
+.dispatcher-shipment-card .delivery-alert { font-size: 11px; padding: 4px 8px; }
+.dispatcher-assignment { grid-column: 1; padding-top: 14px; border-top: 1px solid var(--border); }
+.dispatcher-assignment label { display: block; font-weight: 600; font-size: 12px; margin-bottom: 6px; }
+.dispatcher-assignment > div { display: flex; flex-direction: column; gap: 10px; }
+.dispatcher-assignment select { flex: 1; min-width: 0; width: 0; font-size: 12px; }
+.dispatcher-assignment button { flex-shrink: 0; font-size: 12px; padding-inline: 14px; }
+.dispatcher-shipment-card > .route-note { grid-column: 1 / -1; margin: 0; }
 @media (max-width: 767px) {
-  .dispatcher-shipment-list {
-    grid-template-columns: 1fr;
-  }
-  .dispatcher-shipment-card {
-    padding: 16px;
-  }
-  .dispatcher-shipment-top {
-    flex-wrap: wrap;
-  }
-  .dispatcher-assignment > div {
-    flex-direction: column;
-  }
-  .dispatcher-assignment select {
-    width: 100%;
-    font-size: 16px;
-  }
-  .dispatcher-assignment button {
-    width: 100%;
-  }
-  .dispatch-totals {
-    gap: 12px;
-    font-size: 12px;
-    padding: 16px;
-  }
+  .dispatch-content { padding: 12px; }
+  .dispatch-toolbar { flex-wrap: wrap; padding: 0; gap: 0; }
+  .dispatch-toolbar .workspace-tabs { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); overflow: visible; padding: 0; gap: 0; }
+  .dispatch-toolbar .workspace-tabs > button { display: flex; flex-direction: column; align-items: center; gap: 4px; white-space: normal; min-width: 0; padding: 12px 8px; font-size: 12px; }
+  .dispatch-toolbar .tab-count { margin-left: 0; }
+  .dispatch-toolbar > button { margin: 8px 16px 12px auto; }
+  .dispatcher-shipment-card { grid-template-columns: 1fr; gap: 14px; padding: 14px; }
+  .dispatcher-shipment-top { flex-wrap: wrap; }
+  .dispatcher-shipment-card > .journey-addresses,
+  .dispatch-recipient,
+  .dispatcher-shipment-card .delivery-assessment,
+  .dispatcher-assignment { grid-column: 1; grid-row: auto; }
+  .dispatcher-shipment-card .delivery-assessment { padding-top: 12px; border-top: 1px solid var(--border); }
+  .dispatcher-assignment { padding-top: 12px; border-top: 1px solid var(--border); }
+  .dispatcher-assignment > div { flex-direction: column; }
+  .dispatcher-assignment select { width: 100%; font-size: 16px; }
+  .dispatcher-assignment button { width: 100%; }
+  .available-drivers article { flex-wrap: wrap; }
 }

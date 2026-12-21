@@ -312,3 +312,14 @@ Các truy vấn trên dùng placeholder `$1` trong chương trình kiểm thử 
 ## 6. Nguyên tắc giao task cho AI
 
 Với từng task, yêu cầu AI: (1) chỉ ra các file/hành vi đã tồn tại, (2) đề xuất diff nhỏ nhất, (3) nêu test bao phủ từng AC, (4) chỉ sửa sau khi được giao thực thi, (5) báo cáo đầy đủ kết quả test và các khác biệt giữa contract, design và code. Task không mặc nhiên yêu cầu xây dựng lại toàn bộ feature.
+
+
+## SM-SEARCH-TASK — Tìm kiếm/phân trang phục vụ UI được duyệt
+
+**Yêu cầu/AC:** `SM-SEARCH-REQ-01/02`, `SM-SEARCH-AC-01/02/03`. Phụ thuộc: auth và endpoint list hiện hành. Phạm vi được người dùng mở rộng Backend để hỗ trợ UI; không sửa nghiệp vụ core.
+
+**File:** `apps/core-api/src/list-search.ts`, `dispatch.ts` hoặc `shipments-list.ts`; OpenAPI/API Documentation; ba spec tương ứng; Frontend DriverPicker, hook phân trang, SearchForm và các màn dùng danh sách; tests `list-search.test.ts`, `list-search.integration.ts`, các regression Dispatch/Shipment/ETA và UI.
+
+**Thực hiện:** kiểm tra endpoint/quyền hiện có; thêm query bounded/literal trước total/page; giữ final read ETA filter; thay dropdown dài bằng tìm kiếm/phân trang server; giữ body/idempotency/version của lệnh ghi; kiểm thử dữ liệu ngoài trang đầu, quyền, query sai, stale response và request/DOM hữu hạn.
+
+**Kiểm chứng:** Core build, unit, typecheck integration; `npx tsx --test --test-concurrency=1 test/list-search.integration.ts test/dispatch.integration.ts test/shipments.integration.ts test/shipment-eta-resolver.integration.ts` với DB test biệt lập. Frontend lint/build/test và Chromium desktop/mobile bốn vai trò. Điều kiện hoàn thành: AC đúng, không có thay đổi nghiệp vụ ghi, báo rõ giới hạn hiệu năng và kết quả thực chạy trong báo cáo riêng.

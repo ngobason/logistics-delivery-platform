@@ -61,6 +61,13 @@ test("AI-first production entrypoint uses canonical PostGIS snapshots and preser
   const tracking = await h.request<Read>("GET", path + "/tracking", owner);
   assert.equal(list.body.data[0].etaSource, "ai"); assert.equal(tracking.body.etaSource, "ai");
   assert.equal(calls, 1, "cache is shared by real production routes");
+  const found = await h.request<{ data: Read[]; total: number }>("GET", `/api/v1/shipments?q=${encodeURIComponent(shipment.trackingCode)}`, owner);
+  assert.equal(found.body.total, 1); assert.equal(found.body.data[0]?.etaSource, "ai");
+  const absent = await h.request<{ data: Read[]; total: number }>("GET", "/api/v1/shipments?q=not-a-matching-code", owner);
+  assert.equal(absent.body.total, 0); assert.deepEqual(absent.body.data, []);
+  const unauthorizedSearch = await h.request<{ total: number }>("GET", `/api/v1/shipments?q=${encodeURIComponent(shipment.trackingCode)}`, outsider);
+  assert.equal(unauthorizedSearch.body.total, 0);
+
   assert.equal((await h.request("GET", path, outsider)).status, 403);
   assert.equal((await h.request("GET", path + "/tracking", null)).status, 401); assert.equal(calls, 1);
   assert.deepEqual(await h.state(shipment.id), before, "reads do not mutate business state or Outbox");

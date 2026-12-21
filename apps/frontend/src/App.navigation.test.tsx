@@ -72,7 +72,10 @@ function login() {
   fireEvent.click(screen.getByRole("button", { name: "Đăng nhập" }));
 }
 function nav(name: string) {
-  fireEvent.click(screen.getByRole("link", { name }));
+  if (["Đang vận chuyển", "Đã giao", "Giao thất bại"].includes(name)) {
+    if (!screen.queryByRole("tab", { name })) fireEvent.click(screen.getByRole("link", { name: "Theo dõi" }));
+    fireEvent.click(screen.getByRole("tab", { name }));
+  } else fireEvent.click(screen.getByRole("link", { name }));
 }
 describe("LMS workspace", () => {
   let role: keyof typeof roleLabels;
@@ -208,7 +211,7 @@ describe("LMS workspace", () => {
       within(totals).getByRole("button", { name: /Tài xế khả dụng/ }),
     );
     expect(
-      await screen.findByRole("heading", { name: "Tài xế khả dụng" }),
+      await screen.findByRole("tab", { name: /Tài xế khả dụng/ }),
     ).toBeVisible();
   });
   it("keeps form values on collapse, sidebar navigation and uncertain creation retry", async () => {
@@ -257,12 +260,13 @@ describe("LMS workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Phân công" }));
     const select = await screen.findByLabelText("Chọn tài xế");
     expect(select).toHaveFocus();
-    fireEvent.change(select, { target: { value: "driver-1" } });
+    fireEvent.click(select);
+    fireEvent.click(await screen.findByRole("button", { name: /^Chọn Tài xế thử nghiệm/ }));
     fireEvent.click(screen.getByRole("button", { name: "Phân công" }));
     await screen.findByText("Không thể phân công tài xế cho vận đơn.");
     nav("Tổng quan");
     nav("Điều phối");
-    expect(screen.getByLabelText("Chọn tài xế")).toHaveValue("driver-1");
+    expect(screen.getByLabelText("Chọn tài xế")).toHaveTextContent("Tài xế thử nghiệm");
     fireEvent.click(screen.getByRole("button", { name: "Phân công" }));
     await waitFor(() =>
       expect(screen.getByLabelText("0 vận đơn chờ")).toBeInTheDocument(),
@@ -283,7 +287,7 @@ describe("LMS workspace", () => {
       fetchMock.mock.calls.filter(([url]) =>
         url.includes("/drivers/available"),
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(3);
   });
   it("filters once, returns to the same list page and supports browser Back", async () => {
     role = "CUSTOMER";
@@ -296,7 +300,7 @@ describe("LMS workspace", () => {
     expect(location.hash).toBe(filteredRoute);
     expect(screen.getByRole("main")).toHaveFocus();
     await waitFor(() =>
-      expect(screen.getByLabelText("Trạng thái")).toHaveValue("DELIVERED"),
+      expect(screen.getByRole("tab", { name: "Đã giao" })).toHaveAttribute("aria-selected", "true"),
     );
     fireEvent.click(screen.getByRole("button", { name: "Sau" }));
     await waitFor(() =>
@@ -307,7 +311,7 @@ describe("LMS workspace", () => {
     expect(screen.getByText("Tracking fixture")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Quay lại danh sách" }));
     expect(screen.getByText("11–20 / 48 vận đơn")).toBeVisible();
-    expect(screen.getByLabelText("Trạng thái")).toHaveValue("DELIVERED");
+    expect(screen.getByRole("tab", { name: "Đã giao" })).toHaveAttribute("aria-selected", "true");
     expect(screen.queryByText("Tracking fixture")).toBeNull();
     nav("Đang vận chuyển");
     await waitFor(() =>
@@ -317,7 +321,7 @@ describe("LMS workspace", () => {
       history.back();
       await new Promise((resolve) => setTimeout(resolve, 40));
     });
-    expect(screen.getByLabelText("Trạng thái")).toHaveValue("DELIVERED");
+    expect(screen.getByRole("tab", { name: "Đã giao" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("11–20 / 48 vận đơn")).toBeVisible();
     const filteredCalls = fetchMock.mock.calls.filter(([url]) =>
       url.includes("status=IN_TRANSIT"),
@@ -356,7 +360,7 @@ describe("LMS workspace", () => {
       resolve(json({ data: [], total: 0, limit: 10, offset: 0 })),
     );
     expect(screen.getByText(shipment.trackingCode)).toBeVisible();
-    expect(screen.getByLabelText("Trạng thái")).toHaveValue("DELIVERED");
+    expect(screen.getByRole("tab", { name: "Đã giao" })).toHaveAttribute("aria-selected", "true");
   });
   it("shows and hides password without changing its value", () => {
     render(<App />);
@@ -399,7 +403,7 @@ describe("LMS workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Xem" }));
     await screen.findByRole("region", { name: "Chi tiết vận đơn" });
     fireEvent.click(screen.getByRole("button", { name: "Quay lại danh sách" }));
-    expect(screen.getByLabelText("Trạng thái")).toHaveValue("DELIVERED");
+    expect(screen.getByRole("tab", { name: "Đã giao" })).toHaveAttribute("aria-selected", "true");
     expect(screen.getByText("11–20 / 48 vận đơn")).toBeVisible();
     nav("Tạo vận đơn");
     fireEvent.change(screen.getByLabelText(/Tên người nhận/), {
@@ -416,7 +420,7 @@ describe("LMS workspace", () => {
     );
     confirm.mockReturnValue(true);
     fireEvent.click(screen.getByRole("button", { name: "Hủy" }));
-    expect(screen.getByLabelText("Trạng thái")).toHaveValue("DELIVERED");
+    expect(screen.getByRole("tab", { name: "Đã giao" })).toHaveAttribute("aria-selected", "true");
   });
   it("issues only one initial request per operations resource in StrictMode", async () => {
     render(<StrictMode><App /></StrictMode>);
@@ -425,6 +429,57 @@ describe("LMS workspace", () => {
     expect(fetchMock.mock.calls.filter(([url]) => url.includes("status=CREATED"))).toHaveLength(1);
     expect(fetchMock.mock.calls.filter(([url]) => url.includes("/drivers/available"))).toHaveLength(1);
     expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/shipments?limit=10&offset=0")).toHaveLength(1);
+  });
+
+  it("groups tracking in one destination with keyboard tabs and no duplicate page heading", async () => {
+    render(<App />); login();
+    await screen.findByText("48");
+    expect(screen.queryByRole("heading", { name: "Tổng quan vận hành" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Tài xế khả dụng" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Đang vận chuyển" })).toBeNull();
+    nav("Theo dõi");
+    const transit = screen.getByRole("tab", { name: "Đang vận chuyển" });
+    fireEvent.keyDown(transit, { key: "ArrowRight" });
+    expect(screen.getByRole("tab", { name: "Đã giao" })).toHaveFocus();
+    expect(location.hash).toBe("#/shipments?status=DELIVERED");
+    expect(screen.getByRole("tabpanel")).toHaveAttribute("aria-labelledby", "tab-DELIVERED");
+  });
+  it("redirects the former driver page to the useful assignment tab", async () => {
+    history.replaceState(null, "", "/#/drivers");
+    render(<App />); login();
+    expect(await screen.findByRole("tab", { name: /Tài xế khả dụng/ })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(location.hash).toBe("#/dispatch?view=drivers"));
+  });
+
+  it("searches shipments on the server and preserves the query across status and paging", async () => {
+    role = "CUSTOMER";
+    render(<App />); login();
+    await screen.findByText(shipment.trackingCode);
+    fireEvent.change(screen.getByRole("searchbox", { name: "Tìm vận đơn" }), { target: { value: "Nguoi nhan" } });
+    fireEvent.submit(screen.getByRole("search", { name: "Tìm vận đơn" }));
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes("q=Nguoi%20nhan"))).toBe(true));
+    fireEvent.change(screen.getByLabelText("Trạng thái"), { target: { value: "ASSIGNED" } });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes("status=ASSIGNED") && url.includes("q=Nguoi%20nhan"))).toBe(true));
+    fireEvent.click(screen.getByRole("button", { name: "Sau" }));
+    await waitFor(() => expect(location.hash).toContain("offset=10"));
+    expect(location.hash).toContain("q=Nguoi+nhan");
+    expect(screen.getByRole("searchbox", { name: "Tìm vận đơn" })).toHaveValue("Nguoi nhan");
+  });
+
+  it("keeps queue badges and overview totals global when an assignment search has no matches", async () => {
+    listReply = async url => {
+      const params = new URLSearchParams(url.split("?")[1]);
+      return json({ data: params.get("q") ? [] : [shipment], total: params.get("q") ? 0 : params.get("status") === "CREATED" ? 23 : 48, limit: Number(params.get("limit")), offset: 0 });
+    };
+    render(<App />); login(); await screen.findByText("48");
+    nav("Điều phối");
+    fireEvent.change(screen.getByRole("searchbox", { name: "Tìm vận đơn chờ" }), { target: { value: "not-found" } });
+    fireEvent.submit(screen.getByRole("search", { name: "Tìm vận đơn chờ" }));
+    await screen.findByText("Không tìm thấy vận đơn");
+    expect(screen.getByLabelText("23 vận đơn chờ")).toBeVisible();
+    nav("Tổng quan");
+    const totals = screen.getByRole("region", { name: "Tổng quan vận hành" });
+    expect(within(totals).getByRole("button", { name: /Chờ phân công 23/ })).toBeVisible();
   });
 
 });

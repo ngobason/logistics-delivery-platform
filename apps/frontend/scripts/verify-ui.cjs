@@ -86,13 +86,22 @@ async function fixture(page, state) {
       });
     if (pathname.endsWith("/geocode/reverse"))
       return reply({ code: "GEOCODE_UNAVAILABLE" }, 503);
-    if (pathname.endsWith("/drivers/available"))
-      return reply({
-        data: state.empty ? [] : drivers,
-        total: state.empty ? 0 : drivers.length,
-        limit: 100,
-        offset: 0,
-      });
+    if (pathname.endsWith("/drivers/available")) {
+      (state.driverRequests ??= []).push(url.searchParams.toString());
+      const normalize = value => value.normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d").toLowerCase();
+      const q = normalize(url.searchParams.get("q") ?? "");
+      const available = state.empty ? [] : (state.fleet ?? drivers).filter(driver =>
+        (!q || normalize(`${driver.fullName} ${driver.licensePlate}`).includes(q)) &&
+        (!url.searchParams.get("vehicleType") || driver.vehicleType === url.searchParams.get("vehicleType")));
+      const offset = Number(url.searchParams.get("offset")), limit = Number(url.searchParams.get("limit"));
+      return reply({ data: available.slice(offset, offset + limit), total: available.length, limit, offset });
+    }
+    if (/^\/api\/v1\/drivers\/[\w-]+$/.test(pathname)) {
+      const driver = (state.fleet ?? drivers).find(driver => driver.driverId === pathname.split("/")[4]);
+      if (!driver) return reply({ code: "NOT_FOUND" }, 404);
+      return reply({ ...driver, updatedAt: now, shipmentCounts: { total: 12, active: 1, delivered: 10, failedDelivery: 1 },
+        activeShipments: [{ id: id(110), trackingCode: "DEMO-WORK-001", currentStatus: "IN_TRANSIT", pickupAddress: "Điểm lấy thử nghiệm", dropoffAddress: "Điểm giao thử nghiệm", createdAt: now }] });
+    }
     if (pathname === "/api/v1/shipments") {
       if (state.mode === "loading")
         await new Promise((resolve) => setTimeout(resolve, 1200));
@@ -189,6 +198,11 @@ async function screenshot(page, name, fullPage = false) {
   );
   if (overflow) throw Error(`Horizontal overflow: ${name}`);
 }
+async function assertStacked(page, selector) {
+  const stacked = await page.locator(selector).evaluateAll(elements => elements.length > 1 && elements.every((element, index) =>
+    index === 0 || element.getBoundingClientRect().top >= elements[index - 1].getBoundingClientRect().bottom - 1));
+  if (!stacked) throw Error(`Sections do not read top-to-bottom: ${selector}`);
+}
 (async () => {
   const browser = await chromium.launch({ headless: true });
   const results = [];
@@ -217,21 +231,15 @@ async function screenshot(page, name, fullPage = false) {
       await screenshot(page, `login-${size}`);
       await signIn(page);
       await expect(
-        page.getByRole("heading", { name: "Tổng quan vận hành" }),
+        page.getByRole("region", { name: "Tổng quan vận hành", exact: true }),
       ).toBeVisible();
       await expect(page.locator(".queue-preview article")).toHaveCount(2);
+      await assertStacked(page, ".overview-columns > section");
       await screenshot(page, `overview-${size}`);
       if (!mobile) {
-        const visibleRows = await page
-          .locator(".recent-table tbody tr")
-          .evaluateAll(
-            (rows) =>
-              rows.filter(
-                (row) => row.getBoundingClientRect().bottom <= innerHeight,
-              ).length,
-          );
-        if (visibleRows < 2)
-          throw Error(`Overview shows fewer than two recent rows at ${size}`);
+        const vertical = await page.locator(".overview-columns > section").evaluateAll(sections =>
+          sections.every((section, index) => index === 0 || section.getBoundingClientRect().top >= sections[index - 1].getBoundingClientRect().bottom));
+        if (!vertical) throw Error(`Overview sections do not flow vertically at ${size}`);
         await page
           .getByRole("button", { name: "Thu mở menu điều hướng" })
           .click();
@@ -275,10 +283,11 @@ async function screenshot(page, name, fullPage = false) {
         page.getByRole("region", { name: "Chi tiết vận đơn", exact: true }),
       ).toBeVisible();
       await expect(page.locator(".tracking-map")).toBeVisible();
+      await assertStacked(page, ".detail-columns > div");
       await screenshot(page, `detail-${size}`, true);
       await navigate(page, "Tạo vận đơn", mobile);
       await expect(
-        page.getByRole("heading", { name: "Tạo vận đơn mới" }),
+        page.getByRole("region", { name: "Tạo vận đơn", exact: true }),
       ).toBeVisible();
       await page.getByLabel(/Tên người nhận/).fill("Người nhận bản nháp");
       await page.getByRole("button", { name: "Ghim điểm giao" }).click();
@@ -291,9 +300,38 @@ async function screenshot(page, name, fullPage = false) {
       await screenshot(page, `create-${size}`, true);
       await navigate(page, "Điều phối", mobile);
       await expect(
-        page.getByRole("heading", { name: "Điều phối giao hàng" }),
+        page.getByRole("region", { name: "Điều phối vận đơn", exact: true }),
       ).toBeVisible();
       await screenshot(page, `dispatch-${size}`, true);
+      await page.getByRole("tab", { name: /Tài xế khả dụng/ }).click();
+      await expect(page.getByRole("button", { name: /để phân công/ })).toHaveCount(0);
+      await screenshot(page, `dispatch-drivers-${size}`, true);
+      await page.getByRole("tab", { name: /Chờ phân công/ }).click();
+      const driverChoices = page.getByLabel("Chọn tài xế", { exact: true });
+      await expect(driverChoices.first()).toHaveText(/Tìm và chọn tài xế/);
+      await driverChoices.first().click();
+      await expect(page.getByRole("dialog", { name: "Chọn tài xế", exact: true })).toBeVisible();
+      await expect(page.getByLabel("Tìm tài xế", { exact: true })).toBeFocused();
+      await expect(page.getByRole("button", { name: /^Chọn Tài xế thử nghiệm/ })).toHaveCount(10);
+      await screenshot(page, `driver-picker-${size}`);
+      await assertStacked(page, ".dispatcher-shipment-card:first-child > *");
+      await page.getByRole("button", { name: "Xem chi tiết Tài xế thử nghiệm A", exact: true }).click();
+      await expect(page.getByRole("dialog", { name: "Chi tiết tài xế", exact: true })).toBeVisible();
+      await expect(page.getByText("DEMO-WORK-001", { exact: true })).toBeVisible();
+      await screenshot(page, `driver-profile-${size}`);
+      await page.getByRole("button", { name: "Đóng chi tiết", exact: true }).click();
+      await expect(page.getByRole("dialog", { name: "Chi tiết tài xế", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("dialog", { name: "Chọn tài xế", exact: true })).toBeVisible();
+      await page.getByRole("button", { name: /^Chọn Tài xế thử nghiệm A ·/ }).click();
+      await expect(driverChoices.first()).toHaveText(/Tài xế thử nghiệm A/);
+      await expect(driverChoices.nth(1)).toHaveText(/Tìm và chọn tài xế/);
+      await screenshot(page, `dispatch-selected-${size}`, true);
+      await navigate(page, "Theo dõi", mobile);
+      await expect(page.getByRole("tablist", { name: "Theo dõi vận đơn" })).toBeVisible();
+      await page.getByRole("tab", { name: "Đã giao", exact: true }).click();
+      await expect(page.getByRole("tab", { name: "Đã giao", exact: true })).toHaveAttribute("aria-selected", "true");
+      await screenshot(page, `tracking-tabs-${size}`, true);
+
       await navigate(page, "Tạo vận đơn", mobile);
       await expect(page.getByLabel(/Tên người nhận/)).toHaveValue(
         "Người nhận bản nháp",
@@ -332,7 +370,7 @@ async function screenshot(page, name, fullPage = false) {
         await signIn(page);
         await expect(page.locator(".workspace-shell")).toBeVisible();
         if (role === "DRIVER") {
-          await expect(page.getByRole("heading", { name: "Việc của tôi", exact: true })).toBeVisible();
+          await expect(page.getByRole("region", { name: "Thống kê công việc", exact: true })).toBeVisible();
           await expect(page.locator(".driver-shipment-card")).toHaveCount(20);
           await screenshot(page, `driver-work-${width}x${height}`, true);
         }
@@ -354,6 +392,8 @@ async function screenshot(page, name, fullPage = false) {
           });
           await navigate(page, "Tạo vận đơn", mobile);
           await expect(page.getByText(/Không tải được nền bản đồ/)).toBeVisible();
+          await page.getByRole("button", { name: "Ghim điểm giao" }).click();
+          await page.getByRole("button", { name: "Ghim điểm lấy" }).click();
           await expect(page.getByText(/Không thể tự tìm địa chỉ/)).toBeVisible();
           await page.getByText("Nhập hoặc xem tọa độ hai điểm", { exact: true }).click();
           await page.getByLabel(/Vĩ độ điểm lấy/).fill("10.123456");
@@ -365,6 +405,31 @@ async function screenshot(page, name, fullPage = false) {
         results.push(`${role} ${width}x${height}: role navigation, list, detail, history, permitted actions, no horizontal overflow`);
         await context.close();
       }
+    }
+    for (const [width, height] of [[1366, 768], [320, 844]]) {
+      const context = await browser.newContext({ viewport: { width, height } });
+      const page = await context.newPage();
+      page.on("pageerror", error => errors.push(error.message));
+      const state = { fleet: Array.from({ length: 2000 }, (_, i) => ({ ...drivers[0], driverId: id(i + 10000), fullName: `Tài xế đội xe ${i + 1}`, licensePlate: `FLEET-${i + 1}` })) };
+      await fixture(page, state);
+      await page.goto("http://127.0.0.1:5173/"); await signIn(page);
+      await navigate(page, "Điều phối", width < 768);
+      const trigger = page.getByLabel("Chọn tài xế", { exact: true }).first();
+      await trigger.click();
+      await expect(page.getByRole("button", { name: /^Chọn Tài xế đội xe/ })).toHaveCount(10);
+      await page.keyboard.press("Escape"); await expect(trigger).toBeFocused();
+      await trigger.click();
+      await page.getByLabel("Tìm tài xế", { exact: true }).fill("FLEET-2000");
+      const last = page.getByRole("button", { name: "Chọn Tài xế đội xe 2000 · FLEET-2000", exact: true });
+      await expect(last).toBeVisible();
+      await expect(page.getByRole("button", { name: /^Chọn Tài xế đội xe/ })).toHaveCount(1);
+      await screenshot(page, `fleet-search-${width}x${height}`);
+      await last.click();
+      await expect(trigger).toHaveText(/Tài xế đội xe 2000/);
+      if (state.driverRequests.some(query => Number(new URLSearchParams(query).get("offset")) > 0)) throw Error("Fleet search fetched unrelated driver pages");
+      if (state.driverRequests.length > 5) throw Error("Fleet search sent too many requests");
+      results.push(`Fleet 2000 ${width}x${height}: server search beyond first page, 10 mounted candidates, one exact result, Escape/focus, bounded requests`);
+      await context.close();
     }
     if (errors.length) throw Error(errors.join("\n"));
     fs.writeFileSync(

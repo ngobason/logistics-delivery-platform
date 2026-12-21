@@ -35,7 +35,11 @@ export function useDispatchData(
 ) {
   const apiFetch = useSessionFetch();
   const [shipments, setShipments] = useState<DispatchShipment[]>([]);
+  const [driverTotal, setDriverTotal] = useState<number | null>(null);
+  const [shipmentQuery, setShipmentQueryValue] = useState("");
   const [drivers, setDrivers] = useState<AvailableDriver[]>([]);
+  const [queueTotal, setQueueTotal] = useState<number | null>(null);
+  const [previewShipments, setPreviewShipments] = useState<DispatchShipment[]>([]);
   const [shipmentTotal, setShipmentTotal] = useState<number | null>(null);
   const [shipmentOffset, setShipmentOffset] = useState(0);
   const [queueLoading, setQueueLoading] = useState(true);
@@ -45,6 +49,7 @@ export function useDispatchData(
   const [revision, setRevision] = useState(0);
   const queueRequest = useRef(0);
   const driverRequest = useRef(0);
+  const setShipmentQuery = useCallback((query: string) => { setShipmentQueryValue(query); setShipmentOffset(0); }, []);
   const reload = useCallback(() => setRevision((value) => value + 1), []);
   useEffect(() => {
     if (!enabled || !token.trim()) return;
@@ -58,18 +63,23 @@ export function useDispatchData(
       setQueueLoading(true);
       setQueueError("");
       try {
-        const response = await apiFetch(
-          `/api/v1/shipments?limit=${DISPATCH_LIMIT}&offset=${shipmentOffset}&status=CREATED`,
+        const [response, summaryResponse] = await Promise.all([apiFetch(
+          `/api/v1/shipments?limit=${DISPATCH_LIMIT}&offset=${shipmentOffset}&status=CREATED${shipmentQuery ? `&q=${encodeURIComponent(shipmentQuery)}` : ""}`,
           {
             signal: controller.signal,
             headers: { Authorization: `Bearer ${token.trim()}` },
           },
-        );
+        ), shipmentQuery ? apiFetch("/api/v1/shipments?limit=2&offset=0&status=CREATED", {
+          signal: controller.signal, headers: { Authorization: `Bearer ${token.trim()}` },
+        }) : Promise.resolve(null)]);
         const page = await response.json();
+        const summary = summaryResponse ? await summaryResponse.json() : page;
         if (!current()) return;
         if (!response.ok)
           throw new Error(page.message || "Không thể tải hàng chờ.");
         setShipmentTotal(page.total ?? 0);
+        setQueueTotal(summaryResponse && !summaryResponse.ok ? null : summary.total ?? 0);
+        setPreviewShipments(summaryResponse && !summaryResponse.ok ? [] : summary.data.slice(0, 2));
         if (page.data.length === 0 && shipmentOffset > 0)
           setShipmentOffset(
             Math.max(
@@ -83,6 +93,8 @@ export function useDispatchData(
         if (current()) {
           setShipments([]);
           setShipmentTotal(null);
+          setQueueTotal(null);
+          setPreviewShipments([]);
           setQueueError(
             error instanceof Error ? error.message : "Không thể tải hàng chờ.",
           );
@@ -93,7 +105,7 @@ export function useDispatchData(
     }
     void load();
     return () => controller.abort();
-  }, [apiFetch, token, enabled, shipmentOffset, refreshKey, revision]);
+  }, [apiFetch, token, enabled, shipmentOffset, refreshKey, revision, shipmentQuery]);
   useEffect(() => {
     if (!enabled || !token.trim()) return;
     const controller = new AbortController();
@@ -106,32 +118,19 @@ export function useDispatchData(
       setDriversLoading(true);
       setDriversError("");
       try {
-        const all: AvailableDriver[] = [];
-        let offset = 0;
-        let total = 1;
-        while (offset < total) {
-          const response = await apiFetch(
-            `/api/v1/drivers/available?limit=100&offset=${offset}`,
-            {
-              signal: controller.signal,
-              headers: { Authorization: `Bearer ${token.trim()}` },
-            },
-          );
-          const page = await response.json();
-          if (!current()) return;
-          if (!response.ok)
-            throw new Error(page.message || "Không thể tải danh sách tài xế.");
-          all.push(...page.data);
-          total = page.total;
-          offset +=
-            Number.isInteger(page.limit) && page.limit > 0 && page.limit <= 100
-              ? page.limit
-              : 100;
-        }
-        setDrivers(all);
+        const response = await apiFetch("/api/v1/drivers/available?limit=10&offset=0", {
+          signal: controller.signal, headers: { Authorization: `Bearer ${token.trim()}` },
+        });
+        const page = await response.json();
+        if (!current()) return;
+        if (!response.ok) throw new Error(page.message || "Không thể tải danh sách tài xế.");
+        setDrivers(page.data);
+        setDriverTotal(page.total);
+
       } catch (error) {
         if (current()) {
           setDrivers([]);
+          setDriverTotal(null);
           setDriversError(
             error instanceof Error
               ? error.message
@@ -148,7 +147,12 @@ export function useDispatchData(
   return {
     shipments,
     drivers,
+    driverTotal,
+    shipmentQuery,
+    setShipmentQuery,
     shipmentTotal,
+    queueTotal,
+    previewShipments,
     shipmentOffset,
     setShipmentOffset,
     queueLoading,
@@ -156,6 +160,7 @@ export function useDispatchData(
     queueError,
     driversError,
     reload,
+    revision,
   };
 }
 export type DispatchData = ReturnType<typeof useDispatchData>;

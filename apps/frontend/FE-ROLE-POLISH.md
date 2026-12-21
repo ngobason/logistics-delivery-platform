@@ -1,6 +1,18 @@
 # Bàn giao Frontend bốn vai trò
 
+Báo cáo các lượt trước. Thay đổi mới nhất sau khi người dùng duyệt bổ sung Backend phục vụ UI được mô tả tại [UIUX-REVIEW.md](UIUX-REVIEW.md).
+
 Nhánh: `feature/fe-upgrade`, bắt đầu từ `9ef4698`. Yêu cầu trực tiếp của người dùng về hoàn thiện Frontend; không tạo task nghiệp vụ mới, không sửa Backend, contract, database hoặc cấu hình Cloud. Commit trực tiếp trên nhánh này theo yêu cầu người dùng; chưa push.
+
+## Điều chỉnh theo phản hồi về mục đích giao diện
+
+- Sidebar chỉ còn một mục Theo dõi. Ba trạng thái Đang vận chuyển / Đã giao / Giao thất bại là tab trong cùng bảng, dùng bộ lọc/phân trang API hiện có; giữ URL, Back và quay lại chi tiết. Không lặp các thẻ thống kê của danh sách chung ở trang Theo dõi.
+- Bỏ trang tài xế độc lập. Đường dẫn cũ `/drivers` chuyển về tab Tài xế khả dụng trong Điều phối. Tab tài xế chỉ hiển thị thông tin như chức năng gốc. Chọn tài xế và xác nhận phân công riêng trong từng vận đơn; không có lựa chọn tài xế chung hoặc điền sẵn nhiều đơn. Admin không có thao tác phân công.
+- Điều phối gộp hàng chờ, tài xế, tổng số và làm mới trong cùng một khung có tab. Bỏ tiêu đề/mô tả đầu trang bị lặp và nhãn nhóm sidebar; giữ mã vận đơn, nhãn dữ liệu, form và tiêu đề vùng nội dung cần thiết.
+- Tab hỗ trợ phím mũi tên/Home/End; mobile 320px hiển thị đủ nhãn. Đã xem ảnh tab Theo dõi và danh sách tài xế trên mobile, điều phối desktop; sửa thanh công cụ tạo vận đơn để tránh nút bị xuống dòng nhiều lần.
+- Kiểm chứng lượt này: lint, build, 117 tests PASS; Chromium PASS tại bốn kích thước và cả bốn vai trò. Script kiểm tra lựa chọn tài xế riêng từng vận đơn, đổi tab không làm thay đổi lựa chọn và đổi tab theo dõi. Kiểm tra tài khoản ba kích thước cũng PASS. Dữ liệu trình duyệt là fixture, không thay Backend/Cloud.
+- Điều chỉnh bổ sung theo giới hạn chỉ sửa giao diện: gỡ luồng chọn tài xế chung đã thêm; bỏ banner lựa chọn chung; trình bày mỗi vận đơn thành một hàng gọn trên desktop, với hành trình/người nhận bên trái và thời gian/lựa chọn phân công bên phải. Mobile xếp dọc; giữ các dữ liệu và hành vi API gốc.
+- Thay đổi lượt này đang ở working tree của `feature/fe-upgrade`, chưa commit.
 
 ## Căn cứ và phạm vi
 
@@ -19,7 +31,7 @@ Giữ giao diện đã có cho Login, Navigation, Customer, Driver, Dispatcher, 
 
 `src/App.tsx`, `CreateShipmentForm.tsx`, `LocationPicker.tsx`, `TrackingMap.tsx`, `ShipmentHistory.tsx`, `DriverDashboard.tsx`/CSS, `ShipmentStatusActions.tsx`, `shipment-data.ts`, `use-dispatch-data.ts`, `use-delivery-route.ts`, `GpsJourneyPanel.tsx`; các test tương ứng và `scripts/verify-ui.cjs`.
 
-## Kiểm chứng
+## Kiểm chứng của lượt trước
 
 Chạy tại `apps/frontend` với dependencies đã có sẵn; không thay dependency hoặc lockfile.
 

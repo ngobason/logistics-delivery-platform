@@ -3,7 +3,9 @@ import { Router } from "express";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { pool } from "./db";
+import { parseListSearch, searchableColumn } from "./list-search";
 import { readShipment } from "./shipments";
+import { driverDetailRouter } from "./driver-detail";
 
 export const dispatchRouter = Router();
 
@@ -91,7 +93,11 @@ dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
 
     const limit = parseAvailableDriversPageInteger(req.query.limit, 20, 1, 100);
     const offset = parseAvailableDriversPageInteger(req.query.offset, 0, 0, 2147483647);
-    if (limit === null || offset === null || Object.keys(req.query).some(key => key !== "limit" && key !== "offset")) {
+    const search = parseListSearch(req.query.q);
+    const vehicleType = req.query.vehicleType;
+    if (limit === null || offset === null || search === null ||
+      (vehicleType !== undefined && (typeof vehicleType !== "string" || !vehicleType.trim() || [...vehicleType].length > 50 || /\p{Cc}/u.test(vehicleType))) ||
+      Object.keys(req.query).some(key => !["limit", "offset", "q", "vehicleType"].includes(key))) {
       res.status(400).json({ code: "INVALID_REQUEST", message: "Invalid limit, offset or query parameter" });
       return;
     }
@@ -110,6 +116,8 @@ dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
         WHERE d.availability_status = 'AVAILABLE'
           AND u.role = 'DRIVER'
           AND u.is_active = TRUE
+          AND ($3::text IS NULL OR ${searchableColumn("u.full_name")} LIKE $3 OR ${searchableColumn("COALESCE(d.license_plate, '')")} LIKE $3)
+          AND ($4::varchar IS NULL OR d.vehicle_type = $4)
       ), page AS (
         SELECT * FROM eligible
         ORDER BY "fullName" ASC, "driverId" ASC
@@ -119,7 +127,7 @@ dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
         (SELECT COUNT(*) FROM eligible) AS total,
         COALESCE(jsonb_agg(page ORDER BY page."fullName" ASC, page."driverId" ASC), '[]'::jsonb) AS data
       FROM page
-    `, [limit, offset]);
+    `, [limit, offset, search.pattern, typeof vehicleType === "string" ? vehicleType.trim() : null]);
     const { data, total } = result.rows[0];
 
     res.status(200).json({
@@ -139,6 +147,8 @@ dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
     client.release();
   }
 });
+
+dispatchRouter.use(driverDetailRouter);
 
 const assignmentSchema = z.strictObject({
   driverId: z.uuid(),

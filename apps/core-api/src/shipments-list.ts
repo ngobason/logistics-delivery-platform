@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
+import { parseListSearch, searchableColumn } from "./list-search";
 import { pool } from "./db";
 import { evaluateLateDelivery } from "./late-delivery";
 import { readShipmentEtaSnapshot, shipmentEtaInputs, responseEtaSignal, etaResponseFields,
@@ -26,7 +27,7 @@ export function createShipmentsListRouter(shadow?: AiEtaShadow, resolver?: Shipm
   return Router().get("/api/v1/shipments", listShipments.bind(null, shadow, resolver));
 }
 
-async function readFinalListPage(userId: string, status: string | undefined, limit: number, offset: number, capturedIds: string[]) {
+async function readFinalListPage(userId: string, status: string | undefined, limit: number, offset: number, capturedIds: string[], searchPattern: string | null) {
   // Count and page share a statement snapshot. Check access to captured rows
   // separately from the status filter, so a status change is not a 403.
   const { rows } = await pool.query(
@@ -35,7 +36,7 @@ async function readFinalListPage(userId: string, status: string | undefined, lim
        FROM users u LEFT JOIN drivers d ON d.user_id = u.id AND u.role = 'DRIVER'
        WHERE u.id = $1
      ), visible AS NOT MATERIALIZED (
-       SELECT s.id, s.current_status, s.created_at
+       SELECT s.id, s.current_status, s.created_at, s.tracking_code, s.recipient_name, s.recipient_phone
        FROM shipments s CROSS JOIN actor a
        WHERE a.is_active AND (
          a.role IN ('ADMIN', 'DISPATCHER') OR
@@ -43,7 +44,9 @@ async function readFinalListPage(userId: string, status: string | undefined, lim
          (a.role = 'DRIVER' AND s.driver_id = a.driver_id)
        )
      ), filtered AS (
-       SELECT id, created_at FROM visible WHERE $2::varchar IS NULL OR current_status = $2
+       SELECT id, created_at FROM visible
+       WHERE ($2::varchar IS NULL OR current_status = $2)
+         AND ($6::text IS NULL OR ${searchableColumn("tracking_code")} LIKE $6 OR ${searchableColumn("recipient_name")} LIKE $6 OR ${searchableColumn("recipient_phone")} LIKE $6)
      ), page AS (
        SELECT id FROM filtered ORDER BY created_at DESC, id DESC LIMIT $3 OFFSET $4
      )
@@ -57,7 +60,7 @@ async function readFinalListPage(userId: string, status: string | undefined, lim
        ST_Y(s.dropoff_geom::geometry) AS dropoff_lat, ST_X(s.dropoff_geom::geometry) AS dropoff_lng
      FROM actor a LEFT JOIN page p ON TRUE LEFT JOIN shipments s ON s.id = p.id
      ORDER BY s.created_at DESC, s.id DESC`,
-    [userId, status ?? null, limit, offset, capturedIds],
+    [userId, status ?? null, limit, offset, capturedIds, searchPattern],
   );
   const actor = rows[0];
   if (!actor?.actor_active) throw new EtaReadAuthorizationError(401);
@@ -97,8 +100,9 @@ async function listShipments(shadow: AiEtaShadow | undefined, resolver: Shipment
   const limit = parseInteger(req.query.limit, 20, 1, 100);
   const offset = parseInteger(req.query.offset, 0, 0, 2147483647);
   const status = req.query.status;
+  const search = parseListSearch(req.query.q);
   if (
-    limit === null || offset === null ||
+    limit === null || offset === null || search === null || Object.keys(req.query).some(key => key.startsWith("q[")) ||
     (status !== undefined &&
       (typeof status !== "string" || !shipmentStatuses.includes(status as typeof shipmentStatuses[number])))
   ) {
@@ -164,6 +168,11 @@ if (role === "DRIVER") {
       values.push(status);
       conditions.push(`s.current_status = $${values.length}`);
     }
+    if (search.pattern !== null) {
+      values.push(search.pattern);
+      const placeholder = `$${values.length}`;
+      conditions.push(`(${searchableColumn("s.tracking_code")} LIKE ${placeholder} OR ${searchableColumn("s.recipient_name")} LIKE ${placeholder} OR ${searchableColumn("s.recipient_phone")} LIKE ${placeholder})`);
+    }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
 
     const totalResult = await client.query(
@@ -201,7 +210,7 @@ if (role === "DRIVER") {
     const attempts = new Map(resolved.map(result => [result.identity.shipmentId, result]));
     if (signal.aborted || res.destroyed) return;
     if (resolver?.mode === "ai-first") {
-      const final = await readFinalListPage(userId, status, limit, offset, inputs.map(input => input.identity.shipmentId));
+      const final = await readFinalListPage(userId, status, limit, offset, inputs.map(input => input.identity.shipmentId), search.pattern);
       if (signal.aborted || res.destroyed) return;
       ({ rows, role, total } = final);
       // Newly visible rows can use rule ETA. A second inference would reopen the race.

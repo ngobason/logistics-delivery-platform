@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { statusLabels, type ShipmentStatus } from "./shipment-status";
 
 const paths: Record<string, ReactNode> = {
+  search: <><circle cx="10.5" cy="10.5" r="6.5" /><path d="m16 16 5 5" /></>,
   overview: (
     <>
       <rect x="3" y="3" width="7" height="7" rx="1.5" />

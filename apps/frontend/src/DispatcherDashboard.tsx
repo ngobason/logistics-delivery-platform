@@ -7,6 +7,8 @@ import {
   type DispatchData,
   type DispatchShipment,
 } from "./use-dispatch-data";
+import { DriverDirectory, DriverPicker } from "./DriverPicker";
+import { SearchForm } from "./SearchForm";
 import { Icon, Journey, StatusTag } from "./ui";
 
 type Props = {
@@ -17,6 +19,8 @@ type Props = {
   data?: DispatchData;
   focusShipmentId?: string;
   active?: boolean;
+  tab?: "shipments" | "drivers";
+  onTabChange?: (tab: "shipments" | "drivers") => void;
 };
 export default function DispatcherDashboard({
   token,
@@ -26,6 +30,8 @@ export default function DispatcherDashboard({
   data,
   focusShipmentId,
   active = true,
+  tab,
+  onTabChange,
 }: Props) {
   const apiFetch = useSessionFetch();
   const local = useDispatchData(
@@ -37,7 +43,9 @@ export default function DispatcherDashboard({
   const {
     shipments,
     drivers,
+    driverTotal,
     shipmentTotal,
+    queueTotal,
     shipmentOffset,
     setShipmentOffset,
     queueLoading,
@@ -46,6 +54,10 @@ export default function DispatcherDashboard({
     driversError,
     reload,
   } = queue;
+  const [localTab, setLocalTab] = useState<"shipments" | "drivers">("shipments");
+  const currentTab = tab ?? localTab;
+  const switchTab = (next: "shipments" | "drivers") => { setLocalTab(next); onTabChange?.(next); };
+  const [driverLabels, setDriverLabels] = useState<Record<string, string>>({});
   const [selectedDrivers, setSelectedDrivers] = useState<
     Record<string, string>
   >({});
@@ -141,34 +153,29 @@ export default function DispatcherDashboard({
   }
   const totalPages = Math.ceil((shipmentTotal ?? 0) / DISPATCH_LIMIT);
   return (
-    <section className="dispatcher-dashboard" aria-label="Điều phối vận đơn">
-      <div className="page-heading page-heading-row">
-        <div>
-          <h2>Điều phối giao hàng</h2>
-          <p>Phân công đúng tài xế, sẵn sàng cho hành trình tiếp theo.</p>
+    <section className="dispatcher-dashboard shipment-panel" aria-label="Điều phối vận đơn">
+      <div className="dispatch-toolbar">
+        <div className="workspace-tabs" role="tablist" aria-label="Điều phối">
+          {(["shipments", "drivers"] as const).map((value, index) => <button key={value} role="tab"
+            id={`dispatch-tab-${value}`} aria-selected={currentTab === value} aria-controls={`dispatch-panel-${value}`}
+            tabIndex={currentTab === value ? 0 : -1} onClick={() => switchTab(value)}
+            onKeyDown={event => {
+              if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+              event.preventDefault();
+              const next = event.key === "Home" ? "shipments" : event.key === "End" ? "drivers" : index === 0 ? "drivers" : "shipments";
+              switchTab(next); document.getElementById(`dispatch-tab-${next}`)?.focus();
+            }}>
+            {value === "shipments" ? "Chờ phân công" : "Tài xế khả dụng"}
+            <span className="tab-count">{value === "shipments" ? queueLoading ? "—" : queueTotal ?? "—" : driversLoading || driversError ? "—" : driverTotal ?? "—"}</span>
+          </button>)}
         </div>
-        <button
-          className="secondary-button"
-          onClick={reload}
-          disabled={queueLoading || driversLoading}
-        >
-          <Icon name="refresh" />
-          Làm mới
+        <button className="secondary-button" onClick={reload} disabled={queueLoading || driversLoading}>
+          <Icon name="refresh" />Làm mới
         </button>
       </div>
-      <div className="dispatch-totals">
-        <span>
-          <strong>{queueLoading ? "—" : (shipmentTotal ?? "—")}</strong> vận đơn
-          chờ phân công
-        </span>
-        <span>
-          <strong>
-            {driversLoading || driversError ? "—" : drivers.length}
-          </strong>{" "}
-          tài xế khả dụng
-        </span>
-        {role === "ADMIN" && <span>Chế độ chỉ xem</span>}
-      </div>
+      <div className="dispatch-content" id={`dispatch-panel-${currentTab}`} role="tabpanel" aria-labelledby={`dispatch-tab-${currentTab}`}>
+      {currentTab === "drivers" ? active && <DriverDirectory token={token} refreshKey={queue.revision} /> : <>
+      <SearchForm value={queue.shipmentQuery} onSearch={queue.setShipmentQuery} label="Tìm vận đơn chờ" />
       {(error || queueError) && (
         <p className="error-message" role="alert">
           {error || queueError}
@@ -194,8 +201,9 @@ export default function DispatcherDashboard({
       ) : !queueError && shipments.length === 0 ? (
         <div className="shipment-panel empty-state">
           <Icon name="check" />
-          <h3>Đã xử lý hết hàng chờ</h3>
-          <p>Hiện không có vận đơn nào đang chờ phân công.</p>
+          <h3>{queue.shipmentQuery ? "Không tìm thấy vận đơn" : "Đã xử lý hết hàng chờ"}</h3>
+          <p>{queue.shipmentQuery ? "Thử tìm bằng mã vận đơn, tên hoặc số điện thoại khác." : "Hiện không có vận đơn nào đang chờ phân công."}</p>
+          {queue.shipmentQuery && <button type="button" className="secondary-button" onClick={() => queue.setShipmentQuery("")}>Xóa tìm kiếm</button>}
         </div>
       ) : (
         <div className="dispatcher-shipment-list">
@@ -213,47 +221,32 @@ export default function DispatcherDashboard({
                 dropoff={shipment.dropoff.address}
               />
               <div className="dispatch-recipient">
-                <span>
-                  {shipment.recipientName}
+                <div>
+                  <span className="dispatch-field-label">Người nhận</span>
+                  <strong>{shipment.recipientName}</strong>
                   <small>{shipment.recipientPhone}</small>
-                </span>
-                <span>{shipment.weightKg} kg</span>
+                </div>
+                <div>
+                  <span className="dispatch-field-label">Khối lượng</span>
+                  <strong>{shipment.weightKg} kg</strong>
+                </div>
               </div>
               <ShipmentDeliveryAssessment {...shipment} />
               {role === "DISPATCHER" && (
                 <div className="dispatcher-assignment">
                   <label htmlFor={`driver-${shipment.id}`}>Chọn tài xế</label>
                   <div>
-                    <select
-                      id={`driver-${shipment.id}`}
-                      value={selectedDrivers[shipment.id] || ""}
-                      onChange={(event) =>
-                        setSelectedDrivers((current) => ({
-                          ...current,
-                          [shipment.id]: event.target.value,
-                        }))
-                      }
-                      disabled={
-                        driversLoading ||
-                        drivers.length === 0 ||
-                        assigningId === shipment.id
-                      }
-                    >
-                      <option value="">Chọn tài xế khả dụng</option>
-                      {drivers.map((driver) => (
-                        <option key={driver.driverId} value={driver.driverId}>
-                          {driver.fullName} -{" "}
-                          {driver.vehicleType ?? "Chưa cập nhật loại xe"} (
-                          {driver.licensePlate ?? "Chưa có biển số"})
-                        </option>
-                      ))}
-                    </select>
+                    <DriverPicker id={`driver-${shipment.id}`} token={token} drivers={drivers}
+                      value={selectedDrivers[shipment.id] ?? ""} shipmentCode={shipment.trackingCode} active={active}
+                      selectedLabel={driverLabels[shipment.id]}
+                      onChange={(driverId, label) => { setSelectedDrivers(current => ({ ...current, [shipment.id]: driverId })); setDriverLabels(current => ({ ...current, [shipment.id]: label ?? "" })); }}
+                      disabled={driversLoading || driverTotal === 0 || assigningId === shipment.id} />
                     <button
                       onClick={() => void assign(shipment)}
                       disabled={
-                        !selectedDrivers[shipment.id] ||
+                        !(selectedDrivers[shipment.id]) ||
                         driversLoading ||
-                        !drivers.length ||
+                        driverTotal === 0 ||
                         assigningId !== null
                       }
                     >
@@ -264,7 +257,7 @@ export default function DispatcherDashboard({
                   </div>
                 </div>
               )}
-              {!driversLoading && !driversError && !drivers.length && (
+              {!driversLoading && !driversError && driverTotal === 0 && (
                 <p className="route-note">
                   Hiện chưa có tài xế khả dụng. Có thể phân công khi tài xế
                   chuyển sang Sẵn sàng.
@@ -301,6 +294,8 @@ export default function DispatcherDashboard({
           </button>
         </nav>
       )}
+      </>}
+      </div>
     </section>
   );
 }

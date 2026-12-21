@@ -28,7 +28,10 @@ import {
 import { ShipmentTable } from "./ShipmentTable";
 import "./App.css";
 import { ShipmentStatusActions } from "./ShipmentStatusActions";
+import { SearchForm } from "./SearchForm";
 import { AccountPage } from "./AccountPage";
+import { DriverDetail } from "./DriverDetail";
+import "./DriverPicker.css";
 
 function defaultRoute(role: Session["user"]["role"]) {
   return role === "DRIVER"
@@ -39,6 +42,7 @@ function defaultRoute(role: Session["user"]["role"]) {
 }
 function safeRoute(value: string, role: Session["user"]["role"]) {
   const path = value.split("?")[0];
+  if (path === "/drivers" && (role === "DISPATCHER" || role === "ADMIN")) return "/dispatch?view=drivers";
   if (path === "/account") return "/account";
   const operations = role === "DISPATCHER" || role === "ADMIN";
   if (path === "/shipments" || /^\/shipments\/[\w-]+$/.test(path)) return value;
@@ -59,6 +63,7 @@ function Workspace({
   const apiFetch = useSessionFetch();
   const { accessToken: token, controller } = session;
   const [user, setUser] = useState(session.user);
+  const [driverDetailId, setDriverDetailId] = useState<string | null>(null);
   const operations = user.role === "DISPATCHER" || user.role === "ADMIN";
   const canCreate = user.role === "DISPATCHER" || user.role === "CUSTOMER";
   const [route, setRoute] = useState(() =>
@@ -77,6 +82,15 @@ function Workspace({
   const statusFilter = statuses.includes(rawStatus as ShipmentStatus)
     ? (rawStatus as ShipmentStatus)
     : "ALL";
+  const searchQuery = [...(params.get("q") ?? "")].slice(0, 100).join("");
+  const listHref = (status = statusFilter, nextOffset = 0, query = searchQuery) => {
+    const next = new URLSearchParams();
+    if (status !== "ALL") next.set("status", status);
+    if (query) next.set("q", query);
+    if (nextOffset) next.set("offset", String(nextOffset));
+    return `/shipments${next.size ? `?${next}` : ""}`;
+  };
+  const trackingList = ["IN_TRANSIT", "DELIVERED", "FAILED_DELIVERY"].includes(statusFilter);
   const rawOffset = Number(params.get("offset") ?? 0);
   const offset =
     Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 2147483647
@@ -84,7 +98,6 @@ function Workspace({
       : 0;
   const [revision, setRevision] = useState(0);
   const [visited, setVisited] = useState(() => new Set([path]));
-  const [driversPage, setDriversPage] = useState(0);
   const [draftDirty, setDraftDirty] = useState(false);
   useEffect(() => {
     if (!draftDirty) return;
@@ -103,12 +116,8 @@ function Workspace({
   const [trackingEtaRevision, setTrackingEtaRevision] = useState(0);
   const [detailRevision, setDetailRevision] = useState(0);
   const queue = useDispatchData(token, operations);
-  const visibleDriverPage = Math.min(
-    driversPage,
-    Math.max(0, Math.ceil(queue.drivers.length / 10) - 1),
-  );
   const allQuery = `limit=${PAGE_SIZE}&offset=0`;
-  const activeQuery = `limit=${PAGE_SIZE}&offset=${offset}${statusFilter === "ALL" ? "" : `&status=${statusFilter}`}`;
+  const activeQuery = `limit=${PAGE_SIZE}&offset=${offset}${statusFilter === "ALL" ? "" : `&status=${statusFilter}`}${searchQuery ? `&q=${encodeURIComponent(searchQuery)}` : ""}`;
   const overview = useShipmentPage(allQuery, operations, revision);
   const filtered = useShipmentPage(
     activeQuery,
@@ -123,6 +132,7 @@ function Workspace({
     (next: string) => {
       const allowed = safeRoute(next, user.role);
       if (allowed === routeRef.current) return allowed;
+      setDriverDetailId(null);
       if (
         routeRef.current.split("?")[0] === "/work" &&
         allowed.split("?")[0] === "/shipments"
@@ -283,39 +293,27 @@ function Workspace({
             icon: "dispatch",
             href: "/dispatch",
             group: "Phân công",
-            badge: queue.shipmentTotal,
+            badge: queue.queueTotal,
             selected: path === "/dispatch",
           },
-          {
-            label: "Tài xế khả dụng",
-            icon: "drivers",
-            href: "/drivers",
-            group: "Phân công",
-            selected: path === "/drivers",
-          },
+
         ]
       : []),
-    ...(
-      [
-        ["IN_TRANSIT", "Đang vận chuyển", "truck"],
-        ["DELIVERED", "Đã giao", "check"],
-        ["FAILED_DELIVERY", "Giao thất bại", "failed"],
-      ] as const
-    ).map(([status, label, icon]) => ({
-      label,
-      icon,
-      href: `/shipments?status=${status}`,
-      group: "Theo dõi",
-      selected:
-        (path === "/shipments" || !!detailId) && statusFilter === status,
-    })),
+    {
+      label: "Theo dõi",
+      icon: "truck",
+      href: "/shipments?status=IN_TRANSIT",
+      group: "Điều hành",
+      selected: (path === "/shipments" || !!detailId) &&
+        ["IN_TRANSIT", "DELIVERED", "FAILED_DELIVERY"].includes(statusFilter),
+    },
   ];
   const title = detailId
     ? listLabel
     : path === "/account"
       ? "Tài khoản của tôi"
       : path === "/shipments"
-        ? listLabel
+        ? trackingList ? "Theo dõi" : listLabel
         : (items.find((item) => item.href.split("?")[0] === path)?.label ??
           listLabel);
   const openDetails = (id: string) => {
@@ -382,13 +380,7 @@ function Workspace({
       {path === "/account" && <AccountPage onUpdated={setUser} />}
       {path === "/overview" && operations && (
         <>
-          <div className="page-heading page-heading-row">
-            <div>
-              <h2>Tổng quan vận hành</h2>
-              <p>Nắm bắt hàng chờ, tài xế và những hành trình mới nhất.</p>
-            </div>
-            {createButton}
-          </div>
+          {createButton && <div className="page-actions">{createButton}</div>}
           <section className="overview-stats" aria-label="Tổng quan vận hành">
             <button
               className="metric-card"
@@ -415,14 +407,14 @@ function Workspace({
               <span>
                 <small>Chờ phân công</small>{" "}
                 <strong>
-                  {queue.queueLoading ? "—" : (queue.shipmentTotal ?? "—")}
+                  {queue.queueLoading ? "—" : (queue.queueTotal ?? "—")}
                 </strong>
               </span>
               <Icon name="arrow" />
             </button>
             <button
               className="metric-card"
-              onClick={() => navigate("/drivers")}
+              onClick={() => navigate("/dispatch?view=drivers")}
             >
               <span className="metric-icon green">
                 <Icon name="drivers" />
@@ -432,7 +424,7 @@ function Workspace({
                 <strong>
                   {queue.driversLoading || queue.driversError
                     ? "—"
-                    : queue.drivers.length}
+                    : queue.driverTotal ?? "—"}
                 </strong>
               </span>
               <Icon name="arrow" />
@@ -461,9 +453,9 @@ function Workspace({
                 <p className="empty-state" role="status">
                   Đang tải hàng chờ…
                 </p>
-              ) : queue.shipments.length ? (
+              ) : queue.previewShipments.length ? (
                 <div className="queue-preview">
-                  {queue.shipments.slice(0, 2).map((shipment) => (
+                  {queue.previewShipments.slice(0, 2).map((shipment) => (
                     <article key={shipment.id}>
                       <div className="preview-title">
                         <strong>{shipment.trackingCode}</strong>
@@ -500,7 +492,7 @@ function Workspace({
                 <h3>Tài xế khả dụng</h3>
                 <button
                   className="text-button"
-                  onClick={() => navigate("/drivers")}
+                  onClick={() => navigate("/dispatch?view=drivers")}
                 >
                   Xem tất cả
                   <Icon name="arrow" />
@@ -528,9 +520,7 @@ function Workspace({
                           {driver.licensePlate ?? "Chưa có biển số"}
                         </small>
                       </div>
-                      <span className="status-tag status-delivered">
-                        Sẵn sàng
-                      </span>
+                      <button type="button" className="text-button" onClick={() => setDriverDetailId(driver.driverId)} aria-label={`Xem chi tiết ${driver.fullName}`}>Xem chi tiết</button>
                     </article>
                   ))}
                 </div>
@@ -540,9 +530,6 @@ function Workspace({
                   <p>Chưa có tài xế sẵn sàng.</p>
                 </div>
               )}
-              <p className="panel-footnote">
-                Chỉ hiển thị tài xế hiện có thể nhận vận đơn.
-              </p>
             </section>
           </div>
           <section className="shipment-panel">
@@ -584,14 +571,7 @@ function Workspace({
       )}
       {path === "/shipments" && (
         <>
-          <div className="page-heading page-heading-row">
-            <div>
-              <h2>{listLabel}</h2>
-              <p>Theo dõi tiến độ và thông tin giao nhận ở một nơi.</p>
-            </div>
-            {createButton}
-          </div>
-          <section className="summary-grid" aria-label="Thống kê vận đơn">
+          {!trackingList && <section className="summary-grid" aria-label="Thống kê vận đơn">
             {stats.map((stat) => (
               <article className="summary-card" key={stat.label}>
                 <span className={`metric-icon ${stat.color}`}>
@@ -604,18 +584,40 @@ function Workspace({
                 </div>
               </article>
             ))}
-          </section>
-          <section className="shipment-panel">
-            <div className="panel-heading panel-heading-flex">
-              <h3>Danh sách vận đơn</h3>
+          </section>}
+          <section className="shipment-panel" aria-label="Danh sách vận đơn">
+            {["IN_TRANSIT", "DELIVERED", "FAILED_DELIVERY"].includes(statusFilter) && (
+              <div className="tracking-toolbar">
+              <div className="workspace-tabs" role="tablist" aria-label="Theo dõi vận đơn">
+                {(["IN_TRANSIT", "DELIVERED", "FAILED_DELIVERY"] as const).map(status => (
+                  <button key={status} role="tab" aria-selected={statusFilter === status}
+                    aria-controls="tracking-shipments" id={`tab-${status}`} tabIndex={statusFilter === status ? 0 : -1}
+                    onClick={() => navigate(listHref(status))}
+                    onKeyDown={event => {
+                      const tabs = ["IN_TRANSIT", "DELIVERED", "FAILED_DELIVERY"];
+                      const index = tabs.indexOf(status);
+                      const next = event.key === "ArrowRight" ? (index + 1) % 3 : event.key === "ArrowLeft" ? (index + 2) % 3 : event.key === "Home" ? 0 : event.key === "End" ? 2 : -1;
+                      if (next < 0) return;
+                      event.preventDefault(); navigate(listHref(tabs[next] as ShipmentStatus));
+                      document.getElementById(`tab-${tabs[next]}`)?.focus();
+                    }}>{statusLabels[status]}</button>
+                ))}
+              </div>
+              <button className="icon-button secondary-button" aria-label="Tải vận đơn" title="Tải vận đơn" onClick={refreshLists} disabled={list.loading}><Icon name="refresh" /></button>
+              </div>
+            )}
+            <div id="tracking-shipments" role={["IN_TRANSIT", "DELIVERED", "FAILED_DELIVERY"].includes(statusFilter) ? "tabpanel" : undefined}
+              aria-labelledby={["IN_TRANSIT", "DELIVERED", "FAILED_DELIVERY"].includes(statusFilter) ? `tab-${statusFilter}` : undefined}>
+            {!trackingList && <div className="panel-heading panel-heading-flex shipment-list-toolbar">
+              {!trackingList && createButton}
               <div className="table-tools">
-                <label className="filter-control">
+                {!trackingList && <label className="filter-control">
                   Trạng thái
                   <select
                     value={statusFilter}
                     onChange={(event) =>
                       navigate(
-                        `/shipments${event.target.value === "ALL" ? "" : `?status=${event.target.value}`}`,
+                        listHref(event.target.value as ShipmentStatus | "ALL"),
                       )
                     }
                   >
@@ -626,7 +628,7 @@ function Workspace({
                       </option>
                     ))}
                   </select>
-                </label>
+                </label>}
                 <button
                   className="icon-button secondary-button"
                   aria-label="Tải vận đơn"
@@ -637,7 +639,8 @@ function Workspace({
                   <Icon name="refresh" />
                 </button>
               </div>
-            </div>
+            </div>}
+            <SearchForm value={searchQuery} onSearch={query => navigate(listHref(statusFilter, 0, query))} />
             {list.error && (
               <p className="error-message" role="alert">
                 {list.error}
@@ -674,7 +677,7 @@ function Workspace({
                     disabled={offset === 0}
                     onClick={() =>
                       navigate(
-                        `/shipments?${statusFilter !== "ALL" ? `status=${statusFilter}&` : ""}offset=${Math.max(0, offset - PAGE_SIZE)}`,
+                        listHref(statusFilter, Math.max(0, offset - PAGE_SIZE)),
                       )
                     }
                   >
@@ -685,7 +688,7 @@ function Workspace({
                     disabled={offset + PAGE_SIZE >= page.total}
                     onClick={() =>
                       navigate(
-                        `/shipments?${statusFilter !== "ALL" ? `status=${statusFilter}&` : ""}offset=${offset + PAGE_SIZE}`,
+                        listHref(statusFilter, offset + PAGE_SIZE),
                       )
                     }
                   >
@@ -694,6 +697,7 @@ function Workspace({
                 </div>
               </nav>
             )}
+            </div>
           </section>
         </>
       )}
@@ -722,88 +726,14 @@ function Workspace({
             refreshKey={0}
             onRefresh={refreshLists}
             active={path === "/dispatch"}
+            tab={new URLSearchParams(route.split("?")[1]).get("view") === "drivers" ? "drivers" : "shipments"}
+            onTabChange={tab => navigate(tab === "drivers" ? "/dispatch?view=drivers" : "/dispatch")}
             focusShipmentId={
               new URLSearchParams(route.split("?")[1]).get("shipment") ??
               undefined
             }
           />
         </div>
-      )}
-      {path === "/drivers" && operations && (
-        <>
-          <div className="page-heading page-heading-row">
-            <div>
-              <h2>Tài xế khả dụng</h2>
-              <p>Danh sách tài xế sẵn sàng nhận vận đơn · Chỉ xem</p>
-            </div>
-            <button
-              className="secondary-button"
-              onClick={queue.reload}
-              disabled={queue.driversLoading}
-            >
-              <Icon name="refresh" />
-              Làm mới
-            </button>
-          </div>
-          <section className="shipment-panel">
-            {queue.driversError && (
-              <p className="error-message" role="alert">
-                {queue.driversError}
-              </p>
-            )}
-            {queue.driversLoading ? (
-              <p className="empty-state" role="status">
-                Đang tải tài xế…
-              </p>
-            ) : !queue.drivers.length ? (
-              <p className="empty-state">Chưa có tài xế sẵn sàng.</p>
-            ) : (
-              <div className="available-drivers">
-                {queue.drivers
-                  .slice(visibleDriverPage * 10, visibleDriverPage * 10 + 10)
-                  .map((driver) => (
-                    <article key={driver.driverId}>
-                      <Initials name={driver.fullName} />
-                      <div>
-                        <strong>{driver.fullName}</strong>
-                        <small>
-                          {driver.licensePlate ?? "Chưa có biển số"} ·{" "}
-                          {driver.vehicleType ?? "Chưa có loại xe"}
-                        </small>
-                      </div>
-                      <span className="status-tag status-delivered">
-                        Sẵn sàng
-                      </span>
-                    </article>
-                  ))}
-              </div>
-            )}
-            {queue.drivers.length > 10 && (
-              <nav className="pagination" aria-label="Phân trang tài xế">
-                <button
-                  className="secondary-button"
-                  disabled={!visibleDriverPage}
-                  onClick={() => setDriversPage(visibleDriverPage - 1)}
-                >
-                  Trước
-                </button>
-                <span>
-                  Trang {visibleDriverPage + 1} /{" "}
-                  {Math.ceil(queue.drivers.length / 10)}
-                </span>
-                <button
-                  className="secondary-button"
-                  disabled={
-                    (visibleDriverPage + 1) * 10 >= queue.drivers.length
-                  }
-                  onClick={() => setDriversPage(visibleDriverPage + 1)}
-                >
-                  Sau
-                </button>
-              </nav>
-            )}
-          </section>
-        </>
       )}
       {path === "/work" && user.role === "DRIVER" && (
         <DriverDashboard token={token} />
@@ -838,7 +768,6 @@ function Workspace({
             <section aria-label="Chi tiết vận đơn">
               <div className="page-heading detail-heading">
                 <div>
-                  <p className="eyebrow">Chi tiết vận đơn</p>
                   <h2>{detail.trackingCode}</h2>
                 </div>
                 <StatusTag status={detail.currentStatus} />
@@ -906,6 +835,7 @@ function Workspace({
           )}
         </>
       )}
+      {driverDetailId && operations && path === "/overview" && <DriverDetail driverId={driverDetailId} token={token} onClose={() => setDriverDetailId(null)} />}
     </WorkspaceShell>
   );
 }

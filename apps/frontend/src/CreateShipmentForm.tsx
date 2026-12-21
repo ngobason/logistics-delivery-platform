@@ -384,10 +384,6 @@ export function CreateShipmentForm({
   }
   return (
     <section aria-label="Tạo vận đơn">
-      <div className="page-heading">
-        <h2>Tạo vận đơn mới</h2>
-        <p>Điền thông tin giao nhận và ghim hai điểm trên hành trình.</p>
-      </div>
       <form ref={formRef} className="create-form" onSubmit={submit} noValidate>
         <section className="shipment-panel form-section">
           <div className="panel-heading">
