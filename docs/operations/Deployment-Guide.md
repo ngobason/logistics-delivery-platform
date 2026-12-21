@@ -1117,3 +1117,110 @@ Rollback từ trạng thái pending khôi phục release đã xác minh gần nh
 [CI](../../.github/workflows/ci.yml) chạy build, unit test và integration Core, Auth, Notification, cùng lint/test/build Frontend. Workflow GPS giữ typecheck, integration và Playwright E2E ở cả chế độ test thông thường và production containers. Workflow AI ETA giữ inference tests và kiểm tra runtime image cô lập. Cả ba tái sử dụng qua `workflow_call` trên tag phát hành.
 
 Release candidate checks dùng Compose thật với digest tổng hợp khác nhau để kiểm tra preflight và apply cho cả lần chuyển đầu tiên và lần nâng cấp đã có journal. Ma trận bao phủ Rule và Shadow, mỗi mode có và không có HTTPS. Các test này mô phỏng thao tác Engine và kiểm tra drift, lỗi readiness, khôi phục và thay thế input. CI chạy thêm test lock thật trên Linux. Rule smoke chạy trên stack CI cô lập với schema và dữ liệu cấu hình tổng hợp. Image AI kiểm tra dependencies, import và từ chối khởi động khi thiếu model. Readiness với frozen model thật và allowlist HTTPS thuộc gate triển khai được phê duyệt riêng.
+
+## 12. D3 – Single-VM monitoring and observability
+
+The [monitoring utility](../../infra/monitoring/monitor.py) provides an on-demand, read-only snapshot of the `logistics-delivery-cloud` project for NFR25–NFR28. It uses Python 3, the local Docker socket, Linux `/proc` and filesystem statistics, existing private health endpoints, RabbitMQ CLI and PostgreSQL aggregate queries. It requires no additional packages, agents, containers, credentials file or exposed ports. Use the reviewed, operator-owned source on the Ubuntu VM during an approved operational window. The implementation baseline was `a3f62209c12766088305a141990954bd8f270449` on `feature/azure-cloud-deployment`, with the Core dependency and Shadow test fixes committed. Live VM acceptance remains pending.
+
+### 12.1. Routine checks
+
+From the root of the reviewed source tree on the VM, select the mode of the running release. Docker access requires the existing authorized operator privilege. These commands also work with the digest-pinned release because discovery uses the Compose project and service labels, excluding Compose one-off containers.
+
+```bash
+sudo python3 -B infra/monitoring/monitor.py --mode rule
+sudo python3 -B infra/monitoring/monitor.py --mode shadow
+# Choose only the command matching the running deployment.
+
+# Machine-readable snapshot, with restrictive permissions on the local output file
+umask 077
+sudo python3 -B infra/monitoring/monitor.py --mode shadow --json > monitoring-snapshot.json
+echo $?
+
+# Example threshold overrides (adjust to the approved workload)
+sudo python3 -B infra/monitoring/monitor.py --mode shadow \
+  --cpu-warn 90 --memory-warn 90 --disk-warn 85 --container-cpu-warn 200 \
+  --backlog-warn 200 --retry-warn 20 --failed-warn 1 --age-warn 600 --timeout 15
+```
+
+| Exit | Meaning | Operator action |
+|---|---|---|
+| `0` | All requested observations succeeded and no threshold was reached | Record the snapshot in the approved test window |
+| `1` | Warning, such as resource pressure, queue depth, historical failed records, starting health or unexpected AI container | Repeat after a suitable interval and investigate trends |
+| `2` | Confirmed failed check, such as missing/stopped required container, unhealthy Docker state, wrong Core mode or Shadow origin, HTTP non-200, missing expected queue or work queue without a consumer | Investigate the affected component before accepting readiness. CLI argument errors also return 2 with a fixed error message (stderr in text mode, JSON on stdout with `status` and `exit_code` in JSON mode) |
+| `3` | Observation unknown due to timeout, command failure, unavailable probe or malformed output, with no confirmed failure | Verify operator access, tool/runtime availability and dependencies, then repeat |
+
+Precedence is failure, unknown, warning, healthy. JSON snapshots include the mode, UTC completion time, exit code and per-check status, fixed diagnostic message and numeric metrics. Text shows the same observations. A Docker discovery failure leaves container observations unavailable. The monitor discards command stderr, limits captured stdout to 1 MiB, rejects oversized or excessively nested JSON (maximum 32 nesting levels), and emits only fixed messages and selected aggregates. Invalid CLI argument values, environment variables, database names, event identifiers, coordinates, message payloads and log lines are excluded from output.
+
+Each Docker command has an outer deadline of 10 seconds by default (`--timeout` accepts 4–300 seconds). Container exec commands use the image's `timeout -s KILL` at one second below that deadline, including Redis and RabbitMQ probes. RabbitMQ also uses the native CLI `-t` deadline at two seconds below the outer deadline. PostgreSQL sets `PGCONNECT_TIMEOUT` (at most three seconds) and a server statement timeout (the remaining container-side budget), with `default_transaction_read_only=on`. Core/GPS HTTP clients have an internal deadline and a bounded response body. The Core `/health/db` check is deferred when the direct PostgreSQL probe cannot establish readiness, avoiding repeated DB requests during a known dependency outage. The monitor bounds its client request and subprocess; the existing HTTP handler owns its database query and can finish separately after a disconnect. Recheck after dependency recovery rather than looping health requests during an outage.
+
+Local image capability checks used cached `redis:7.4-alpine` (Redis CLI 7.4.11), `rabbitmq:4-management` (uutils timeout 0.10.0) and `postgis/postgis:16-3.4` (psql 16.4, GNU timeout 8.32), plus the representative cached Core image `logistics-core-api:local-demo-aaa18b4` (GNU timeout 9.1). All provided the required timeout executable and terminated an isolated sleeping command at its one-second deadline (exit 124 or 137). RabbitMQ CLI `-t` was accepted for both diagnostic tools. A separate temporary PostgreSQL instance used RAM-backed synthetic data and a Unix socket to verify a read-only session, rejected writes and cancellation of a sleeping statement by the one-second server deadline. The checks used network-disabled cached images and temporary containers without image pulls, persistent application data or deployed services. [PostgreSQL 16 connection parameters](https://www.postgresql.org/docs/16/libpq-envars.html) · [PostgreSQL 16 statement timeout](https://www.postgresql.org/docs/16/runtime-config-client.html) · [RabbitMQ CLI options](https://www.rabbitmq.com/docs/man/rabbitmqctl.8). Verify the deployed image capabilities during live acceptance. A snapshot makes sequential observations which may span several seconds or longer during a failure. Repeat after convergence if a rollout or restart overlaps the sample.
+
+### 12.2. Metrics and thresholds
+
+| Observation | Source and interpretation |
+|---|---|
+| VM CPU | One-second `/proc/stat` sample, warning at 85% by default |
+| VM RAM | `MemTotal` and `MemAvailable`, warning at 85% used |
+| Disk | Root filesystem and Docker data-root filesystem, total/available bytes and utilization, warning at 80%. On the approved single OS disk they can report the same capacity. |
+| Containers | Docker state, health, uptime since last start, restart count, CPU and approximate memory usage/limit. CPU warning defaults to 100% (one logical CPU; Docker CPU percentages may exceed 100). Memory warning defaults to 85% of the Docker-reported limit. |
+| Core and frontend | Core loopback `/health` and `/health/db`; frontend `/health` and `/api/v1/health` through the internal Compose network from Core. The expected JSON fields or frontend `ok` body are validated. The frontend image's own Docker health check adds an independent liveness signal. |
+| PostgreSQL, Redis and RabbitMQ | Read-only `SELECT 1`, Redis `PING`, `rabbitmq-diagnostics -q ping`, plus SQL and broker queue queries; no host-published dependency port required |
+| GPS worker | Container-local `/health` verifies `consuming && !stopping`; five-minute count of committed `gps_processed_events` ledger entries measures durable unique processing activity. Zero can be normal without input. |
+| AI ETA | Rule expects AI to be absent. Shadow requires the AI container and `/readyz` from Core across the existing inference network. The existing compiled Core configuration parser must resolve Shadow with the approved internal origin `http://ai-eta:8000` before the readiness request is permitted. A mismatching origin is a confirmed configuration failure; an unverifiable configuration leaves readiness unknown. Only a fixed diagnostic is emitted. No prediction is requested. |
+| Outbox | Counts of `PENDING`, pending with retries and `FAILED`, plus age of oldest pending row in seconds. A failed Outbox row is distinct from a broker DLQ entry. |
+| GPS broker queues | `tracking.locations`, `.retry.1`–`.retry.3`, `.dead` |
+| Notification broker queues | `logistics.notifications`, `.ready`, `.retry.1`–`.retry.3`, `.dlq` |
+| Notification DB | Delivery counts by state, expired processing leases, pending/initial-active/retrying handoff counts, and five-minute finished/abandoned attempt outcomes. A first publication with a valid claim lease is initial-active. A first attempt whose claim was released or expired, or a subsequent publication attempt, is retrying. Confirmed handoffs are excluded from these counts. Runner uses the existing Mock Provider. |
+
+RabbitMQ queries use the approved root vhost `/`, with ready/unacknowledged messages and consumer counts for the known durable queues. Validate each known queue independently within a successful, parseable listing. An invalid row makes that queue unknown unless a valid work queue consumer count confirms zero consumers with depth unavailable. Duplicate observations are ambiguous and unknown. Other confirmed failures and observations are preserved. An unidentifiable row makes absence uncertain; a queue missing from a complete inventory is a confirmed failure. A failed command or invalid, oversized or excessively nested whole response leaves the broker listing unknown. Retry and dead-letter queues need no active consumers. Other queues (including temporary tracking SSE subscribers) are excluded. Work/retry/dead-letter depth is ready plus unacknowledged. The default backlog warning is 100 messages or pending rows, retries warn at 10, failed/dead/unknown/expired records warn at 1, and oldest pending Outbox age warns at 300 seconds. All comparisons are inclusive and adjustable via the command options above. Historical failed deliveries and expired leases warrant investigation even if services are currently ready. Counts overlap in places and should be interpreted per check. These are initial operational thresholds, not NFR acceptance limits.
+
+Run a snapshot after VM start and release convergence, before demonstrations, periodically during bounded tests (for example every 1–5 minutes, avoiding overlap), and before controlled shutdown. Compare queue ready/unacknowledged counts, age, five-minute ledger/attempt activity and restart counts across snapshots. Increasing age/depth with no progress indicates a stalled pipeline. The SQL aggregates may scan existing tables, so use the bounded timeouts and choose a sampling interval appropriate for the data volume. No cleanup, replay, queue consumption, synthetic login, GPS submission or provider call is performed by the monitor.
+
+### 12.3. Troubleshooting and protected log diagnostics
+
+The existing cloud overlays define Docker `json-file` logging with rotation at `10m`, retaining at most three files per container, including optional AI. This is a bounded local diagnostic window. Review of the current source identifies these diagnostic markers and checks. Actual VM log content has not been inspected during D3 implementation.
+
+| Signal | Investigation |
+|---|---|
+| Core `/health/db` or PostgreSQL probe fails | Check DB readiness, schema migrations and connection configuration in the protected operator session. Core logs include `Database connection failed`. |
+| Outbox age/depth increases | Check RabbitMQ ping, queue availability and publisher state. Logs include `Outbox publisher cycle failed` and `Outbox publisher stopped`. |
+| GPS readiness fails or retry/DLQ increases | Check Redis/PostgreSQL/broker health and GPS worker state. Logs include `GPS worker unavailable` and `GPS processing failed; scheduling retry/DLQ`. Compare committed GPS count with known test input. |
+| Notification queue has no consumers or handoff/lease/dead counts increase | Check runner state and the persisted delivery/attempt/handoff aggregates. Logs include `RUNNER_STARTUP_FAILED` and `RUNNER_SHUTDOWN_INCOMPLETE`. The runner has `restart: no` by design. Follow the approved recovery procedure before restarting. |
+| AI readiness fails | Check Shadow mode, private DNS/connection, model mount, artifact approval and AI container health. The AI service can log `ETA estimator prediction failed.` during inference. Shadow readiness does not measure model accuracy or actual inference latency. |
+| Frontend private health/proxy fails | Check frontend Docker health and Core readiness. Verify internal Nginx upstream resolution after an approved rollout. External HTTPS allowlist and TLS remain separate acceptance checks. |
+| VM resource pressure | Compare host CPU/RAM and per-container utilization, Docker storage and cloud CPU credits/disk I/O. Review GPS/history retention and disk headroom with the database owner before any cleanup. |
+
+For bounded troubleshooting, an authorized operator can count known log messages without emitting raw lines. Example on the VM for the Outbox Publisher, using the fixed project and service labels:
+
+```bash
+set -o pipefail
+id=$(sudo docker --host unix:///var/run/docker.sock ps -a -q \
+  --filter label=com.docker.compose.project=logistics-delivery-cloud \
+  --filter label=com.docker.compose.service=outbox-publisher \
+  --filter label=com.docker.compose.oneoff=False)
+if [[ $id =~ ^[a-f0-9]{12,64}$ ]]; then
+  sudo docker --host unix:///var/run/docker.sock logs --since 15m --tail 1000 "$id" 2>&1 |
+    awk 'index($0,"Outbox publisher cycle failed:"){n++} END{print "outbox_cycle_errors=" n+0}'
+fi
+```
+
+Use the same procedure for the relevant service and fixed marker from the table. Check the pipeline exit status; a failed log command makes the count unavailable. A zero count only describes the retained time/line window. Raw system and application logs can contain sensitive error details or request metadata. Keep any authorized detailed inspection in the restricted operator session, with redaction before sharing findings. Avoid publishing raw logs, environment dumps, full Docker inspection objects, queue message bodies, database records or GPS/customer data in acceptance reports.
+
+### 12.4. Azure-native monitoring and remaining acceptance
+
+The [cloud architecture decision](../architecture/Cloud-Deployment-Decision.md) requires Azure Monitor and application metrics covering VM health, CPU credits, disk I/O, network traffic, latency, errors, queue backlog and failure counts. In a later approved VM window, use the Azure portal VM **Monitoring / Metrics** to review platform CPU, availability, CPU credits remaining/consumed for the burstable B-series host, disk I/O and network traffic. Azure platform host metrics and the Activity Log are collected by default. Resource Health and Service Health can report platform disruptions or maintenance. Review the existing configuration first. [Microsoft Learn – VM monitoring](https://learn.microsoft.com/en-us/azure/azure-monitor/vm/monitor-vm) · [B-series CPU credit model](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/b-family) · [Azure Monitor alert types](https://learn.microsoft.com/azure/azure-monitor/alerts/alerts-types).
+
+VM guest metrics, log centralization, retention and continuous alerting may require Azure Monitor Agent, data collection rules and a metrics/log workspace, depending on the selected configuration. Review the need, cost, retention, access and redaction policy with the Azure owner before enabling any collection or alert/action-group resources. Confirm actual metric availability, alert delivery and all-in costs against NFR11 (USD 45/month). [Microsoft Learn – VM data collection](https://learn.microsoft.com/en-us/azure/azure-monitor/vm/monitor-virtual-machine-data-collection) · [VM alerts](https://learn.microsoft.com/en-us/azure/azure-monitor/vm/monitor-virtual-machine-alerts).
+
+The snapshot supplies health and aggregate evidence for NFR25–NFR28. NFR26 additionally requires measured event ingress/processing and retry/error rates, HTTP p95 latency and GPS-to-SSE latency under defined workloads. Snapshot counts and GPS/Notification five-minute measures provide partial evidence. Core ETA diagnostics are currently in-process (`readAiEtaShadowDiagnostics`), without a supported operational exporter. During combined D3–D5 live acceptance, use controlled synthetic workloads with declared input counts, duration, valid-request denominators and end-to-end timestamp measurements to establish throughput, latency, retry/error rates and availability. NFR27 requires useful, protected traceability across API, workers, broker and Notification. Use targeted inspection of bounded logs and synthetic event evidence to verify traceability and redaction. Propose application instrumentation only for demonstrated gaps that the existing workload measurements and protected diagnostics cannot address. NFR28 also requires configuration, service-state and rollback/recovery evidence. Full end-to-end measurements, traceability/redaction, retention, alert delivery and recovery remain live acceptance gates. The monitoring tool provides on-demand snapshots.
+
+During combined D3–D5 live acceptance, the VM operator should run approved Rule and Shadow snapshots against their deployed modes, check missing optional AI behavior in Rule and private readiness in Shadow, compare aggregates with isolated synthetic workload evidence, verify resource and CPU-credit behavior during warm-up and sustained tests, and capture warning/unavailable observations during authorized failure/recovery tests. Verify the container-side deadlines and PostgreSQL connection/statement budgets under dependency failure, bounded logs and no sensitive output, monitor duration and thresholds, existing TLS/NSG behavior, recovery, and the Azure Monitoring/cost evidence above. Reuse existing platform metrics, alert rules and action groups where sufficient. Check guest filesystem capacity alarms against the shared disk; seek separate approval only if current monitoring cannot satisfy the collection or alert requirements. Coordinate test windows and log access with the VM operator, data/schema checks with the database owner, and workload/alert acceptance with the project owner. Frontend checks exercise the existing Nginx endpoints and do not depend on the redesign.
+
+Local regression validation uses synthetic fixtures, an isolated in-memory handoff table, actual local subprocess deadline tests and mocked Node HTTP/configuration probes. No application service or external provider is contacted:
+
+```powershell
+python -B -m unittest discover -s infra/monitoring -p 'test_*.py' -v
+python -B -c "import ast,pathlib; [ast.parse(p.read_text(encoding='utf-8')) for p in pathlib.Path('infra/monitoring').glob('*.py')]"
+python -B -c "import sys,subprocess; sys.path.insert(0,'infra/monitoring'); import monitor; [subprocess.run(['node','--check'],input=script,text=True,check=True) for script in (monitor.HTTP,monitor.MODE)]"
+git diff --check
+```
