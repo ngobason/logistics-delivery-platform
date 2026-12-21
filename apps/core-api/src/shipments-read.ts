@@ -128,7 +128,7 @@ async function readShipmentDetails(shadow: AiEtaShadow | undefined, resolver: Sh
   } catch (error) {
     if (signal.aborted || res.destroyed) return;
     if (error instanceof EtaReadAuthorizationError) { res.status(error.status).json({ code: error.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN", message: "Read authorization changed" }); return; }
-    console.error("Read shipment failed:", error);
+    console.error("Read shipment failed");
     res.status(500).json({ code: "INTERNAL_ERROR", message: "Could not get shipment" });
   } finally {
     if (!released) client.release();

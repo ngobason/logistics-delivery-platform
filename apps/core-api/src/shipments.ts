@@ -227,7 +227,7 @@ shipmentsRouter.post("/api/v1/shipments", async (req, res) => {
     res.status(201).json(shipment);
   } catch (error) {
     if (transactionOpen) await client.query("ROLLBACK").catch(() => undefined);
-    console.error("Create shipment failed:", error);
+    console.error("Create shipment failed");
     if ((error as { code?: string }).code === "23505") {
       res.status(409).json({ code: "CONFLICT", message: "Unique constraint conflict" });
     } else {

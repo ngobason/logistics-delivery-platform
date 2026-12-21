@@ -9,7 +9,7 @@ export function sendTrackingError(res: Response, error: unknown) {
   if (error instanceof ApiError) {
     res.status(error.status).json({ code: error.code, message: error.message });
   } else {
-    console.error("Tracking dependency unavailable:", error instanceof Error ? error.message : "Unknown error");
+    console.error("Tracking dependency unavailable");
     res.status(503).json({ code: "SERVICE_UNAVAILABLE", message: "Tracking dependency unavailable; retry with the same event IDs" });
   }
 }

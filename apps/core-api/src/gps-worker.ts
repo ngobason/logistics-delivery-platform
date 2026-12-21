@@ -44,7 +44,7 @@ async function consume() {
         await settle(batch.slice(middle));
         return;
       }
-      console.error("GPS processing failed; scheduling retry/DLQ:", error instanceof Error ? error.message : "Unknown error");
+      console.error("GPS processing failed; scheduling retry/DLQ");
       for (const item of batch) {
         if (closed) break;
         await retryGpsMessage(channel, item.message);
@@ -99,7 +99,7 @@ async function main() {
       if (!schema.trigger_index) throw new Error("Apply migration 005_notification_triggers.sql before starting GPS Worker");
       if (!stopping) await consume();
     }
-    catch (error) { console.error("GPS worker unavailable:", error instanceof Error ? error.message : "Unknown error"); }
+    catch { console.error("GPS worker unavailable"); }
     finally { consuming = false; }
     if (!stopping) await delay(3000);
   }
@@ -111,5 +111,5 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => {
   stopping = true;
   void stopConnection?.().catch(() => undefined);
 });
-void main().catch(error => { console.error(error); process.exitCode = 1; })
+void main().catch(() => { console.error("GPS worker stopped"); process.exitCode = 1; })
   .finally(() => healthServer?.close());

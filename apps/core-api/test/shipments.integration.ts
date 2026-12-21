@@ -201,12 +201,19 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
     assert.deepEqual(await h.counts(), { shipments: before.shipments + 1, events: before.events + 1, outbox: before.outbox + 1 });
   });
 
-  await t.test("SM-AC-05/10: PostgreSQL rounds weight to two decimals and rejects weight rounded to zero", async () => {
+  await t.test("SM-AC-05/10: PostgreSQL rejects rounded-zero weight without logging the rejected row", async st => {
     const key = randomUUID();
     const before = await h.counts();
-    const failed = await h.request("POST", "/api/v1/shipments", customer, shipmentBody({ weightKg: 0.004 }), key);
+    const diagnostic = st.mock.method(console, "error", () => {});
+    const failed = await h.request("POST", "/api/v1/shipments", customer, shipmentBody({
+      weightKg: 0.004, recipientName: "Synthetic rejected recipient", recipientPhone: "0000001234",
+      pickup: { address: "Synthetic rejected pickup", coordinates: { latitude: 21.1234, longitude: 105.5678 } },
+    }), key);
     expectError(failed, 500, "INTERNAL_ERROR");
     assert.deepEqual(await h.counts(), before);
+    assert.equal(diagnostic.mock.callCount(), 1);
+    const args = diagnostic.mock.calls[0].arguments as unknown[];
+    assert.ok(args.length === 1 && args[0] === "Create shipment failed", "Unsafe rejected-row diagnostic");
 
     const shipment = await h.createShipment(customer, { weightKg: 1.234 }, key);
     assert.equal(shipment.weightKg, 1.23);

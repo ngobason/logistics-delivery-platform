@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import test from "node:test";
 import type { ConfirmChannel, Options } from "amqplib";
+import { pool } from "../src/db";
 import {
   Broker,
   BrokerPublishError,
@@ -10,6 +11,7 @@ import {
   getRabbitUrl,
   publishBatch,
   publishWithConfirm,
+  runPublisher,
 } from "../src/outbox-publisher";
 
 const message = {
@@ -406,4 +408,24 @@ test("redelivers after DB rollback with the original eventId", async () => {
   );
   await publishBatch({ connect: async () => client } as never, channel, config);
   assert.deepEqual(publishedEventIds, ["event-id", "event-id"]);
+});
+
+test("publisher cycle errors report only the fixed diagnostic", { timeout: 5000 }, async t => {
+  const priorListeners = new Set(process.listeners("SIGTERM"));
+  const diagnostic = t.mock.method(console, "error", () => {
+    const stop = process.listeners("SIGTERM").find(listener => !priorListeners.has(listener));
+    assert.ok(stop, "Expected the publisher shutdown handler");
+    stop("SIGTERM");
+  });
+  t.mock.method(Broker.prototype, "connect", async () => fakeChannel(() => true));
+  const end = t.mock.method(pool, "end", async () => {});
+  const db = { connect: async () => {
+    throw Object.assign(new Error("synthetic-private-database-message"), { detail: "synthetic-rejected-row" });
+  } };
+  await runPublisher(db, config);
+  assert.equal(diagnostic.mock.callCount(), 1);
+  const args = diagnostic.mock.calls[0].arguments as unknown[];
+  assert.ok(args.length === 1 && args[0] === "Outbox publisher cycle failed", "Unsafe publisher diagnostic");
+  assert.equal(end.mock.callCount(), 1);
+  assert.deepEqual(process.listeners("SIGTERM"), [...priorListeners]);
 });

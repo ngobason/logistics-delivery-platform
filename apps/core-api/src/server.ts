@@ -60,8 +60,8 @@ app.get("/health/db", async (_req, res) => {
       service: "postgres",
       database: result.rows[0].database_name,
     });
-  } catch (error) {
-    console.error("Database connection failed:", error);
+  } catch {
+    console.error("Database connection failed");
 
     res.status(503).json({
       status: "error",
