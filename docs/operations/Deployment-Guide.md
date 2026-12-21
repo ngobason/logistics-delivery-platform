@@ -429,6 +429,41 @@ cloud+=(-f compose.cloud.yaml)
 
 Reverse geocoding phía Core được cố định ở chế độ tắt. Bản đồ và routing trong trình duyệt có phụ thuộc bên ngoài hiện hữu. Khi kiểm thử riêng, dùng dữ liệu tổng hợp và chặn hoặc mock các request này. Trước phát hành công khai, cần phê duyệt các phụ thuộc trình duyệt hoặc áp dụng chính sách chặn phù hợp, hoàn tất quản lý secrets và image CI/CD, kiểm tra TLS, forwarded headers, SSE, rollback và phục hồi trên VM.
 
+### 10.2. Kết quả nghiệm thu Cloud Runtime (D2.4)
+
+Ngày kiểm thử: 2026-12-21.
+
+- Release revision: `ae7ebdb`.
+- Môi trường: Azure East Asia, Standard_B4as_v2.
+- Docker Engine 29.10.2, Docker Compose v5.8.1.
+- Rule ETA stack: 8/8 service chạy thành công.
+- Private frontend truy cập được qua SSH tunnel.
+- Runtime secrets được bảo vệ ngoài repository.
+- Database migrations 001–005: PASS.
+
+| Hạng mục | Kết quả |
+|---|---|
+| Infrastructure và application startup | PASS |
+| Synthetic role accounts | 4/4 PASS |
+| Shipment creation và assignment | PASS |
+| Shipment lifecycle đến DELIVERED | PASS |
+| GPS ingestion và Journey persistence | 2/2 events |
+| Tracking, SSE và Rule ETA | PASS |
+| Outbox | 5/5 PUBLISHED, không retry |
+| Mock Notification | 3/3 SENT, mỗi milestone một successful attempt |
+| Controlled stack stop/start | 8/8 services phục hồi |
+| Durable database state | Không thay đổi sau restart |
+| RabbitMQ consumer recovery | PASS |
+| Retry/DLQ queues | Trống tại thời điểm lấy mẫu |
+
+Smoke run ID: `9f0c93a0-4522-411b-8aeb-98d31cfbad23`.
+
+Smoke shipment ID: `15646d7c-5ad6-47c2-b0cf-b17d020bbc24`.
+
+Demo driver được chuẩn bị bằng SQL có giới hạn phạm vi, sau khi được phê duyệt; đây là test fixture, không phải chức năng thay đổi availability qua API.
+
+Kết quả nghiệm thu chỉ áp dụng cho private Rule ETA runtime và Mock Notification. AI Shadow runtime, HTTPS công khai, live notification provider, backup/restore và NFR dưới tải thực tế chưa được nghiệm thu. Recovery test thực hiện khi stack không có workload đang xử lý.
+
 ## 11. Kiểm tra tự động qua CI
 
 Workflow `.github/workflows/ci.yml` sử dụng GitHub Actions trên Pull Request và thực thi:
