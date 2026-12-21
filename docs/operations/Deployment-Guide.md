@@ -635,6 +635,13 @@ function New-D25IngressPlan {
         $webRules = @('PublicHttp', 'DenyOtherHttp', 'PublicHttps', 'DenyOtherHttps')
         $beforeOther = @($change.before.security_rule | Where-Object { $_.name -notin $webRules } | Sort-Object name)
         $afterOther = @($change.after.security_rule | Where-Object { $_.name -notin $webRules } | Sort-Object name)
+        # AzureRM can represent an unset rule description as null or an empty string.
+        foreach ($rule in ($beforeOther + $afterOther)) {
+            $description = $rule.PSObject.Properties['description']
+            if ($null -ne $description -and $null -eq $description.Value) {
+                $description.Value = ''
+            }
+        }
         if ((ConvertTo-Json -InputObject $beforeOther -Depth 20 -Compress) -cne
             (ConvertTo-Json -InputObject $afterOther -Depth 20 -Compress)) {
             throw 'Existing non-web NSG rules changed; review the protected plan.'
