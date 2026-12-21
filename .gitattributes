@@ -1,1 +1,2 @@
 /infra/nginx/reload-after-renewal.sh text eol=lf
+/infra/deploy/release-images.sh text eol=lf

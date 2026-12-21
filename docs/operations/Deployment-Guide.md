@@ -1043,14 +1043,77 @@ Release runtime `9b10f0c`, project Compose `logistics-delivery-cloud`. Core dùn
 
 - Chưa quan sát được Core kiểm tra toàn bộ response body, kết quả hoàn tất nội bộ hay kết quả timeout nội bộ. Mốc HTTP 200 trên mạng chỉ đo đến khi phản hồi bắt đầu. Tổng thời gian inference chưa được đo.
 - Chưa đo tải hoặc xác lập độ chính xác của AI trên dữ liệu giao hàng thực tế. F05 về paired telemetry còn mở.
-- F06 về phạm vi áp dụng của advisory còn mở. Lockfile Core chứa `semver` `7.8.5`. Handoff C4.5 ghi nhận `GHSA-rfgr-cjwv-66j6`. Cần xác minh riêng phạm vi ảnh hưởng trước khi nghiệm thu bảo mật.
+- F06 vẫn mở. Review độc lập D2.7 xác nhận phiên bản trong production lockfile Core thuộc dải ảnh hưởng đã báo cáo của `GHSA-rfgr-cjwv-66j6`. Security reviewer phải ghi nhận quyết định xử lý riêng trước khi phê duyệt publication.
 - Native rollback HTTPS an toàn qua reboot vẫn hoãn đến D5. Chưa xác lập mức sẵn sàng phát hành công khai.
+
+### 10.6. Phát hành image và rollout thủ công (D2.7.1–D2.7.4)
+
+Release cho một VM Azure dùng ba image `linux/amd64` trong GHCR riêng tư. Core API, GPS Worker, Outbox và Notification dùng chung image Core. Frontend và AI ETA dùng hai image riêng. Giữ nguyên Rule hoặc Shadow và cấu hình HTTPS giới hạn đang chạy trong suốt rollout. Shadow vẫn trả ETA do Rule quyết định, dùng model đã chốt từ D2.6 và tiếp tục dùng Mock Notification.
+
+#### Quyền GitHub và gate phát hành
+
+[Workflow Azure](../../.github/workflows/azure-release.yml) chỉ nhận tag push trên repository chính, kiểm tra tag được bảo vệ, tên dạng `azure-vX.Y.Z` và commit thuộc lịch sử `origin/main`. Các workflow CI, GPS và AI ETA chạy lại trên cùng commit. Chỉ job `publish` có `packages: write` và dùng environment `azure-ghcr-publication`. Job build lại đúng revision, chạy smoke trên chính ba image sẽ push, sau đó mới đăng nhập GHCR bằng `GITHUB_TOKEN`. Mỗi package có tag là toàn bộ SHA commit. Dùng digest của manifest registry để rollout. Artifact Actions duy nhất của job publish là `release-manifest.json` với revision, ba image theo digest và identity của model (version, SHA-256, số byte). Tải artifact từ run đã được phê duyệt trong thời hạn 14 ngày và lưu cùng release. Một lần push dở dang có thể để lại package hoặc tag nhưng chưa tạo release có thể dùng để deploy. Chỉ dùng manifest từ run hoàn tất và đã được phê duyệt.
+
+Repository operator cần cấu hình các mục sau trong GitHub **trước khi tạo tag**.
+
+| GitHub UI | Cấu hình cần có |
+| --- | --- |
+| **Settings → Rules → Rulesets** | Bảo vệ `main`, yêu cầu PR, review và các check hiện hành. Đưa quy trình này vào `main` qua PR đã duyệt trước khi tag. Với tag `azure-v*`, tạo rule Active giới hạn creation, chỉ cho operator phát hành bypass rule này. Dùng rule Active riêng để chặn update và deletion, với bypass list trống. |
+| **Settings → Environments** | Tạo sẵn `azure-ghcr-publication`. Thêm required reviewer độc lập, bật prevent self-review và tắt bypass của admin khi UI hỗ trợ. Chọn **Selected branches and tags**, thêm rule loại **Tag** `azure-v*` và bỏ tất cả branch rules. Kiểm tra publication job thực sự chờ phê duyệt. |
+| **Settings → Actions → General** | Đặt `GITHUB_TOKEN` mặc định read-only. Giữ fork PR ở quyền đọc, không cấp secrets hoặc token ghi cho PR. Yêu cầu full-length SHA pin cho actions nếu có tùy chọn. |
+| **Packages → Package settings** | Xác minh cả ba package dưới namespace `ngobason` có visibility **Private**. Kiểm tra trước với package đã tồn tại và ngay sau lần push đầu tiên với package mới. Chỉ cấp repository này quyền GitHub Actions cần thiết để publish. Giới hạn quyền đọc riêng cho danh tính pull của VM, kiểm tra lại chính sách kế thừa từ repository công khai. Giữ version/digest của release hiện tại và release trước. |
+
+Tham chiếu [GitHub Rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository), [GitHub Environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments), [Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) và [GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
+
+#### Chuẩn bị release trên VM
+
+1. Security reviewer xử lý gate F06 cho đúng commit và dependencies của runtime. Production lockfile hiện thuộc dải ảnh hưởng được báo cáo. Lưu kết luận và quyết định phê duyệt trước publication. F05 về paired telemetry vẫn mở. Repository operator chỉ tạo tag và yêu cầu reviewer duyệt publication sau khi có phê duyệt phát hành riêng. Output CI và phê duyệt publication là đầu vào cho phê duyệt triển khai riêng của VM operator.
+2. VM operator xác minh run thành công, tag, revision và ba digest. Tính SHA-256 chữ thường của chính file manifest đã duyệt trước khi chuyển staging và ghi checksum trong hồ sơ phê duyệt. Tạo source archive từ đúng commit qua `git archive` như mục 10.3. Kiểm tra cả `infra/deploy/release-images.sh` và hook Nginx trong archive đều dùng LF. Chuyển archive và manifest cùng run qua SSH giới hạn hiện có. Kiểm tra entry của archive trước khi giải nén. Chỉ cài cây source được duyệt, root-owned, dưới `/var/lib/logistics-delivery/releases/<full-source-sha>/`, cùng `release-manifest.json` ở gốc cây release. Giữ `/var/lib/logistics-delivery` ở mode `0700`. Các đường dẫn do root quản lý phải là đường dẫn thật, với file/thư mục không cho group hoặc other ghi. Ở lần chuyển từ source build, đặt archive của **revision đang chạy đã được nghiệm thu** ở thư mục tương tự và truyền revision này qua `--baseline`. Baseline cần các lớp Compose gốc tương ứng. Xác minh revision của baseline với hồ sơ rollout hiện tại.
+3. Duy trì `/etc/logistics-delivery/cloud.env` ở quyền chỉ root đọc và ghi. Ở lần chuyển đầu tiên, xác minh nội dung file này với bản baseline đã duyệt trong nơi lưu bí mật trước khi cho phép controller ghi nhận baseline. Với Shadow, kiểm tra file model theo mount đã duyệt, root-owned, nằm ngoài release archive, với UID `10001` đọc được. Giữ model, dữ liệu và runtime env ngoài archive, source, image và artifact. Quy trình chạy trong quyền Docker root hiện có và chỉ cần GHCR pull auth. Sau một lần phê duyệt cấp quyền riêng, dùng danh tính có quyền đọc ba package và token classic chỉ có `read:packages` theo GHCR. Dùng `docker login ghcr.io --password-stdin` với Docker credential store được bảo vệ, hoặc đăng xuất ngay sau khi pull và apply hoàn tất. Truyền giá trị từ nơi lưu bí mật. Tránh shell history, tham số dòng lệnh và log cho credential.
+4. Database owner xác nhận schema đang dùng tương thích với **cả hai** release, đặc biệt khi có migration. Xác minh backup và phương án khôi phục ngoài VM. Ký duyệt từng lần apply hoặc rollback trước khi dùng `--schema-compatible`. Quy trình image chỉ làm việc với schema hiện có.
+5. Trong cửa sổ rollout đã duyệt, dành đủ chỗ cho các image đích, image hiện tại và image quay lui. Giữ nguyên project, topology, TLS policy và NSG. Tạm dừng các thao tác Compose thủ công, chỉnh runtime env/model, restart VM và image prune trong cùng cửa sổ. Chạy controller qua phiên SSH ổn định. Script dùng lock chung trên VM và Docker socket cục bộ. Thay đổi có chủ đích đối với credentials, model, mạng, mount hoặc cấu hình runtime cần cửa sổ và quy trình phê duyệt riêng cùng phương án cập nhật baseline đã xác minh. Quy trình rollout image sẽ chặn khi phát hiện drift.
+
+#### Preflight, apply, verify và rollback
+
+Ví dụ cho VM đang ở Shadow và có HTTPS giới hạn. Nhập SHA của hai revision đã duyệt. Với Rule, dùng `--mode rule`. Với cấu hình chỉ dùng SSH tunnel, bỏ `--https-host`. Giữ cùng lựa chọn trên mọi lệnh của đợt rollout và các lần chạy tiếp theo.
+
+```bash
+read -r -p 'Approved release commit SHA: ' revision
+read -r -p 'Deployed baseline commit SHA: ' baseline
+read -r -p 'Approved manifest SHA-256: ' manifest_sha256
+controller=(sudo python3 -B "/var/lib/logistics-delivery/releases/$revision/infra/deploy/deploy.py"
+  --mode shadow --https-host logistics-delivery-platform.eastasia.cloudapp.azure.com)
+"${controller[@]}" preflight "$revision" --baseline "$baseline" --manifest-sha256 "$manifest_sha256"
+```
+
+Sau khi preflight thành công và có phê duyệt vận hành và schema, chạy apply rồi verify.
+
+```bash
+"${controller[@]}" apply "$revision" --baseline "$baseline" --manifest-sha256 "$manifest_sha256" --schema-compatible
+"${controller[@]}" verify
+```
+
+Sau lần chuyển đầu tiên, bỏ `--baseline` trên cả `preflight` và `apply`. Tiếp tục nhập `--manifest-sha256` từ hồ sơ phê duyệt. Dùng controller từ source đã được review và cài đặt trong cây release do root kiểm soát. Preflight kiểm tra manifest, cấu hình Compose có hiệu lực và trạng thái hiện tại trước mọi lần pull. Controller đối chiếu cấu hình Docker đang chạy với baseline đã duyệt, gồm environment và credential trong bộ nhớ, mặc định image cộng với override Compose, command, restart, mount, cổng và mạng. Shadow còn đối chiếu checksum file model tại host và bản bind mount bên trong container. Sau khi pull, controller xác minh revision, source label, platform `linux/amd64` và các mặc định runtime của image đích. Các biến metadata phiên bản của base image có thể thay đổi giữa hai image.
+
+Với mọi container ứng dụng, controller đối chiếu `HostConfig` trước pull, trước khi tạo lại container trong apply hoặc rollback thông thường, và sau khi hội tụ. Khi recovery từ trạng thái pending, controller kiểm tra container ứng dụng sau khi hội tụ vì một số container có thể chưa tồn tại. Phép kiểm tra bao phủ memory limit, reservation, swap và swappiness, giới hạn và affinity CPU, PID, OOM, shared memory, ulimit và trọng số block I/O. Controller dùng giới hạn CPU, memory và PID cùng memory reservation từ `deploy.resources` theo cách Docker Compose cục bộ ánh xạ. Khi có memory limit, swap mặc định là tổng memory và swap bằng hai lần memory limit. Các cấu hình không thể đối chiếu an toàn, như giới hạn block I/O cho từng thiết bị, NUMA affinity và CPU reservation dành cho Swarm, dừng rollout. Phép kiểm tra đọc cấu hình Docker và cần nghiệm thu riêng cho khả năng thực thi giới hạn của kernel trên VM.
+
+Trong mỗi thao tác, controller giữ bản sao env và Compose đã render ở thư mục tạm chỉ root truy cập, rồi dùng cấu hình đã kiểm tra cho apply và tự rollback. Controller giữ checksum cùng ba digest đã duyệt trong journal root-only và xác thực lại staging trước khi thay container. Journal chỉ lưu identity và digest. Nếu phiên bị kill, chỉ dọn thư mục tạm root-only còn sót sau khi xác nhận thao tác Docker cũ đã kết thúc. Giữ bản sao cấu hình env đã duyệt trong nơi lưu bí mật để có thể khôi phục đúng nội dung khi recovery cần.
+
+Apply chỉ pull các digest ứng dụng trong mode đang chạy. Controller ghi journal trước khi thay container, chỉ chạy các service ứng dụng với `--no-deps --no-build --pull never`, rồi tạo lại frontend sau Core để làm mới DNS upstream. PostgreSQL, Redis và RabbitMQ tiếp tục chạy với các container, dữ liệu và phiên bản hiện có. Trong Shadow, readiness của AI được kiểm tra từ Core trên bridge riêng.
+
+Sau apply hoặc rollback, kiểm tra riêng từ địa chỉ quản trị trong allowlist qua HTTPS và xác minh bên ngoài allowlist vẫn bị chặn theo mục 10.3. Khi chạy tunnel-only, kiểm tra qua tunnel hiện có. Dùng dữ liệu demo tổng hợp đã duyệt để kiểm tra login, GPS/SSE, Outbox và Mock Notification trong cửa sổ vận hành. Probe loopback trong controller xác minh đường đi TLS và Core qua Host Nginx, còn NSG cần kiểm tra từ các nguồn mạng tương ứng.
+
+Khi readiness thất bại, controller thử tự quay về release đã được xác minh trước đó. Nếu phiên bị gián đoạn hoặc tự rollback thất bại, `state.json` giữ release đang xử lý và apply mới bị chặn. Sau khi lệnh Docker còn chạy đã kết thúc và có phê duyệt tương thích schema, dùng controller đã duyệt với cùng lựa chọn topology.
+
+```bash
+"${controller[@]}" rollback --schema-compatible
+"${controller[@]}" verify
+```
+
+Rollback từ trạng thái pending khôi phục release đã xác minh gần nhất. Rollback thông thường chuyển về release trước và giữ cả hai để có thể chuyển lại khi được duyệt. Controller dùng các digest hoặc image ID đã ghi nhận và kiểm tra lại manifest, source Compose cùng fingerprint cấu hình hiệu lực của đích quay lui. Nếu manifest, Compose hoặc env bị thay thế, phục hồi đúng bản đã duyệt từ nơi lưu bảo vệ trước khi chạy lại rollback. Một lần build khác của cùng source SHA có digest khác cần revision mới để phát hành. Giữ source archive, manifest, journal, frozen model và các image được giữ lại cho hai release. Tránh `docker image prune -a` trong thời gian cần rollback. Giữ nguyên journal khi recovery thất bại để VM operator và database owner xử lý. Nếu thiếu image đã xác minh, cần khôi phục đúng digest hoặc image ID đã ghi nhận theo quy trình riêng được duyệt. Native rollback HTTPS qua reboot tiếp tục thuộc D5.
 
 ## 11. Kiểm tra tự động qua CI
 
-Workflow `.github/workflows/ci.yml` sử dụng GitHub Actions trên Pull Request và thực thi:
+[CI](../../.github/workflows/ci.yml) chạy build, unit test và integration Core, Auth, Notification, cùng lint/test/build Frontend. Workflow GPS giữ typecheck, integration và Playwright E2E ở cả chế độ test thông thường và production containers. Workflow AI ETA giữ inference tests và kiểm tra runtime image cô lập. Cả ba tái sử dụng qua `workflow_call` trên tag phát hành.
 
-- Core API: `npm ci`, `npm run build`, `npm test`.
-- Frontend: `npm ci`, `npm run lint`, `npm run build`.
-
-Workflow kiểm thử GPS sử dụng thêm typecheck, integration tests với PostgreSQL/Redis/RabbitMQ riêng và Playwright browser E2E. Các workflow này kiểm tra mã nguồn, không thay thế quy trình phát hành và kiểm tra sức khỏe sau triển khai.
+Release candidate checks dùng Compose thật với digest tổng hợp khác nhau để kiểm tra preflight và apply cho cả lần chuyển đầu tiên và lần nâng cấp đã có journal. Ma trận bao phủ Rule và Shadow, mỗi mode có và không có HTTPS. Các test này mô phỏng thao tác Engine và kiểm tra drift, lỗi readiness, khôi phục và thay thế input. CI chạy thêm test lock thật trên Linux. Rule smoke chạy trên stack CI cô lập với schema và dữ liệu cấu hình tổng hợp. Image AI kiểm tra dependencies, import và từ chối khởi động khi thiếu model. Readiness với frozen model thật và allowlist HTTPS thuộc gate triển khai được phê duyệt riêng.

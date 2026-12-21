@@ -1,0 +1,15 @@
+# Apply after compose.cloud.yaml. Add the Shadow release layer only in Shadow mode.
+x-core-release: &core-release
+  image: "${RELEASE_CORE_IMAGE:?Set RELEASE_CORE_IMAGE}"
+  build: !reset null
+  pull_policy: never
+
+services:
+  core-api: *core-release
+  gps-worker: *core-release
+  outbox-publisher: *core-release
+  notification-runner: *core-release
+  frontend:
+    image: "${RELEASE_FRONTEND_IMAGE:?Set RELEASE_FRONTEND_IMAGE}"
+    build: !reset null
+    pull_policy: never

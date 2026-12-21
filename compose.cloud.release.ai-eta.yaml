@@ -1,0 +1,6 @@
+# Apply after compose.cloud.release.yaml, only with the existing Shadow layers.
+services:
+  ai-eta:
+    image: "${RELEASE_AI_ETA_IMAGE:?Set RELEASE_AI_ETA_IMAGE}"
+    build: !reset null
+    pull_policy: never
