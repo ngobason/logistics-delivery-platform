@@ -1,0 +1,5 @@
+# Set the subscription ID privately through TF_VAR_subscription_id or an ignored tfvars file.
+location            = "eastasia"
+vm_size             = "Standard_B4as_v2"
+os_disk_size_gib    = 64
+public_ip_dns_label = "logistics-stage-d-example"
