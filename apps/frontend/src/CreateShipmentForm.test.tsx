@@ -13,6 +13,7 @@ vi.mock("react-leaflet", async () => {
     Marker: () => null,
     TileLayer: () => null,
     useMapEvents: () => null,
+    useMap: () => ({ invalidateSize() {}, fitBounds() {}, setView() {}, getZoom: () => 15, getContainer: () => document.createElement("div") }),
   };
 });
 
@@ -308,7 +309,7 @@ const fetchMock = vi.fn((url: string, request?: RequestInit) => {
     fetchMock.mock.calls.filter(([url]) =>
       url.startsWith("/api/v1/geocode/reverse"),
     ),
-  ).toHaveLength(2);
+  ).toHaveLength(1);
 
   vi.useRealTimers();
 

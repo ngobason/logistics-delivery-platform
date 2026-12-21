@@ -1,4 +1,3 @@
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -13,6 +12,13 @@ vi.mock("react-leaflet", async () => {
     Marker: () => null,
     TileLayer: () => null,
     useMapEvents: () => null,
+    useMap: () => ({
+      invalidateSize() {},
+      fitBounds() {},
+      setView() {},
+      getZoom: () => 15,
+      getContainer: () => document.createElement("div"),
+    }),
   };
 });
 
@@ -74,13 +80,7 @@ describe("LocationPicker", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    rerender(
-      <LocationPicker
-        {...props}
-        latitude={11}
-        longitude={107}
-      />,
-    );
+    rerender(<LocationPicker {...props} latitude={11} longitude={107} />);
 
     await act(async () => {
       vi.advanceTimersByTime(1000);
@@ -122,5 +122,49 @@ describe("LocationPicker", () => {
     });
 
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("hủy tra cứu của ghim cũ khi đổi nhanh sang điểm khác", async () => {
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    const fetchMock = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    const pickup = vi.fn();
+    const dropoff = vi.fn();
+    const props = {
+      token: "fixture-token",
+      manualAddress: false,
+      onChange: vi.fn(),
+    };
+    const view = render(
+      <LocationPicker
+        {...props}
+        latitude={10}
+        longitude={106}
+        point="pickup"
+        onAddressChange={pickup}
+      />,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    view.rerender(
+      <LocationPicker
+        {...props}
+        latitude={11}
+        longitude={107}
+        point="dropoff"
+        onAddressChange={dropoff}
+      />,
+    );
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => {
+      second.resolve(mockResponse("Địa chỉ giao mới"));
+      first.resolve(mockResponse("Địa chỉ lấy cũ"));
+    });
+    expect(pickup).not.toHaveBeenCalled();
+    expect(dropoff).toHaveBeenCalledExactlyOnceWith("Địa chỉ giao mới");
   });
 });

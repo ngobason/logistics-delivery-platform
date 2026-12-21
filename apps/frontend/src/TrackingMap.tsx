@@ -11,6 +11,7 @@ import { useDeliveryRoute } from "./use-delivery-route";
 import { fetchGpsJourney, fetchGpsJourneyPage, gpsJourneyPositions, isEarlierJourneyPoint, type GpsJourneyPoint } from "./gps-journey";
 import { GpsJourneyPanel } from "./GpsJourneyPanel";
 import "leaflet/dist/leaflet.css";
+import { MapResize } from "./MapResize";
 
 const driverIcons = {
   live: divIcon({
@@ -357,6 +358,7 @@ if (pending && !skipTailRefresh) {
       onRefresh={() => startJourneyAction({ type: "refresh" })}
       onLoadMore={() => startJourneyAction({ type: "more" })} />
     {(point || displayedJourneyPoints.length > 0) && <MapContainer center={[point?.latitude ?? displayedJourneyPoints[0].latitude, point?.longitude ?? displayedJourneyPoints[0].longitude]} zoom={15} className="tracking-map" scrollWheelZoom={false}>
+      <MapResize/>
       <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
       {planned.route && <>
         <Polyline positions={planned.route.positions} pathOptions={{ color: "#fff", weight: 9, opacity: 0.9 }} interactive={false} />

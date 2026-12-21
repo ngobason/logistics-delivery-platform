@@ -68,9 +68,34 @@ function orderHistoryEvents(events: HistoryEvent[]): HistoryEvent[] {
   return ordered;
 }
 
-function formatStatus(value: string | null): string {
-  if (!value) return "—";
-  return statusLabels[value as ShipmentStatus] ?? value;
+const eventLabels: Record<string, string> = {
+  SHIPMENT_CREATED: "Đã tạo vận đơn",
+  DRIVER_ASSIGNED: "Đã phân công tài xế",
+  SHIPMENT_STATUS_CHANGED: "Thiếu thông tin thay đổi trạng thái",
+  SHIPMENT_ETA_UPDATED: "Cập nhật thời gian giao dự kiến",
+  SHIPMENT_LATE_RISK: "Cảnh báo nguy cơ giao trễ",
+  DRIVER_APPROACHING: "Tài xế đang đến gần điểm giao",
+  NOTIFICATION_NEAR_DESTINATION: "Thông báo tài xế đến gần điểm giao",
+  NOTIFICATION_LATE_RISK: "Thông báo nguy cơ giao trễ",
+};
+
+function formatStatus(value: string): string {
+  return statusLabels[value as ShipmentStatus] ?? "Chưa xác định";
+}
+
+function describeEvent(event: HistoryEvent): string {
+  if (event.fromStatus && event.toStatus && event.fromStatus !== event.toStatus) {
+    return `${formatStatus(event.fromStatus)} → ${formatStatus(event.toStatus)}`;
+  }
+  if (event.toStatus) {
+    return event.eventType === "SHIPMENT_CREATED" && !event.fromStatus
+      ? eventLabels.SHIPMENT_CREATED
+      : `Trạng thái: ${formatStatus(event.toStatus)}`;
+  }
+  if (event.fromStatus) return `Trạng thái trước đó: ${formatStatus(event.fromStatus)}`;
+  return Object.hasOwn(eventLabels, event.eventType)
+    ? eventLabels[event.eventType]
+    : "Sự kiện chưa có mô tả";
 }
 
 async function readError(response: Response): Promise<string> {
@@ -141,7 +166,7 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
   return (
     <section className="shipment-history" aria-label="Lịch sử vận đơn">
       <div className="shipment-history-heading">
-        <h4>Lịch sử trạng thái</h4>
+        <h4>Lịch sử vận đơn</h4>
         {!loading && !error && <span>{total} sự kiện</span>}
       </div>
 
@@ -161,8 +186,7 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
                   {new Date(event.occurredAt).toLocaleString("vi-VN")}
                 </time>
                 <p className="shipment-history-transition">
-                  {formatStatus(event.fromStatus)} <span aria-hidden="true">→</span>{" "}
-                  {formatStatus(event.toStatus)}
+                  {describeEvent(event)}
                 </p>
                 {event.reason && (
                   <p className="shipment-history-reason">

@@ -6,6 +6,7 @@
   },
   "include": [
     "src",
+    "test/account.integration.ts",
     "test/account-provisioning.integration.ts",
     "test/login.integration.ts",
     "test/helpers/core-integration.ts",

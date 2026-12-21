@@ -2,6 +2,8 @@
 
 ## 1. Mục đích và phạm vi
 
+**Bổ sung được duyệt — tự quản lý tài khoản:** phạm vi này cho phép đọc/sửa hồ sơ của chính mình và đổi mật khẩu qua ba operation tại `/api/v1/users/me` và `/api/v1/users/me/password`, theo mục 8 bên dưới. Đây là ngoại lệ cụ thể đối với giới hạn quản lý tài khoản trong các phần cơ sở; không mở rộng sang quản trị tài khoản khác, đổi email/vai trò, đăng ký hoặc quản lý vòng đời token. Luồng đăng nhập đã có trong mã nguồn được giữ nguyên.
+
 Identity & Access cung cấp xác thực JWT Bearer, phân quyền theo vai trò và kiểm soát quyền truy cập theo đối tượng cho các API của Logistics & Delivery Platform. Phạm vi áp dụng xuyên suốt UC01–UC08; đặc biệt bảo vệ vận đơn, thông tin người nhận, lịch sử và vị trí tài xế. Các yêu cầu được truy vết tới `FR-COM-01`–`FR-COM-05`, `FR-COM-10`, `NFR21`–`NFR24`, các quy tắc quyền của từng UC và `BREQ-12`–`BREQ-14`.
 
 Hệ thống sử dụng JWT để **xác minh danh tính khi gọi API**, không cung cấp API đăng ký, đăng nhập, cấp mới, làm mới hay thu hồi JWT trong hợp đồng hiện tại. Trường `password_hash` của bảng `users` không phải bằng chứng đã có hệ thống đăng nhập. Đặc tả này không thêm endpoint Identity hoặc sơ đồ quản lý phiên mới.
@@ -115,3 +117,24 @@ Các thao tác ghi thành công tiếp tục tuân thủ quy tắc idempotency, 
 | `IA-AC-20` | Có đủ bốn role, tài khoản inactive và token chứa role khác DB | Gọi available drivers và reverse geocoding | Dùng role trong DB. Thiếu danh tính hợp lệ nhận `401`, role bị chặn nhận `403` | `IA-REQ-15` | `TC-UC02-09`, `TC-UC01-11` |
 
 Các Test ID là kịch bản trong `docs/testing/Test-Cases.md`. Sự tồn tại của test case không đồng nghĩa test tự động đã được viết hoặc chạy thành công.
+
+## 8. Tự quản lý tài khoản — yêu cầu bổ sung
+
+Nguồn: yêu cầu người dùng đã duyệt mục Tài khoản của tôi, sửa họ tên/số điện thoại và đổi mật khẩu bằng mật khẩu hiện tại; liên quan `FR-COM-02`, `FR-COM-05`, `NFR21`–`NFR24`. Không bổ sung yêu cầu quản trị người dùng vào các Use Case vận đơn.
+
+| Mã | Yêu cầu |
+|---|---|
+| `IA-REQ-16` | Cả bốn vai trò đang hoạt động được đọc hồ sơ của chính JWT subject; trả đúng id, fullName, email, phone, role; không trả hash. |
+| `IA-REQ-17` | Chỉ sửa fullName (trim, 1–150 ký tự Unicode) và phone (trim, tối đa 20, rỗng/null xóa số); PATCH thiếu trường không thay trường đó. Từ chối trường thừa, NUL và surrogate không hợp lệ. |
+| `IA-REQ-18` | Đổi mật khẩu phải xác minh mật khẩu hiện tại và dùng chính sách/hàm băm hiện có cho mật khẩu mới 12–128 ký tự; giữ nguyên khoảng trắng. Sai mật khẩu hiện tại trả 400; không kết thúc phiên hợp lệ. Không ghi đè nếu hash thay đổi đồng thời. |
+| `IA-REQ-19` | Giới hạn đổi mật khẩu theo tài khoản/IP và số tác vụ băm đồng thời; lỗi DB/Redis/native phải đóng quyền xử lý và không lộ thông tin nhạy cảm. Response không cache; không thêm cơ chế thu hồi/cấp token. |
+| `IA-REQ-20` | UI truy cập từ avatar hoặc menu tài khoản, email/vai trò chỉ xem, báo lỗi tại trường, chống gửi lặp, cập nhật tên topbar sau lưu mà không hủy phiên. Mật khẩu không lưu bền vững, không tự retry kết quả mạng chưa xác nhận. |
+
+| AC | Given | When | Then |
+|---|---|---|---|
+| `IA-AC-21` | Có hai tài khoản và một phiên hợp lệ | Đọc/sửa me bằng từng vai trò, kể cả JWT có claim role khác DB | Chỉ thấy/sửa chính subject; role và email giữ nguyên; tài khoản kia không đổi. |
+| `IA-AC-22` | Có hồ sơ | Gửi PATCH partial, phone rỗng/null hoặc fullName không hợp lệ/trường thừa | Partial giữ trường bỏ qua; phone rỗng được xóa; dữ liệu không hợp lệ nhận 400 và không ghi. |
+| `IA-AC-23` | Tài khoản có mật khẩu đã cấp | Đổi bằng mật khẩu hiện tại chính xác, có khoảng trắng | Trả 204; đăng nhập mật khẩu cũ thất bại, mật khẩu mới thành công; token đang dùng vẫn theo hạn cũ. |
+| `IA-AC-24` | Có phiên hợp lệ | Sai mật khẩu hiện tại hoặc hai yêu cầu đổi hash đồng thời | Sai mật khẩu trả 400, không ghi; chỉ một cập nhật dựa trên hash cũ thành công, yêu cầu còn lại trả 409. |
+| `IA-AC-25` | Token thiếu/hết hạn, tài khoản inactive hoặc dependency lỗi/quá tải | Gọi API tài khoản | 401/403/429/503 đúng contract; không ghi; không trả/log credential; Retry-After có trên 429. |
+| `IA-AC-26` | UI tài khoản đã tải | Sửa hồ sơ, gửi lặp, đổi mật khẩu, gặp 400/403/429/lỗi mạng hoặc rời trang | Tên topbar cập nhật không logout; email/role không chỉnh được; gửi một lần; lỗi có thể truy cập; xác nhận mật khẩu chỉ dùng phía UI; không gửi lại mật khẩu tự động. |

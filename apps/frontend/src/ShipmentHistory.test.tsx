@@ -74,7 +74,7 @@ describe("ShipmentHistory", () => {
     expect(
       [...container.querySelectorAll(".shipment-history-transition")].map((node) => node.textContent?.replace(/\s+/g, " ").trim()),
     ).toEqual([
-      "— → Mới tạo",
+      "Trạng thái: Mới tạo",
       "Mới tạo → Đã phân công",
       "Đã phân công → Đã lấy hàng",
       "Đã lấy hàng → Đang vận chuyển",
@@ -87,6 +87,41 @@ describe("ShipmentHistory", () => {
     render(<ShipmentHistory shipmentId="shipment-1" token="test-token" />);
 
     expect(screen.getByRole("status")).toHaveTextContent("Đang tải lịch sử");
+  });
+
+  it("describes non-transition events without empty status arrows or inventing shipment states", async () => {
+    const events = [
+      event({ eventId: "created", eventType: "SHIPMENT_CREATED", fromStatus: null, toStatus: "CREATED", reason: null }),
+      event({ eventId: "eta", eventType: "SHIPMENT_ETA_UPDATED", fromStatus: null, toStatus: null, reason: null }),
+      event({ eventId: "risk", eventType: "SHIPMENT_LATE_RISK", fromStatus: null, toStatus: null, reason: null }),
+      event({ eventId: "near", eventType: "DRIVER_APPROACHING", fromStatus: null, toStatus: null, reason: null }),
+      event({ eventId: "other", eventType: "UNRECOGNIZED_EVENT", fromStatus: null, toStatus: null, reason: null }),
+    ];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(page(events))));
+    const { container } = render(<ShipmentHistory shipmentId="shipment-1" token="test-token"/>);
+    await screen.findByText("Cập nhật thời gian giao dự kiến");
+    expect(screen.getByText("Đã tạo vận đơn")).toBeVisible();
+    expect(screen.getByText("Cảnh báo nguy cơ giao trễ")).toBeVisible();
+    expect(screen.getByText("Tài xế đang đến gần điểm giao")).toBeVisible();
+    expect(screen.getByText("Sự kiện chưa có mô tả")).toBeVisible();
+    expect(screen.getByText("5 sự kiện")).toBeVisible();
+    expect(container.querySelectorAll(".shipment-history-timeline li")).toHaveLength(5);
+    expect(container.querySelector(".shipment-history-timeline")?.textContent).not.toContain("→");
+    expect(screen.queryByText("UNRECOGNIZED_EVENT")).toBeNull();
+  });
+
+  it("handles incomplete, unchanged and unknown status records without a fabricated transition", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(response(page([
+      event({ eventId: "missing", fromStatus: null, toStatus: null, reason: null }),
+      event({ eventId: "same", fromStatus: "IN_TRANSIT", toStatus: "IN_TRANSIT", reason: null }),
+      event({ eventId: "from", fromStatus: "PICKED_UP", toStatus: null, reason: null }),
+      event({ eventId: "unknown", fromStatus: null, toStatus: "UNKNOWN_STATUS", reason: null }),
+    ]))));
+    render(<ShipmentHistory shipmentId="shipment-1" token="test-token"/>);
+    expect(await screen.findByText("Thiếu thông tin thay đổi trạng thái")).toBeVisible();
+    expect(screen.getByText("Trạng thái: Đang vận chuyển")).toBeVisible();
+    expect(screen.getByText("Trạng thái trước đó: Đã lấy hàng")).toBeVisible();
+    expect(screen.getByText("Trạng thái: Chưa xác định")).toBeVisible();
   });
 
   it("shows an empty state for an empty event list", async () => {

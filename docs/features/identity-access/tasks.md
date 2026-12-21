@@ -1,5 +1,24 @@
 # Identity & Access – Implementation Tasks
 
+## IA-TASK-11 — Hồ sơ cá nhân và đổi mật khẩu (phạm vi được người dùng duyệt)
+
+**Yêu cầu:** `IA-REQ-16`–`IA-REQ-20`. **AC:** `IA-AC-21`–`IA-AC-26`.
+
+**Phụ thuộc:** xác minh JWT/DB role hiện có; module password, login limiter, provisioning và frontend session đã có trong nhánh; migration 001 đã có các cột cần dùng. Không yêu cầu thay schema, events hoặc vòng đời token.
+
+**File liên quan:** `docs/api/openapi.yaml`, ba spec Identity & Access; `apps/core-api/src/account.ts`, `server.ts`, `test/account.test.ts`, `test/account.integration.ts`, cấu hình typecheck integration; `apps/frontend/src/AccountPage.tsx`, CSS, App/WorkspaceShell và tests.
+
+**Bước thực hiện:**
+
+1. Chốt contract ba operation me theo thiết kế bổ sung và kiểm tra tham chiếu OpenAPI; chỉ sửa hồ sơ chính subject, không cho đổi email/quyền.
+2. Triển khai parser/no-store, xác thực, projection an toàn và UPDATE có điều kiện. Dùng hash/verify hiện có, Redis namespace riêng, concurrency bound và CAS để không ghi đè mật khẩu đổi đồng thời.
+3. Thêm trang tài khoản responsive và điểm mở từ avatar/menu. Giữ session/controller hiện tại khi cập nhật tên, xử lý lỗi trường, 401/403/429, hủy request cũ và kết quả mạng chưa chắc chắn.
+4. Kiểm thử unit, DB dùng một lần và frontend. Không dùng DB demo hoặc thay mật khẩu tài khoản thật để kiểm thử. Xem ảnh desktop/mobile và kiểm tra bàn phím.
+
+**Lệnh kiểm tra:** Core API: `npm run build`, `npm test`, `npx tsx --test test/account.integration.ts`, `npm run typecheck:integration:core`. Frontend: `npm run lint`, `npm test`, `npm run build`. Integration cần PostgreSQL/PostGIS test biệt lập tại `test/compose.core.yaml`.
+
+**Điều kiện hoàn thành:** ba operation đúng contract và AC; bốn role chỉ tác động chính mình; không trả/log credentials; mật khẩu cũ/mới đúng sau đổi; không ghi đè hash đồng thời; lỗi không làm logout sai; tên topbar cập nhật; báo kết quả kiểm chứng riêng, không đánh dấu tiến độ trong spec.
+
 ## 1. Nguyên tắc thực hiện
 
 Mỗi task yêu cầu đọc `AGENTS.md`, `requirements.md` và `design.md`, đối chiếu source và tests trên nhánh đang làm việc, **báo cáo phần đã tồn tại trước khi sửa**. Không coi danh sách task là yêu cầu viết lại code đã đúng. Mọi thay đổi API/DB/Event Contract hoặc việc thêm login/refresh token phải có quyết định riêng. Giữ nguyên quyền và lỗi của từng route trừ khi có quyết định sửa hợp đồng.

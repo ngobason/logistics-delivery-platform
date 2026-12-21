@@ -17,18 +17,23 @@ import { closeTrackingCache } from "./tracking-cache";
 import { closeTrackingUpdates } from "./tracking-updates";
 import { createLoginRouter } from "./login";
 import { createLoginLimiter } from "./login-limiter";
+import { createAccountRouter } from "./account";
 
 export const app = express();
 const geocoding = createGeocodingRuntime();
 const aiEta = createAiEtaShadow();
 export const readAiEtaShadowDiagnostics = aiEta.diagnostics;
 const loginLimiter = createLoginLimiter(process.env.REDIS_URL);
+const accountLimiter = createLoginLimiter(process.env.REDIS_URL, "auth:password:{admission}");
 const loginPool = createLoginAuthPool();
 
 const PORT = Number(process.env.PORT ?? 3000);
 
 app.use(createLoginRouter({ db: loginPool, admit: loginLimiter.admit,
   readSecret: () => process.env.JWT_SECRET, concurrency: process.env.LOGIN_HASH_CONCURRENCY,
+  trustedProxy: process.env.LOGIN_TRUSTED_PROXY_IP }));
+app.use(createAccountRouter({ db: loginPool, readSecret: () => process.env.JWT_SECRET,
+  admitPassword: accountLimiter.admit, concurrency: process.env.LOGIN_HASH_CONCURRENCY,
   trustedProxy: process.env.LOGIN_TRUSTED_PROXY_IP }));
 app.use(express.json());
 app.use(shipmentsRouter);
@@ -108,6 +113,7 @@ if (require.main === module) {
     void startCleanup("tracking-cache", closeTrackingCache);
     void startCleanup("tracking-updates", closeTrackingUpdates);
     void startCleanup("login-redis", loginLimiter.close);
+    void startCleanup("account-redis", accountLimiter.close);
     void startCleanup("login-pool", () => loginPool.end());
     void startCleanup("core-pool", () => pool.end());
   }

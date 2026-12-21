@@ -425,8 +425,7 @@ if (!fetchSucceeded) {
   return (
     <section className="driver-dashboard">
       <div className="page-heading">
-        <p className="eyebrow">DRIVER WORKSPACE</p>
-        <h2>Khu vực tài xế</h2>
+        <h2>Việc của tôi</h2>
         <p className="description">
           Quản lý đơn hàng được phân công và cập nhật tiến trình giao hàng.
         </p>

@@ -12,6 +12,8 @@ servers:
 security:
 - bearerAuth: []
 tags:
+- name: Accounts
+  description: Authenticated self-service profile and password
 - name: Shipments
   description: Shipment creation and retrieval
 - name: Dispatch
@@ -27,6 +29,103 @@ tags:
 - name: Geocoding
   description: Optional address lookup for shipment entry
 paths:
+  /api/v1/users/me:
+    get:
+      tags: [Accounts]
+      operationId: getOwnAccount
+      summary: Read the authenticated user's profile
+      description: >-
+        CUSTOMER, DISPATCHER, DRIVER and ADMIN can read only the active account identified
+        by the verified JWT subject. Role is read from the database. No user ID is accepted
+        from the client. All responses use Cache-Control no-store. Password hashes are never returned.
+      responses:
+        '200':
+          description: Own profile; email and role are read-only
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountProfile'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/AccountUnavailable'}
+    patch:
+      tags: [Accounts]
+      operationId: updateOwnAccount
+      summary: Update own full name and phone
+      description: >-
+        Updates only the verified subject's active account. At least one editable field
+        is required; unknown fields including id, email and role are rejected. Names and
+        phone numbers are trimmed; an empty phone becomes null. Partial updates retain
+        omitted fields. All responses use Cache-Control no-store.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateOwnAccountRequest'}
+      responses:
+        '200':
+          description: Saved own profile
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountProfile'}
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/AccountChanged'}
+        '413':
+          description: JSON body exceeds 8 KiB; PAYLOAD_TOO_LARGE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/AccountUnavailable'}
+  /api/v1/users/me/password:
+    patch:
+      tags: [Accounts]
+      operationId: changeOwnPassword
+      summary: Change own password after verifying the current password
+      description: >-
+        Requires an active account of one of the four supported roles. Passwords are
+        preserved exactly, including whitespace. Current password must match the stored
+        Argon2id hash; replacement uses the existing provisioning password policy and hash
+        parameters. A compare-and-swap prevents overwriting a concurrent password change.
+        Wrong current password returns 400, not 401, so an otherwise valid session remains
+        active. Existing JWT expiry and session policies are unchanged; this operation does
+        not issue or revoke tokens. No automatic retry after an uncertain network result.
+        Redis admission allows five attempts per account and thirty per client IP over
+        fifteen minutes, in a namespace separate from login; hashing concurrency is bounded
+        by LOGIN_HASH_CONCURRENCY. All responses use Cache-Control no-store.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChangeOwnPasswordRequest'}
+      responses:
+        '204': {description: Password changed; empty body}
+        '400':
+          description: INVALID_REQUEST or CURRENT_PASSWORD_INVALID; no password change
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/AccountChanged'}
+        '413':
+          description: JSON body exceeds 8 KiB; PAYLOAD_TOO_LARGE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '429':
+          description: RATE_LIMITED; no password verification or change
+          headers:
+            Retry-After:
+              description: Seconds until another attempt is allowed
+              schema: {type: integer, minimum: 1}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/AccountUnavailable'}
   /api/v1/shipments:
     post:
       tags: [Shipments]
@@ -860,6 +959,18 @@ components:
         minLength: 1
         maxLength: 128
   responses:
+    AccountUnavailable:
+      description: ACCOUNT_UNAVAILABLE; database, rate limiter or password service unavailable or hashing capacity exhausted
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {code: ACCOUNT_UNAVAILABLE, message: Account service temporarily unavailable}
+    AccountChanged:
+      description: ACCOUNT_CHANGED; account changed concurrently, reload before retrying
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {code: ACCOUNT_CHANGED, message: Account changed; reload and try again}
     InvalidCoreRequest:
       description: Invalid request payload or query parameters
       content:
@@ -977,6 +1088,32 @@ components:
             code: SERVICE_UNAVAILABLE
             message: Tracking dependency unavailable; retry with the same event IDs
   schemas:
+    AccountProfile:
+      type: object
+      additionalProperties: false
+      required: [id, fullName, email, phone, role]
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        fullName: {type: string, minLength: 1, maxLength: 150}
+        email: {type: string, format: email, readOnly: true}
+        phone: {type: string, nullable: true, maxLength: 20}
+        role: {type: string, enum: [CUSTOMER, DISPATCHER, DRIVER, ADMIN], readOnly: true}
+    UpdateOwnAccountRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: Rejects NUL and unpaired Unicode surrogate characters; whitespace is trimmed before length validation
+      properties:
+        fullName: {type: string, minLength: 1, maxLength: 150}
+        phone: {type: string, nullable: true, maxLength: 20}
+    ChangeOwnPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [currentPassword, newPassword]
+      description: Lengths count Unicode characters. Rejects unpaired surrogate characters. Passwords are never trimmed.
+      properties:
+        currentPassword: {type: string, format: password, minLength: 1, maxLength: 128, writeOnly: true}
+        newPassword: {type: string, format: password, minLength: 12, maxLength: 128, writeOnly: true}
     AvailableDriverPage:
       type: object
       required: [data, total, limit, offset]
