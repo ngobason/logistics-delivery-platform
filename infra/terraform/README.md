@@ -47,7 +47,7 @@ Secure Boot and vTPM are enabled. Before provisioning, confirm that the image's 
 
 Keep persistent application data on the managed disk and keep temporary storage clear of application state. Data on the managed disk survives ordinary restart and deallocation. Treat 64 GiB as initial academic-demo capacity, with sustained workload capacity still to be measured. Back up data off the VM and verify restore before any destructive Terraform operation. Deallocation releases compute and retains the VM and its disk. Deletion or Terraform replacement can remove the OS disk under the provider's default behavior. [AzureRM Linux VM disk behavior](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/linux_virtual_machine)
 
-The deployment decision estimates allocated compute at USD 0.21/hour and the 64 GiB disk at USD 4.80/month, plus disk transactions. Retained disk and public IP charges continue after deallocation. D2.2b adds only the VM and its managed OS disk. Host configuration, Docker and application deployment belong to D2.3. [Azure VM billing states](https://learn.microsoft.com/en-us/azure/virtual-machines/states-billing)
+The deployment decision estimates allocated compute at USD 0.21/hour and the 64 GiB disk at USD 4.80/month, plus disk transactions. Retained disk and public IP charges continue after deallocation. D2.2b adds only the VM and its managed OS disk. Host configuration and Docker installation belong to D2.3. Application deployment begins in D2.4. [Azure VM billing states](https://learn.microsoft.com/en-us/azure/virtual-machines/states-billing)
 
 ## Independent initialization and validation
 
@@ -66,3 +66,70 @@ Review the generated lock before committing it. Keep actual subscription configu
 The module declares no backend. When later resource work produces local state, use a restricted operator account and an encrypted filesystem with access limited to authorized operators. Local state and saved plans can contain sensitive values. Use an ignored suffix such as `.tfplan` for saved plans, keep state backups under the same protections, and keep those artifacts out of source control and CI logs. Inject application secrets separately at deployment time.
 
 Remote backend setup and any state migration require separate approval. Before shared or automated infrastructure changes, agree on a backend with encryption, least-privilege access, locking, versioning and recovery. [Terraform sensitive state guidance](https://developer.hashicorp.com/terraform/language/manage-sensitive-data)
+
+
+## VM operations
+
+After provisioning, retrieve the deployment identifiers from Terraform outputs using PowerShell:
+
+```powershell
+$rg = terraform "-chdir=infra/terraform" output -raw resource_group_name
+$vm = terraform "-chdir=infra/terraform" output -raw vm_name
+$fqdn = terraform "-chdir=infra/terraform" output -raw public_dns_fqdn
+```
+
+Connect using the operator's SSH private key. Verify the server host fingerprint through Azure Run Command before accepting it on the first connection.
+
+```powershell
+ssh -i "$HOME\.ssh\logistics_azure" -o HostKeyAlgorithms=ssh-ed25519 "logisticsops@$fqdn"
+```
+
+Start the VM when needed:
+
+```powershell
+az vm start --resource-group $rg --name $vm
+```
+
+Deallocate the VM when it is not in use:
+
+```powershell
+az vm deallocate --resource-group $rg --name $vm
+```
+
+Verify the current power state:
+
+```powershell
+az vm get-instance-view --resource-group $rg --name $vm --query "instanceView.statuses[?starts_with(code, 'PowerState/')].displayStatus" -o tsv
+```
+
+Compute billing stops when the VM is deallocated. Managed disk and public IPv4 charges continue. Do not use Terraform destroy as a routine shutdown operation.
+
+## D2.3 provisioning acceptance
+
+Verified on 2026-12-21:
+
+| Component | Verified result |
+|---|---|
+| Terraform provisioning | 8 added, 0 changed, 0 destroyed |
+| VM size | Standard_B4as_v2 |
+| Region | East Asia |
+| CPU | 4 vCPUs, x86_64 |
+| Memory | 16 GiB allocated |
+| OS disk | 64 GiB Standard SSD |
+| OS | Ubuntu 24.04.5 LTS |
+| Docker Engine | 29.10.2 |
+| Docker Compose | v5.8.1 |
+| Docker Buildx | v0.39.1 |
+| Docker service | Active and enabled |
+| SSH public-key authentication | PASS |
+| External TCP 80 and 443 connectivity | Blocked at verification time |
+| Docker hello-world smoke test | PASS |
+| Deallocate and start cycle | PASS |
+| SSH reconnect after start | PASS |
+| Docker autostart and image persistence | PASS |
+
+Docker daemon operations use sudo. No application services have been deployed yet.
+
+Direct root SSH login is not explicitly disabled; this is tracked as a non-blocking hardening item for D4.
+
+Application deployment, workload performance, backup and restore, and production acceptance remain pending.
