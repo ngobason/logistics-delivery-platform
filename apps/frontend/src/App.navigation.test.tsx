@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import {
   act,
   cleanup,
@@ -417,4 +418,13 @@ describe("LMS workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Hủy" }));
     expect(screen.getByLabelText("Trạng thái")).toHaveValue("DELIVERED");
   });
+  it("issues only one initial request per operations resource in StrictMode", async () => {
+    render(<StrictMode><App /></StrictMode>);
+    login();
+    await screen.findByText("48");
+    expect(fetchMock.mock.calls.filter(([url]) => url.includes("status=CREATED"))).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url.includes("/drivers/available"))).toHaveLength(1);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/shipments?limit=10&offset=0")).toHaveLength(1);
+  });
+
 });

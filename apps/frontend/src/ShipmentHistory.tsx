@@ -24,6 +24,7 @@ type ShipmentHistoryPage = {
 type Props = {
   shipmentId: string;
   token: string;
+  onAccessLost?: () => void;
 };
 
 function orderSameTimestamp(events: HistoryEvent[]): HistoryEvent[] {
@@ -105,12 +106,15 @@ async function readError(response: Response): Promise<string> {
   return body.message || `Không thể tải lịch sử (HTTP ${response.status})`;
 }
 
-export function ShipmentHistory({ shipmentId, token }: Props) {
+export function ShipmentHistory({ shipmentId, token, onAccessLost }: Props) {
   const apiFetch = useSessionFetch();
+  const [revision, setRevision] = useState(0);
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<ShipmentHistoryPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const accessLostCallback = useRef(onAccessLost);
+  useEffect(() => { accessLostCallback.current = onAccessLost; }, [onAccessLost]);
   const requestIdRef = useRef(0);
 
   useEffect(() => {
@@ -139,6 +143,8 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
           },
         );
 
+        if (!isCurrent() || controller.signal.aborted) return;
+        if ([401, 403, 404].includes(response.status)) accessLostCallback.current?.();
         if (!response.ok) throw new Error(await readError(response));
         const result = (await response.json()) as ShipmentHistoryPage;
         if (!isCurrent()) return;
@@ -157,7 +163,7 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
       controller.abort();
       requestIdRef.current += 1;
     };
-  }, [apiFetch, shipmentId, token, offset]);
+  }, [apiFetch, shipmentId, token, offset, revision]);
 
   const total = page?.total ?? 0;
   const hasPrevious = offset > 0;
@@ -172,7 +178,7 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
 
       {loading && <p role="status">Đang tải lịch sử...</p>}
       {!loading && error && (
-        <p className="error-message" role="alert">{error}</p>
+        <p className="error-message" role="alert">{error}<button className="text-button" onClick={() => setRevision(value => value + 1)}>Thử lại</button></p>
       )}
       {!loading && !error && page?.events.length === 0 && (
         <p className="shipment-history-empty">Chưa có sự kiện lịch sử.</p>

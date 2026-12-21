@@ -53,6 +53,8 @@ export function useDispatchData(
     const current = () =>
       !controller.signal.aborted && request === queueRequest.current;
     async function load() {
+      await Promise.resolve();
+      if (controller.signal.aborted) return;
       setQueueLoading(true);
       setQueueError("");
       try {
@@ -99,6 +101,8 @@ export function useDispatchData(
     const current = () =>
       !controller.signal.aborted && request === driverRequest.current;
     async function load() {
+      await Promise.resolve();
+      if (controller.signal.aborted) return;
       setDriversLoading(true);
       setDriversError("");
       try {

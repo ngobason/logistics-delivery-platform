@@ -185,7 +185,7 @@ export function CreateShipmentForm({
 
     for (const [name, value, min] of coordinates) {
       const max = Math.abs(min);
-      if (!Number.isFinite(value) || value < min || value > max) {
+      if (!form[name].trim() || !Number.isFinite(value) || value < min || value > max) {
         result[name] = `Giá trị phải nằm trong khoảng ${min} đến ${max}.`;
       }
     }
@@ -228,9 +228,10 @@ export function CreateShipmentForm({
         role === "DISPATCHER" && validation.customerId
           ? "customerId"
           : Object.keys(validation)[0];
-      formRef.current
-        ?.querySelector<HTMLInputElement>(`[name="${first}"]`)
-        ?.focus();
+      const input = formRef.current?.querySelector<HTMLInputElement>(`[name="${first}"]`);
+      const details = input?.closest("details");
+      if (details) details.open = true;
+      input?.focus();
       setMessage({
         ok: false,
         text: "Vui lòng kiểm tra lại các trường được đánh dấu.",
@@ -506,16 +507,16 @@ export function CreateShipmentForm({
             </div>
             <LocationPicker
               latitude={Number(
-                activePoint === "pickup" ? form.pickupLat : form.dropoffLat,
+                (activePoint === "pickup" ? form.pickupLat : form.dropoffLat) || "NaN",
               )}
               longitude={Number(
-                activePoint === "pickup" ? form.pickupLng : form.dropoffLng,
+                (activePoint === "pickup" ? form.pickupLng : form.dropoffLng) || "NaN",
               )}
               point={activePoint}
               otherPosition={
                 activePoint === "pickup"
-                  ? [Number(form.dropoffLat), Number(form.dropoffLng)]
-                  : [Number(form.pickupLat), Number(form.pickupLng)]
+                  ? [Number(form.dropoffLat || "NaN"), Number(form.dropoffLng || "NaN")]
+                  : [Number(form.pickupLat || "NaN"), Number(form.pickupLng || "NaN")]
               }
               onChange={(lat, lng) => updateCoordinates(activePoint, lat, lng)}
               onAddressChange={
@@ -528,23 +529,24 @@ export function CreateShipmentForm({
               disabled={submitting || retryPending}
             />
             <details className="coordinates-details">
-              <summary>Xem tọa độ hai điểm</summary>
+              <summary>Nhập hoặc xem tọa độ hai điểm</summary>
+              <p>Nhập vĩ độ (−90 đến 90), kinh độ (−180 đến 180) khi bản đồ không khả dụng. Kiểm tra tọa độ trước khi tạo đơn.</p>
               <div>
                 {field("Vĩ độ điểm lấy", "pickupLat", "number", {
                   step: "any",
-                  readOnly: true,
+                  min: -90, max: 90,
                 })}
                 {field("Kinh độ điểm lấy", "pickupLng", "number", {
                   step: "any",
-                  readOnly: true,
+                  min: -180, max: 180,
                 })}
                 {field("Vĩ độ điểm giao", "dropoffLat", "number", {
                   step: "any",
-                  readOnly: true,
+                  min: -90, max: 90,
                 })}
                 {field("Kinh độ điểm giao", "dropoffLng", "number", {
                   step: "any",
-                  readOnly: true,
+                  min: -180, max: 180,
                 })}
               </div>
             </details>

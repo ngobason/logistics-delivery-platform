@@ -35,7 +35,7 @@ describe("GpsJourneyPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Làm mới lịch sử" }));
     expect(props.onLoadMore).toHaveBeenCalledOnce();
     expect(props.onRefresh).toHaveBeenCalledOnce();
-    expect(screen.getByText("1 điểm hợp lệ đã tải · 100 điểm từ server")).toBeInTheDocument();
+    expect(screen.getByText("1 điểm hợp lệ đã tải · 100 điểm đã nhận")).toBeInTheDocument();
     expect(screen.getByText(/Điểm mới nhất đã tải/)).toBeInTheDocument();
   });
 

@@ -27,6 +27,7 @@ import {
 } from "./shipment-data";
 import { ShipmentTable } from "./ShipmentTable";
 import "./App.css";
+import { ShipmentStatusActions } from "./ShipmentStatusActions";
 import { AccountPage } from "./AccountPage";
 
 function defaultRoute(role: Session["user"]["role"]) {
@@ -95,6 +96,7 @@ function Workspace({
     return () => window.removeEventListener("beforeunload", warn);
   }, [draftDirty]);
   const [detail, setDetail] = useState<Shipment | null>(null);
+  const [detailNotice, setDetailNotice] = useState<{ id: string; message: string } | null>(null);
   const [detailError, setDetailError] = useState("");
   const [detailLoading, setDetailLoading] = useState(false);
   const [trackingVersion, setTrackingVersion] = useState(0);
@@ -176,6 +178,8 @@ function Workspace({
     if (!detailId) return;
     const request = new AbortController();
     async function load() {
+      await Promise.resolve();
+      if (request.signal.aborted) return;
       setDetailLoading(true);
       setDetailError("");
       setDetail(null);
@@ -207,8 +211,11 @@ function Workspace({
         const response = await apiFetch(`/api/v1/shipments/${detailId}`, {
           signal: request.signal,
         });
-        if (response.status === 403 && !request.signal.aborted)
-          setDetailError(await getApiError(response));
+        if ([403, 404].includes(response.status)) {
+          const message = await getApiError(response);
+          if (!request.signal.aborted) { setDetail(null); setDetailError(message); }
+          return;
+        }
         if (!response.ok) return;
         const fresh = (await response.json()) as Shipment;
         if (!request.signal.aborted)
@@ -221,8 +228,8 @@ function Workspace({
         /* Tracking can continue when the detail refresh fails. */
       }
     }
-    void refresh();
-    return () => request.abort();
+    const timer = setTimeout(() => void refresh(), 0);
+    return () => { clearTimeout(timer); request.abort(); };
   }, [apiFetch, detailId, trackingVersion, trackingEtaRevision]);
 
   const listLabel = user.role === "CUSTOMER" ? "Vận đơn của tôi" : "Vận đơn";
@@ -810,6 +817,7 @@ function Workspace({
             <Icon name="back" />
             Quay lại danh sách
           </button>
+          {detailNotice?.id === detailId && <p className="session-notice" role="status">{detailNotice.message}</p>}
           {detailLoading && (
             <p className="empty-state" role="status">
               Đang tải chi tiết...
@@ -836,6 +844,10 @@ function Workspace({
                 <StatusTag status={detail.currentStatus} />
               </div>
               <ShipmentDeliveryAssessment {...detail} />
+              {user.role === "ADMIN" && <ShipmentStatusActions key={`${detail.id}:${detail.version}`} shipment={detail}
+                onRefresh={(message) => { setDetailNotice({ id: detail.id, message }); setDetailRevision(value => value + 1); refreshLists(); queue.reload(); }}
+                onAccessLost={() => { setDetail(null); setDetailError("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại."); }} />}
+
               <div className="detail-columns">
                 <div className="shipment-panel">
                   <div className="panel-heading">
@@ -873,6 +885,7 @@ function Workspace({
                     key={`history:${detail.id}`}
                     shipmentId={detail.id}
                     token={token}
+                    onAccessLost={() => { setDetail(null); setDetailError("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại."); }}
                   />
                 </div>
                 <div className="shipment-panel">
@@ -881,6 +894,7 @@ function Workspace({
                     shipmentId={detail.id}
                     token={token}
                     destination={detail.dropoff}
+                    onAccessLost={() => { setDetail(null); setDetailError("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại."); }}
                     onVersionChange={setTrackingVersion}
                     onEtaChange={() =>
                       setTrackingEtaRevision((value) => value + 1)

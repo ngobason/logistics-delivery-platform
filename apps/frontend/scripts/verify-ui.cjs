@@ -320,6 +320,52 @@ async function screenshot(page, name, fullPage = false) {
       );
       await context.close();
     }
+    for (const role of ["CUSTOMER", "DRIVER", "DISPATCHER", "ADMIN"]) {
+      for (const [width, height] of [[1366, 768], [320, 844]]) {
+        const mobile = width < 768;
+        const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
+        const page = await context.newPage();
+        page.on("pageerror", error => errors.push(error.message));
+        const state = { role };
+        await fixture(page, state);
+        await page.goto("http://127.0.0.1:5173/");
+        await signIn(page);
+        await expect(page.locator(".workspace-shell")).toBeVisible();
+        if (role === "DRIVER") {
+          await expect(page.getByRole("heading", { name: "Việc của tôi", exact: true })).toBeVisible();
+          await expect(page.locator(".driver-shipment-card")).toHaveCount(20);
+          await screenshot(page, `driver-work-${width}x${height}`, true);
+        }
+        await navigate(page, role === "CUSTOMER" ? "Vận đơn của tôi" : "Vận đơn", mobile);
+        await expect(page.locator("tbody tr")).toHaveCount(10);
+        await screenshot(page, `${role.toLowerCase()}-list-${width}x${height}`);
+        await page.getByRole("button", { name: "Xem", exact: true }).nth(2).click();
+        await expect(page.getByRole("region", { name: "Chi tiết vận đơn", exact: true })).toBeVisible();
+        await expect(page.getByRole("region", { name: "Lịch sử vận đơn", exact: true })).toBeVisible();
+        await expect(page.getByRole("region", { name: "Cập nhật trạng thái vận đơn", exact: true })).toHaveCount(role === "ADMIN" ? 1 : 0);
+        await screenshot(page, `${role.toLowerCase()}-detail-${width}x${height}`, true);
+        if (role === "CUSTOMER" || role === "DISPATCHER") {
+          // Exercise the restricted Cloud path without changing any service or policy.
+          await page.evaluate(() => {
+            const meta = document.createElement("meta");
+            meta.httpEquiv = "Content-Security-Policy";
+            meta.content = "img-src 'self' data:; connect-src 'self'";
+            document.head.append(meta);
+          });
+          await navigate(page, "Tạo vận đơn", mobile);
+          await expect(page.getByText(/Không tải được nền bản đồ/)).toBeVisible();
+          await expect(page.getByText(/Không thể tự tìm địa chỉ/)).toBeVisible();
+          await page.getByText("Nhập hoặc xem tọa độ hai điểm", { exact: true }).click();
+          await page.getByLabel(/Vĩ độ điểm lấy/).fill("10.123456");
+          await expect(page.getByLabel(/Vĩ độ điểm lấy/)).toHaveValue("10.123456");
+          await page.getByLabel(/Địa chỉ lấy hàng/).fill("Điểm lấy nhập thủ công");
+          await expect(page.getByLabel(/Địa chỉ lấy hàng/)).toHaveValue("Điểm lấy nhập thủ công");
+          await screenshot(page, `${role.toLowerCase()}-manual-${width}x${height}`, true);
+        }
+        results.push(`${role} ${width}x${height}: role navigation, list, detail, history, permitted actions, no horizontal overflow`);
+        await context.close();
+      }
+    }
     if (errors.length) throw Error(errors.join("\n"));
     fs.writeFileSync(
       path.join(output, "verification.txt"),

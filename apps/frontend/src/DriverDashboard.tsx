@@ -165,6 +165,7 @@ let fetchSucceeded = false;
 ) return;
 
     if (!response.ok) {
+      if ([401, 403, 404].includes(response.status)) { setShipments([]); setShipmentTotal(0); setExpandedId(null); }
       throw new Error(await getApiError(response));
     }
 
@@ -335,6 +336,12 @@ if (response.status === 409) {
 }
 
 if (!response.ok) {
+  if ([401, 403, 404].includes(response.status)) {
+    fetchRequestRef.current += 1;
+    setLoading(false);
+    setShipments(current => current.filter(item => item.id !== shipment.id));
+    setExpandedId(null);
+  }
   if (response.status < 500) {
     idempotencyKeysRef.current.delete(idempotencyKeyId);
   }
@@ -649,6 +656,13 @@ if (!fetchSucceeded) {
                         shipmentId={shipment.id}
                         token={token}
                         destination={shipment.dropoff}
+                        onAccessLost={() => {
+                          fetchRequestRef.current += 1;
+                          setLoading(false);
+                          setShipments(current => current.filter(item => item.id !== shipment.id));
+                          setExpandedId(null);
+                          setError("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại. Hãy làm mới danh sách.");
+                        }}
                         onVersionChange={(version) =>
                           handleTrackingVersion(shipment.id, version)
                         }

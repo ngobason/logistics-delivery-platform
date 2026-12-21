@@ -4,7 +4,7 @@ import DriverDashboard from "./DriverDashboard";
 import { statusLabels } from "./shipment-status";
 
 vi.mock("./TrackingMap", () => ({
-  TrackingMap: ({ shipmentId }: { shipmentId: string }) => <div data-testid="tracking-map">{shipmentId}</div>,
+  TrackingMap: ({ shipmentId, onAccessLost }: { shipmentId: string; onAccessLost?: () => void }) => <div data-testid="tracking-map">{shipmentId}<button onClick={onAccessLost}>Revoke fixture</button></div>,
 }));
 
 const activeShipment = {
@@ -180,4 +180,20 @@ describe("DriverDashboard status mutation synchronization", () => {
     expect(screen.queryByText("OLDSESSION")).not.toBeInTheDocument();
     expect(screen.getByText("NEWSESSION")).toBeInTheDocument();
   });
+  it("does not restore a revoked shipment from an already pending list request", async () => {
+    let resolveList!: (value: ReturnType<typeof shipmentPage>) => void;
+    const fetchMock = vi.fn().mockResolvedValueOnce(shipmentPage([activeShipment]))
+      .mockImplementationOnce(() => new Promise(resolve => { resolveList = resolve; }));
+    vi.stubGlobal("fetch", fetchMock);
+    render(<DriverDashboard token="fixture" />);
+    await screen.findByText("TEST001");
+    fireEvent.click(screen.getByRole("button", { name: "Xem bản đồ GPS" }));
+    fireEvent.click(screen.getByRole("button", { name: "Làm mới" }));
+    fireEvent.click(screen.getByRole("button", { name: "Revoke fixture" }));
+    expect(screen.queryByText("TEST001")).toBeNull();
+    await act(async () => resolveList(shipmentPage([activeShipment])));
+    expect(screen.queryByText("TEST001")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Bạn không còn quyền");
+  });
+
 });

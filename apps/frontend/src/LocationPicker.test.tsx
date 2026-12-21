@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import LocationPicker from "./LocationPicker";
 
@@ -10,7 +10,7 @@ vi.mock("react-leaflet", async () => {
     MapContainer: ({ children }: { children?: ReactNode }) =>
       React.createElement("div", null, children),
     Marker: () => null,
-    TileLayer: () => null,
+    TileLayer: ({ eventHandlers }: { eventHandlers: { tileerror: () => void } }) => React.createElement("button", { onClick: eventHandlers.tileerror }, "Fail tiles"),
     useMapEvents: () => null,
     useMap: () => ({
       invalidateSize() {},
@@ -167,4 +167,15 @@ describe("LocationPicker", () => {
     expect(pickup).not.toHaveBeenCalled();
     expect(dropoff).toHaveBeenCalledExactlyOnceWith("Địa chỉ giao mới");
   });
+  it("reports blocked tiles and geocoding 503 without replacing a manual address", async () => {
+    const changed = vi.fn();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ code: "GEOCODE_UNAVAILABLE" }, { status: 503 })));
+    render(<LocationPicker latitude={10} longitude={106} token="fixture" manualAddress={false} onChange={vi.fn()} onAddressChange={changed} />);
+    fireEvent.click(screen.getByRole("button", { name: "Fail tiles" }));
+    expect(screen.getByText(/Không tải được nền bản đồ/)).toBeVisible();
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.getByText(/Không thể tự tìm địa chỉ/)).toBeVisible();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
 });

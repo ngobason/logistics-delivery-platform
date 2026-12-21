@@ -1,6 +1,6 @@
 
 .driver-dashboard {
-  margin-top: 40px;
+  margin-top: 0;
 }
 
 .driver-dashboard .page-heading {
@@ -170,3 +170,5 @@
   gap: 10px;
   margin-top: 4px;
 }
+
+.driver-shipment-heading h3 { overflow-wrap: anywhere; }

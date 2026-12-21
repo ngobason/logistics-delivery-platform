@@ -35,6 +35,8 @@ export function useShipmentPage(
     if (!enabled) return;
     const controller = new AbortController();
     async function load() {
+      await Promise.resolve();
+      if (controller.signal.aborted) return;
       setState((current) => ({ ...current, loading: true, error: "" }));
       try {
         const response = await apiFetch(`/api/v1/shipments?${query}`, {

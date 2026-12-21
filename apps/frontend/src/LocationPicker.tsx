@@ -9,6 +9,7 @@ import {
   useMapEvents,
 } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
+import { isCoordinates } from "./delivery-route";
 import { MapResize } from "./MapResize";
 
 type Props = {
@@ -94,11 +95,14 @@ export default function LocationPicker({
 }: Props) {
   const apiFetch = useSessionFetch();
   const markerRef = useRef<LeafletMarker>(null);
+  const [tilesUnavailable, setTilesUnavailable] = useState(false);
+  const valid = isCoordinates({ latitude, longitude });
+  const validOther = otherPosition && isCoordinates({ latitude: otherPosition[0], longitude: otherPosition[1] }) ? otherPosition : undefined;
   const [lookingUp, setLookingUp] = useState(false);
   const [lookupError, setLookupError] = useState("");
 
   useEffect(() => {
-    if (manualAddress || disabled) return;
+    if (manualAddress || disabled || !valid) return;
 
     const controller = new AbortController();
 
@@ -167,13 +171,14 @@ export default function LocationPicker({
     token,
     manualAddress,
     disabled,
+    valid,
   ]);
 
   const position: [number, number] = [latitude, longitude];
 
   return (
     <div className="location-picker">
-      <MapContainer
+      {valid ? <MapContainer
         center={position}
         zoom={15}
         scrollWheelZoom={false}
@@ -183,11 +188,12 @@ export default function LocationPicker({
         <CenterPoint
           latitude={latitude}
           longitude={longitude}
-          otherPosition={otherPosition}
+          otherPosition={validOther}
         />
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          eventHandlers={{ tileerror: () => setTilesUnavailable(true) }}
         />
 
         {!disabled && <MapClickHandler onChange={onChange} />}
@@ -214,24 +220,25 @@ export default function LocationPicker({
             },
           }}
         />
-        {otherPosition && (
+        {validOther && (
           <Marker
-            position={otherPosition}
+            position={validOther}
             icon={point === "pickup" ? dropoffIcon : pickupIcon}
             draggable={false}
             title={point === "pickup" ? "Điểm giao hàng" : "Điểm lấy hàng"}
           />
         )}
-      </MapContainer>
+      </MapContainer> : <p role="status">Nhập tọa độ hợp lệ để hiển thị ghim trên bản đồ.</p>}
+      {tilesUnavailable && <p className="session-notice" role="status">Không tải được nền bản đồ. Bạn vẫn có thể nhập địa chỉ và tọa độ thủ công bên dưới.</p>}
 
       <p className="location-picker-hint">
         Bấm lên bản đồ hoặc kéo ghim để chọn vị trí.
       </p>
 
       <p className="location-picker-status" role="status">
-        {lookingUp
+        {lookingUp && !manualAddress && !disabled && valid
           ? "Đang tìm địa chỉ..."
-          : lookupError || "Đã cập nhật vị trí."}
+          : manualAddress ? "Đang dùng địa chỉ nhập thủ công." : lookupError || "Có thể nhập địa chỉ thủ công hoặc chọn vị trí trên bản đồ."}
       </p>
     </div>
   );
