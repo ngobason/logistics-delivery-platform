@@ -1,11 +1,14 @@
 import { useSessionFetch } from "./auth-session";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import LocationPicker from "./LocationPicker";
 import { normalizePromisedDeliveryAt } from "./shipment-date";
+import { Icon } from "./ui";
 type Props = {
   token: string;
   role: "CUSTOMER" | "DISPATCHER";
   onCreated: () => void;
+  onCancel?: () => void;
+  onDraftChange?: (dirty: boolean) => void;
 };
 
 const initial = {
@@ -21,32 +24,56 @@ const initial = {
 };
 
 type FieldName = keyof typeof initial;
-type Errors = Partial<Record<FieldName | "promisedDeliveryAt", string>>;
+type Errors = Partial<
+  Record<FieldName | "promisedDeliveryAt" | "customerId", string>
+>;
 
-export function CreateShipmentForm({ token, role, onCreated }: Props) {
+export function CreateShipmentForm({
+  token,
+  role,
+  onCreated,
+  onCancel,
+  onDraftChange,
+}: Props) {
   const apiFetch = useSessionFetch();
   const [form, setForm] = useState(initial);
   const [customerId, setCustomerId] = useState("");
+  const [activePoint, setActivePoint] = useState<"pickup" | "dropoff">(
+    "pickup",
+  );
+  const formRef = useRef<HTMLFormElement>(null);
+  const busy = useRef(false);
   const [key, setKey] = useState(() => crypto.randomUUID());
   const pendingRequestRef = useRef<{
-  key: string;
-  body: string;
-} | null>(null);
+    key: string;
+    body: string;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [retryPending, setRetryPending] = useState(false);
   const [manualAddress, setManualAddress] = useState({
-  pickup: false,
-  dropoff: false,
-});
+    pickup: false,
+    dropoff: false,
+  });
   const [errors, setErrors] = useState<Errors>({});
   const [message, setMessage] = useState<{
     ok: boolean;
     text: string;
   } | null>(null);
   const [promisedDeliveryAt, setPromisedDeliveryAt] = useState("");
+  const [touched, setTouched] = useState(false);
+  const dirty =
+    touched &&
+    (customerId !== "" ||
+      promisedDeliveryAt !== "" ||
+      Object.keys(initial).some(
+        (name) => form[name as FieldName] !== initial[name as FieldName],
+      ));
+  useEffect(() => {
+    onDraftChange?.(dirty || submitting || retryPending);
+  }, [dirty, submitting, retryPending, onDraftChange]);
 
-const set = (name: FieldName) =>
-  (e: React.ChangeEvent<HTMLInputElement>) => {
+  const set = (name: FieldName) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    setTouched(true);
     setForm((f) => ({ ...f, [name]: e.target.value }));
 
     if (name === "pickupAddress" || name === "dropoffAddress") {
@@ -62,92 +89,89 @@ const set = (name: FieldName) =>
     setErrors((prev) => ({ ...prev, [name]: undefined }));
     setMessage(null);
   };
-const updateCoordinates = (
-  point: "pickup" | "dropoff",
-  latitude: number,
-  longitude: number,
-) => {
-  const latField = point === "pickup" ? "pickupLat" : "dropoffLat";
-  const lngField = point === "pickup" ? "pickupLng" : "dropoffLng";
-  const addressField =
-    point === "pickup" ? "pickupAddress" : "dropoffAddress";
-
-  setForm((f) => ({
-    ...f,
-    [latField]: latitude.toFixed(6),
-    [lngField]: longitude.toFixed(6),
-    [addressField]: "",
-  }));
-
-  setKey(crypto.randomUUID());
-
-  setManualAddress((prev) => ({
-    ...prev,
-    [point]: false,
-  }));
-
-  setErrors((prev) => ({
-    ...prev,
-    [latField]: undefined,
-    [lngField]: undefined,
-    [addressField]: undefined,
-  }));
-
-  setMessage(null);
-};
-const updateAddress = useCallback(
-  (point: "pickup" | "dropoff", address: string) => {
+  const updateCoordinates = (
+    point: "pickup" | "dropoff",
+    latitude: number,
+    longitude: number,
+  ) => {
+    setTouched(true);
+    const latField = point === "pickup" ? "pickupLat" : "dropoffLat";
+    const lngField = point === "pickup" ? "pickupLng" : "dropoffLng";
     const addressField =
       point === "pickup" ? "pickupAddress" : "dropoffAddress";
 
     setForm((f) => ({
       ...f,
-      [addressField]: address,
+      [latField]: latitude.toFixed(6),
+      [lngField]: longitude.toFixed(6),
+      [addressField]: "",
     }));
 
     setKey(crypto.randomUUID());
 
+    setManualAddress((prev) => ({
+      ...prev,
+      [point]: false,
+    }));
+
     setErrors((prev) => ({
       ...prev,
+      [latField]: undefined,
+      [lngField]: undefined,
       [addressField]: undefined,
     }));
-  },
-  [],
-);
-const updatePickupAddress = useCallback(
-  (address: string) => updateAddress("pickup", address),
-  [updateAddress],
-);
 
-const updateDropoffAddress = useCallback(
-  (address: string) => updateAddress("dropoff", address),
-  [updateAddress],
-);
+    setMessage(null);
+  };
+  const updateAddress = useCallback(
+    (point: "pickup" | "dropoff", address: string) => {
+      const addressField =
+        point === "pickup" ? "pickupAddress" : "dropoffAddress";
+
+      setForm((f) => ({
+        ...f,
+        [addressField]: address,
+      }));
+
+      setKey(crypto.randomUUID());
+
+      setErrors((prev) => ({
+        ...prev,
+        [addressField]: undefined,
+      }));
+    },
+    [],
+  );
+  const updatePickupAddress = useCallback(
+    (address: string) => updateAddress("pickup", address),
+    [updateAddress],
+  );
+
+  const updateDropoffAddress = useCallback(
+    (address: string) => updateAddress("dropoff", address),
+    [updateAddress],
+  );
   function validate(createdAt: Date): Errors {
     const result: Errors = {};
     const name = form.recipientName.trim();
     const phone = form.recipientPhone.replace(/[\s.-]/g, "");
-    const addressFields: FieldName[] = [
-      "pickupAddress",
-      "dropoffAddress",
-    ];
+    const addressFields: FieldName[] = ["pickupAddress", "dropoffAddress"];
 
     if (name.length < 1)
-  result.recipientName = "Tên người nhận không được để trống.";
-else if (name.length > 150)
-  result.recipientName = "Tên người nhận không được quá 150 ký tự.";
+      result.recipientName = "Tên người nhận không được để trống.";
+    else if (name.length > 150)
+      result.recipientName = "Tên người nhận không được quá 150 ký tự.";
 
-if (phone.length < 1 || phone.length > 20)
-  result.recipientPhone = "Số điện thoại phải có từ 1 đến 20 ký tự.";
+    if (phone.length < 1 || phone.length > 20)
+      result.recipientPhone = "Số điện thoại phải có từ 1 đến 20 ký tự.";
 
-const weight = Number(form.weightKg);
-if (!Number.isFinite(weight) || weight <= 0)
-  result.weightKg = "Khối lượng phải là số lớn hơn 0.";
+    const weight = Number(form.weightKg);
+    if (!Number.isFinite(weight) || weight <= 0)
+      result.weightKg = "Khối lượng phải là số lớn hơn 0.";
 
     for (const name of addressFields) {
       const value = form[name].trim();
-      if (value.length < 1)
-  result[name] = "Địa chỉ không được để trống.";
+      if (value.length < 1) result[name] = "Địa chỉ không được để trống.";
       else if (value.length > 255)
         result[name] = "Địa chỉ không được quá 255 ký tự.";
     }
@@ -161,77 +185,93 @@ if (!Number.isFinite(weight) || weight <= 0)
 
     for (const [name, value, min] of coordinates) {
       const max = Math.abs(min);
-      if (!Number.isFinite(value) || value < min || value > max) {
+      if (!form[name].trim() || !Number.isFinite(value) || value < min || value > max) {
         result[name] = `Giá trị phải nằm trong khoảng ${min} đến ${max}.`;
       }
     }
 
-    const promisedDelivery = normalizePromisedDeliveryAt(promisedDeliveryAt, createdAt);
+    const promisedDelivery = normalizePromisedDeliveryAt(
+      promisedDeliveryAt,
+      createdAt,
+    );
     if (!promisedDelivery.valid) {
-      result.promisedDeliveryAt = promisedDelivery.error === "not-after-creation"
-        ? "Th\u1eddi gian cam k\u1ebft ph\u1ea3i sau th\u1eddi \u0111i\u1ec3m t\u1ea1o \u0111\u01a1n."
-        : "Th\u1eddi gian cam k\u1ebft kh\u00f4ng h\u1ee3p l\u1ec7.";
+      result.promisedDeliveryAt =
+        promisedDelivery.error === "not-after-creation"
+          ? "Th\u1eddi gian cam k\u1ebft ph\u1ea3i sau th\u1eddi \u0111i\u1ec3m t\u1ea1o \u0111\u01a1n."
+          : "Th\u1eddi gian cam k\u1ebft kh\u00f4ng h\u1ee3p l\u1ec7.";
     }
 
     return result;
   }
 
-async function submit(e: React.FormEvent) {
-  e.preventDefault();
+  async function submit(e: React.FormEvent) {
+    e.preventDefault();
+    if (busy.current) return;
 
-  const isRetry = retryPending && pendingRequestRef.current !== null;
-  const createdAt = new Date();
-  const validation = isRetry ? {} : validate(createdAt);
+    const isRetry = retryPending && pendingRequestRef.current !== null;
+    const createdAt = new Date();
+    const validation = isRetry ? {} : validate(createdAt);
 
-  if (!isRetry && role === "DISPATCHER" && !customerId.trim()) {
-    setMessage({
-      ok: false,
-      text: "Vui lòng nhập Customer ID của khách hàng.",
-    });
-    return;
-  }
+    if (
+      !isRetry &&
+      role === "DISPATCHER" &&
+      !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
+        customerId.trim(),
+      )
+    )
+      validation.customerId = "Nhập mã khách hàng hợp lệ ở định dạng UUID.";
 
-  setErrors(validation);
+    setErrors(validation);
 
-  if (Object.keys(validation).length > 0) {
-    setMessage({
-      ok: false,
-      text: "Vui lòng kiểm tra lại các trường được đánh dấu.",
-    });
-    return;
-  }
+    if (Object.keys(validation).length > 0) {
+      const first =
+        role === "DISPATCHER" && validation.customerId
+          ? "customerId"
+          : Object.keys(validation)[0];
+      const input = formRef.current?.querySelector<HTMLInputElement>(`[name="${first}"]`);
+      const details = input?.closest("details");
+      if (details) details.open = true;
+      input?.focus();
+      setMessage({
+        ok: false,
+        text: "Vui lòng kiểm tra lại các trường được đánh dấu.",
+      });
+      return;
+    }
+    busy.current = true;
     setSubmitting(true);
     setMessage(null);
     if (!pendingRequestRef.current) {
-    const requestPayload = {
-  promisedDeliveryAt: normalizePromisedDeliveryAt(promisedDeliveryAt, createdAt).value,
-  ...(role === "DISPATCHER"
-    ? { customerId: customerId.trim() }
-    : {}),
-  recipientName: form.recipientName.trim(),
-  recipientPhone: form.recipientPhone.replace(/[\s.-]/g, ""),
-  weightKg: Number(form.weightKg),
-  pickup: {
-    address: form.pickupAddress.trim(),
-    coordinates: {
-      latitude: Number(form.pickupLat),
-      longitude: Number(form.pickupLng),
-    },
-  },
-  dropoff: {
-    address: form.dropoffAddress.trim(),
-    coordinates: {
-      latitude: Number(form.dropoffLat),
-      longitude: Number(form.dropoffLng),
-    },
-  },
-};
+      const requestPayload = {
+        promisedDeliveryAt: normalizePromisedDeliveryAt(
+          promisedDeliveryAt,
+          createdAt,
+        ).value,
+        ...(role === "DISPATCHER" ? { customerId: customerId.trim() } : {}),
+        recipientName: form.recipientName.trim(),
+        recipientPhone: form.recipientPhone.replace(/[\s.-]/g, ""),
+        weightKg: Number(form.weightKg),
+        pickup: {
+          address: form.pickupAddress.trim(),
+          coordinates: {
+            latitude: Number(form.pickupLat),
+            longitude: Number(form.pickupLng),
+          },
+        },
+        dropoff: {
+          address: form.dropoffAddress.trim(),
+          coordinates: {
+            latitude: Number(form.dropoffLat),
+            longitude: Number(form.dropoffLng),
+          },
+        },
+      };
 
-  pendingRequestRef.current = {
-    key,
-    body: JSON.stringify(requestPayload),
-  };
-}
+      pendingRequestRef.current = {
+        key,
+        body: JSON.stringify(requestPayload),
+      };
+    }
 
     try {
       const response = await apiFetch("/api/v1/shipments", {
@@ -249,31 +289,33 @@ async function submit(e: React.FormEvent) {
         message?: string;
       };
 
-if (!response.ok) {
-  if (response.status >= 500) {
-    setRetryPending(true);
-  } else {
-    pendingRequestRef.current = null;
-    setKey(crypto.randomUUID());
-    setRetryPending(false);
-  }
+      if (!response.ok) {
+        if (response.status >= 500) {
+          setRetryPending(true);
+        } else {
+          pendingRequestRef.current = null;
+          setKey(crypto.randomUUID());
+          setRetryPending(false);
+        }
 
-  setMessage({
-    ok: false,
-    text:
-      data.message ??
-      (response.status >= 500
-        ? `Máy chủ gặp lỗi (HTTP ${response.status}). Vui lòng gửi lại.`
-        : `Tạo đơn thất bại (HTTP ${response.status})`),
-  });
-  return;
-}
+        setMessage({
+          ok: false,
+          text:
+            data.message ??
+            (response.status >= 500
+              ? `Máy chủ gặp lỗi (HTTP ${response.status}). Vui lòng gửi lại.`
+              : `Tạo đơn thất bại (HTTP ${response.status})`),
+        });
+        return;
+      }
 
       setMessage({
         ok: true,
         text: `Đã tạo vận đơn ${data.trackingCode ?? ""}`,
       });
       setForm(initial);
+      setCustomerId("");
+      setTouched(false);
       setPromisedDeliveryAt("");
       setErrors({});
       setKey(crypto.randomUUID());
@@ -287,6 +329,7 @@ if (!response.ok) {
         text: "Không kết nối được máy chủ. Có thể bấm gửi lại.",
       });
     } finally {
+      busy.current = false;
       setSubmitting(false);
     }
   }
@@ -296,159 +339,241 @@ if (!response.ok) {
     name: FieldName,
     type = "text",
     attrs: {
-  min?: number;
-  max?: number;
-  step?: number | "any";
-  maxLength?: number;
-  inputMode?: "numeric" | "decimal" | "tel";
-  readOnly?: boolean;
-} = {},
+      min?: number;
+      max?: number;
+      step?: number | "any";
+      maxLength?: number;
+      inputMode?: "numeric" | "decimal" | "tel";
+      readOnly?: boolean;
+    } = {},
   ) => (
     <label className="form-field">
       {label} *
       <input
+        name={name}
+        aria-invalid={Boolean(errors[name])}
+        aria-describedby={errors[name] ? `error-${name}` : undefined}
         type={type}
         value={form[name]}
         onChange={set(name)}
-       disabled={submitting || retryPending}
+        disabled={submitting || retryPending}
         required
         {...attrs}
       />
       {errors[name] && (
-        <small className="field-error">{errors[name]}</small>
+        <small className="field-error" id={`error-${name}`}>
+          {errors[name]}
+        </small>
       )}
     </label>
   );
 
+  function cancel() {
+    if (submitting || retryPending) return;
+    if (dirty && !window.confirm("Bạn muốn bỏ các thay đổi của vận đơn này?"))
+      return;
+    setForm(initial);
+    setTouched(false);
+    setCustomerId("");
+    setPromisedDeliveryAt("");
+    setErrors({});
+    setMessage(null);
+    setManualAddress({ pickup: false, dropoff: false });
+    setKey(crypto.randomUUID());
+    onCancel?.();
+  }
   return (
-    <section className="shipment-panel" aria-label="Tạo vận đơn">
-      <div className="panel-heading">
-        <h3>Tạo vận đơn mới</h3>
-      </div>
-
-      <form className="create-form" onSubmit={submit} noValidate>
-        {field("Tên người nhận", "recipientName", "text", {
-          maxLength: 150,
-        })}
-        {role === "DISPATCHER" && (
-  <label className="form-field">
-    <span>Customer ID</span>
-    <input
-      type="text"
-      value={customerId}
-      onChange={(e) => setCustomerId(e.target.value)}
-      placeholder="Nhập ID tài khoản khách hàng"
-      required
-      disabled={submitting || retryPending}
-    />
-  </label>
-)}
-        {field("Số điện thoại", "recipientPhone", "tel", {
-          maxLength: 20,
-          inputMode: "tel",
-        })}
-        {field("Khối lượng (kg)", "weightKg", "number", {
-  min: 0,
-  step: "any",
-})}
-
-               {field("Địa chỉ lấy hàng", "pickupAddress", "text", {
-          maxLength: 255,
-        })}
-
-        <label className="form-field" htmlFor="promised-delivery-at">
-          Th&#7901;i gian giao cam k&#7871;t (kh&#244;ng b&#7855;t bu&#7897;c)
-          <input
-            id="promised-delivery-at"
-            type="datetime-local"
-            value={promisedDeliveryAt}
-            onChange={(event) => {
-              setPromisedDeliveryAt(event.target.value);
-              setKey(crypto.randomUUID());
-              setErrors((previous) => ({ ...previous, promisedDeliveryAt: undefined }));
-              setMessage(null);
-            }}
-            disabled={submitting || retryPending}
-            aria-invalid={Boolean(errors.promisedDeliveryAt)}
-          />
-          {errors.promisedDeliveryAt && (
-            <small className="field-error">{errors.promisedDeliveryAt}</small>
-          )}
-        </label>
-
-        <div className="location-picker-field">
-          <strong>Chọn vị trí lấy hàng</strong>
-         <LocationPicker
-  latitude={Number(form.pickupLat)}
-  longitude={Number(form.pickupLng)}
-  onChange={(lat, lng) =>
-    updateCoordinates("pickup", lat, lng)
-  }
-  onAddressChange={updatePickupAddress}
-  token={token}
-  manualAddress={manualAddress.pickup}
-  disabled={submitting || retryPending}
-/>
+    <section aria-label="Tạo vận đơn">
+      <form ref={formRef} className="create-form" onSubmit={submit} noValidate>
+        <section className="shipment-panel form-section">
+          <div className="panel-heading">
+            <span className="step-number">01</span>
+            <h3>Người nhận và kiện hàng</h3>
+          </div>
+          <div className="form-section-body">
+            {role === "DISPATCHER" && (
+              <label className="form-field">
+                <span>Mã khách hàng *</span>
+                <input
+                  name="customerId"
+                  value={customerId}
+                  onChange={(event) => {
+                    setCustomerId(event.target.value);
+                    setTouched(true);
+                    setErrors((current) => ({
+                      ...current,
+                      customerId: undefined,
+                    }));
+                  }}
+                  placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                  required
+                  disabled={submitting || retryPending}
+                  aria-invalid={Boolean(errors.customerId)}
+                  aria-describedby="customer-id-hint customer-id-error"
+                />
+                <small id="customer-id-hint">
+                  Nhập UUID của tài khoản khách hàng cần tạo vận đơn.
+                </small>
+                {errors.customerId && (
+                  <small className="field-error" id="customer-id-error">
+                    {errors.customerId}
+                  </small>
+                )}
+              </label>
+            )}
+            {field("Tên người nhận", "recipientName", "text", {
+              maxLength: 150,
+            })}
+            {field("Số điện thoại", "recipientPhone", "tel", {
+              maxLength: 20,
+              inputMode: "tel",
+            })}
+            {field("Khối lượng (kg)", "weightKg", "number", {
+              min: 0,
+              step: "any",
+            })}
+            <label className="form-field" htmlFor="promised-delivery-at">
+              Thời gian giao cam kết (không bắt buộc)
+              <input
+                id="promised-delivery-at"
+                name="promisedDeliveryAt"
+                type="datetime-local"
+                value={promisedDeliveryAt}
+                onChange={(event) => {
+                  setPromisedDeliveryAt(event.target.value);
+                  setTouched(true);
+                  setKey(crypto.randomUUID());
+                  setErrors((previous) => ({
+                    ...previous,
+                    promisedDeliveryAt: undefined,
+                  }));
+                  setMessage(null);
+                }}
+                disabled={submitting || retryPending}
+                aria-invalid={Boolean(errors.promisedDeliveryAt)}
+              />
+              <small>Theo múi giờ trên thiết bị của bạn.</small>
+              {errors.promisedDeliveryAt && (
+                <small className="field-error">
+                  {errors.promisedDeliveryAt}
+                </small>
+              )}
+            </label>
+            <p className="form-help">
+              Các trường có dấu * là bắt buộc. Có thể nhập địa chỉ thủ công nếu
+              không tìm được địa chỉ từ bản đồ.
+            </p>
+          </div>
+        </section>
+        <section className="shipment-panel form-section">
+          <div className="panel-heading">
+            <span className="step-number">02</span>
+            <h3>Hành trình</h3>
+          </div>
+          <div className="form-section-body">
+            <div className="journey-form-fields">
+              {field("Địa chỉ lấy hàng", "pickupAddress", "text", {
+                maxLength: 255,
+              })}
+              {field("Địa chỉ giao hàng", "dropoffAddress", "text", {
+                maxLength: 255,
+              })}
+            </div>
+            <div
+              className="point-switch"
+              role="group"
+              aria-label="Điểm đang chỉnh"
+            >
+              <button
+                type="button"
+                className={activePoint === "pickup" ? "active" : ""}
+                aria-pressed={activePoint === "pickup"}
+                onClick={() => setActivePoint("pickup")}
+              >
+                <span className="point-letter">L</span>Ghim điểm lấy
+              </button>
+              <button
+                type="button"
+                className={activePoint === "dropoff" ? "active" : ""}
+                aria-pressed={activePoint === "dropoff"}
+                onClick={() => setActivePoint("dropoff")}
+              >
+                <span className="point-letter dropoff">G</span>Ghim điểm giao
+              </button>
+            </div>
+            <LocationPicker
+              latitude={Number(
+                (activePoint === "pickup" ? form.pickupLat : form.dropoffLat) || "NaN",
+              )}
+              longitude={Number(
+                (activePoint === "pickup" ? form.pickupLng : form.dropoffLng) || "NaN",
+              )}
+              point={activePoint}
+              otherPosition={
+                activePoint === "pickup"
+                  ? [Number(form.dropoffLat || "NaN"), Number(form.dropoffLng || "NaN")]
+                  : [Number(form.pickupLat || "NaN"), Number(form.pickupLng || "NaN")]
+              }
+              onChange={(lat, lng) => updateCoordinates(activePoint, lat, lng)}
+              onAddressChange={
+                activePoint === "pickup"
+                  ? updatePickupAddress
+                  : updateDropoffAddress
+              }
+              token={token}
+              manualAddress={manualAddress[activePoint]}
+              disabled={submitting || retryPending}
+            />
+            <details className="coordinates-details">
+              <summary>Nhập hoặc xem tọa độ hai điểm</summary>
+              <p>Nhập vĩ độ (−90 đến 90), kinh độ (−180 đến 180) khi bản đồ không khả dụng. Kiểm tra tọa độ trước khi tạo đơn.</p>
+              <div>
+                {field("Vĩ độ điểm lấy", "pickupLat", "number", {
+                  step: "any",
+                  min: -90, max: 90,
+                })}
+                {field("Kinh độ điểm lấy", "pickupLng", "number", {
+                  step: "any",
+                  min: -180, max: 180,
+                })}
+                {field("Vĩ độ điểm giao", "dropoffLat", "number", {
+                  step: "any",
+                  min: -90, max: 90,
+                })}
+                {field("Kinh độ điểm giao", "dropoffLng", "number", {
+                  step: "any",
+                  min: -180, max: 180,
+                })}
+              </div>
+            </details>
+          </div>
+        </section>
+        <div className="form-actions">
+          <span>Kiểm tra thông tin trước khi tạo vận đơn.</span>
+          <div>
+            <button
+              type="button"
+              className="secondary-button"
+              onClick={cancel}
+              disabled={submitting || retryPending}
+            >
+              Hủy
+            </button>
+            <button type="submit" disabled={submitting}>
+              <Icon name="plus" />
+              {submitting
+                ? "Đang tạo..."
+                : retryPending
+                  ? "Gửi lại vận đơn"
+                  : "Tạo vận đơn"}
+            </button>
+          </div>
         </div>
-
-        {field("Vĩ độ điểm lấy", "pickupLat", "number", {
-          min: -90,
-          max: 90,
-          step: "any",
-          readOnly: true,
-        })}
-        {field("Kinh độ điểm lấy", "pickupLng", "number", {
-          min: -180,
-          max: 180,
-          step: "any",
-          readOnly: true,
-        })}
-
-        {field("Địa chỉ giao hàng", "dropoffAddress", "text", {
-          maxLength: 255,
-        })}
-
-        <div className="location-picker-field">
-          <strong>Chọn vị trí giao hàng</strong>
-         <LocationPicker
-  latitude={Number(form.dropoffLat)}
-  longitude={Number(form.dropoffLng)}
-  onChange={(lat, lng) =>
-    updateCoordinates("dropoff", lat, lng)
-  }
-  onAddressChange={updateDropoffAddress}
-  token={token}
-  manualAddress={manualAddress.dropoff}
-disabled={submitting || retryPending}
-/>
-        </div>
-
-        {field("Vĩ độ điểm giao", "dropoffLat", "number", {
-          min: -90,
-          max: 90,
-          step: "any",
-          readOnly: true,
-        })}
-        {field("Kinh độ điểm giao", "dropoffLng", "number", {
-          min: -180,
-          max: 180,
-          step: "any",
-          readOnly: true,
-        })}
-
-        <button type="submit" disabled={submitting}>
-  {submitting
-    ? "Đang tạo..."
-    : retryPending
-      ? "Gửi lại vận đơn"
-      : "Tạo vận đơn"}
-</button>
       </form>
-
       {message && (
         <p
           className={message.ok ? "success-message" : "error-message"}
-          role="status"
+          role={message.ok ? "status" : "alert"}
         >
           {message.text}
         </p>

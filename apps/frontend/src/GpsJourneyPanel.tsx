@@ -13,7 +13,7 @@ export function GpsJourneyPanel({ points, loadedCount, hasMore, loading, error, 
   return <section className="gps-journey" aria-label="Hành trình GPS thực tế">
     <div className="gps-journey-heading">
       <h4>Hành trình GPS thực tế</h4>
-      <span>{points.length.toLocaleString("vi-VN")} điểm hợp lệ đã tải · {loadedCount.toLocaleString("vi-VN")} điểm từ server</span>
+      <span>{points.length.toLocaleString("vi-VN")} điểm hợp lệ đã tải · {loadedCount.toLocaleString("vi-VN")} điểm đã nhận</span>
     </div>
     {loading && <p role="status">Đang tải hành trình GPS…</p>}
     {error && <div className="gps-journey-error" role="alert">

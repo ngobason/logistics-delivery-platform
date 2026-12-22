@@ -1,5 +1,9 @@
 # API DOCUMENTATION – LOGISTICS & DELIVERY PLATFORM
 
+## Bổ sung đọc chi tiết tài xế phục vụ UI
+
+`GET /api/v1/drivers/{driverId}`: Dispatcher/Admin active đọc hồ sơ active DRIVER, loại xe, biển số, AVAILABLE/BUSY/OFFLINE và thời điểm cập nhật hồ sơ. `shipmentCounts` đếm total/active/delivered/failedDelivery theo driver_id hiện tại; `activeShipments` tối đa 10 đơn ASSIGNED/PICKED_UP/IN_TRANSIT mới nhất. Đây là dữ liệu vận hành, không phải điểm chất lượng, lịch sử từng lần phân công hoặc xác nhận GPS online. Một SQL snapshot, no-store, không trả thông tin tài khoản riêng. 400 sai ID, 401 chưa xác thực/inactive, 403 sai role, 404 target không hợp lệ; lỗi DB 503. Không thay API ghi, quyền phân công hoặc định nghĩa AVAILABLE. Schema chính xác tại OpenAPI, yêu cầu/AC `DP-DETAIL` tại spec Dispatch.
+
 ## 1. Tổng quan giao tiếp API
 
 Hệ thống cung cấp HTTP API cho các nghiệp vụ vận đơn, điều phối tài xế, cập nhật trạng thái, tiếp nhận vị trí GPS và theo dõi vận đơn. Các giao tiếp nghiệp vụ đồng bộ sử dụng REST và JSON; cập nhật vị trí gần thời gian thực sử dụng Server-Sent Events (SSE). Việc xử lý sự kiện nền được thực hiện qua RabbitMQ.
@@ -222,6 +226,7 @@ Một lệnh tạo vận đơn thành công ghi vận đơn, một bản ghi l�
 | `status` | Enum | Không lọc | Một trong sáu giá trị `currentStatus` |
 | `limit` | Integer | `20` | 1–100 |
 | `offset` | Integer | `0` | 0–2147483647 |
+| `q` | string | Không lọc | Tối đa 100 ký tự; chuỗi con mã vận đơn/tên/SĐT người nhận, không phân biệt hoa/thường/dấu tiếng Việt |
 
 `limit` và `offset` dùng dạng `0` hoặc chuỗi chữ số bắt đầu bằng `1–9`, trong phạm vi của từng tham số. API từ chối các cách viết như `01`, `+1`, `1.0` và `1e0`.
 
@@ -242,7 +247,7 @@ Authorization: Bearer <access_token>
 }
 ```
 
-`data` chứa mảng kết quả đọc vận đơn theo schema `ShipmentRead` và giữ các trường bắt buộc của danh sách. Kết quả sắp xếp theo `createdAt` giảm dần, tiếp theo `id` giảm dần. `total` đếm sau khi áp dụng quyền và `status`, trước phân trang. `role` lấy từ tài khoản active trong DB, kể cả khi trang rỗng. Giá trị sai, rỗng hoặc lặp của tham số đã khai báo trả `400 INVALID_REQUEST`.
+`data` chứa mảng kết quả đọc vận đơn theo schema `ShipmentRead` và giữ các trường bắt buộc của danh sách. Kết quả sắp xếp theo `createdAt` giảm dần, tiếp theo `id` giảm dần. `total` đếm sau khi áp dụng quyền, `status` và `q`, trước phân trang. `role` lấy từ tài khoản active trong DB, kể cả khi trang rỗng. Giá trị sai hoặc lặp của tham số đã khai báo, và status/limit/offset rỗng, trả `400 INVALID_REQUEST`.
 
 **ETA và đánh giá trễ cho cả danh sách và chi tiết**
 
@@ -355,10 +360,12 @@ Các lỗi điển hình: `400 INVALID_REQUEST`, `403 FORBIDDEN`, `404 NOT_FOUND
 |---|---|---|
 | `limit` | 20 | Số nguyên 1–100 |
 | `offset` | 0 | Số nguyên 0–2147483647 |
+| `q` | Không lọc | Tối đa 100 ký tự; chuỗi con tên/biển số, không phân biệt hoa/thường/dấu tiếng Việt |
+| `vehicleType` | Không lọc | Giá trị exact-match đã lưu, trim, 1–50 ký tự |
 
 `limit` và `offset` dùng dạng `0` hoặc chuỗi chữ số bắt đầu bằng `1–9`, trong phạm vi của từng tham số. API từ chối các cách viết như `01`, `+1`, `1.0` và `1e0`.
 
-Tham số lạ, rỗng, lặp hoặc ngoài ràng buộc trả `400 INVALID_REQUEST`. Khi thành công, `total` đếm trước phân trang, kể cả khi `data` rỗng. Mỗi tài xế có đúng các trường trong ví dụ, không có trường điện thoại. `vehicleType` và `licensePlate` có thể là `null`.
+Tham số lạ, lặp hoặc ngoài ràng buộc (q rỗng tương đương không lọc) trả `400 INVALID_REQUEST`. Khi thành công, `total` đếm trước phân trang, kể cả khi `data` rỗng. Mỗi tài xế có đúng các trường trong ví dụ, không có trường điện thoại. `vehicleType` và `licensePlate` có thể là `null`.
 
 ```json
 {
@@ -736,3 +743,15 @@ Per-process success cache: <=5 seconds, <=1000 entries, bounded by GPS validity 
 Shipment public `lateRisk` compares selected ETA with promise; `isOverdue` uses server evaluation time independently. Equality is false; missing promise/terminal gives false flags. Promise, stored fields and command semantics do not change. Automated late-risk Notification remains a historical **rule-based GPS transaction** decision with existing deduplication/terminal suppression. It can disagree with current public AI risk; reads neither create nor retract notifications. Tracking does not gain risk fields.
 
 Operational reporting uses aggregate inference/resolver outcomes, actual AI usage and fallback rates with explicit eligible-item denominators, bounded fallback reasons, latency histograms/percentiles and cache/dedup/admission metrics. Do not log sensitive data or high-cardinality IDs. See [ETA design](../features/eta-estimation/design.md#87-observability-measurement-and-model-limitations) for measurement and rate definitions. End-to-end Tracking p95 <=150 ms (NFR03), including auth/DB/recheck, governs any future timeout tuning. Porto offline accuracy, system integration correctness and runtime reliability are separate evidence; none proves Vietnam production accuracy.
+
+
+## Bổ sung: tìm kiếm danh sách cho UI/UX
+
+Theo phạm vi được người dùng duyệt, hai API đọc danh sách nhận thêm query tìm kiếm; response và quyền giữ nguyên:
+
+- `GET /api/v1/shipments?q=...`: chuỗi con của trackingCode, recipientName hoặc recipientPhone, kết hợp AND với status/phạm vi quyền.
+- `GET /api/v1/drivers/available?q=...&vehicleType=...`: chuỗi con của fullName hoặc licensePlate, kết hợp AND với vehicleType exact-match và điều kiện active/AVAILABLE cũ.
+
+`q` tối đa 100 ký tự Unicode, trim, không phân biệt hoa/thường và dấu tiếng Việt; thiếu/rỗng/khoảng trắng là không tìm. `%`, `_`, `\` là literal. Query lặp, object/mảng, ký tự điều khiển hoặc quá dài trả `400 INVALID_REQUEST`. `vehicleType` tùy chọn, trim, 1–50 ký tự, không chứa ký tự điều khiển; không bổ sung enum loại xe. Total được đếm sau lọc, trước limit/offset, thứ tự cũ giữ nguyên. Các tham số khác vẫn theo contract hiện có.
+
+Tìm kiếm là read-only, không tự phân công hoặc thay ETA. UI tải từng trang kết quả, bỏ phản hồi đã hủy; không đọc toàn bộ các trang tài xế khi khởi tạo. Không thêm database index/extension trong thay đổi này.

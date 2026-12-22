@@ -247,3 +247,9 @@ Journey reads all shipment-scoped GPS history after existing object authorizatio
 Tracking uses the existing `readLiveShipmentEtas()` helper after authorization for REST, initial SSE and five-second polls. Each accepted GPS point is pushed immediately with the last evaluated ETA. Active polls preserve newer positions for the same assignment. Terminal polls always send the frozen snapshot and complete event before closing. Errors close an opened SSE stream. Subscriber emit/ACK, expiry, heartbeat and completion remain under their existing lifecycle. No ETA or business data is persisted.
 
 Integration verification: `test/journey-tracking.integration.ts` for production HTTP routes, permissions, cursor/backfill and shared ETA; `test/gps.integration.ts` for real Worker deduplication, ordering and SSE lifecycle.
+
+## D2.5b.4h.5 · F02
+
+`App.tsx` truyền `shipment.version` đã đối chiếu cho `ShipmentHistory`. Hook giữ offset, hủy yêu cầu trước và dùng cơ chế phân quyền khi đọc hiện có.
+
+Khi SSE báo trạng thái kết thúc, chi tiết giữ phiên bản mục tiêu qua lỗi mạng, HTTP 5xx và phản hồi còn cũ. Mỗi lượt có tối đa ba lần đọc với thời hạn riêng. Sau khi hết lượt, nút thử đồng bộ lại giữ nguyên mục tiêu và trang lịch sử. Đổi vận đơn, kết thúc phiên hoặc mất quyền hủy đồng bộ. HTTP 401, 403 và 404 kết thúc lượt đọc.

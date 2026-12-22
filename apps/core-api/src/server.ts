@@ -17,20 +17,32 @@ import { closeTrackingCache } from "./tracking-cache";
 import { closeTrackingUpdates } from "./tracking-updates";
 import { createLoginRouter } from "./login";
 import { createLoginLimiter } from "./login-limiter";
+import { createAccountRouter } from "./account";
+import { createBrowserSessions, createRedisBrowserSessionStore } from "./browser-session";
+import { notificationInboxRouter } from "./notification-inbox-routes";
 
 export const app = express();
 const geocoding = createGeocodingRuntime();
 const aiEta = createAiEtaShadow();
 export const readAiEtaShadowDiagnostics = aiEta.diagnostics;
 const loginLimiter = createLoginLimiter(process.env.REDIS_URL);
+const accountLimiter = createLoginLimiter(process.env.REDIS_URL, "auth:password:{admission}");
 const loginPool = createLoginAuthPool();
+const sessionStore = createRedisBrowserSessionStore(process.env.REDIS_URL);
+const browserSessions = createBrowserSessions(sessionStore, loginPool, () => process.env.JWT_SECRET,
+  process.env.BROWSER_SESSION_ORIGIN);
 
 const PORT = Number(process.env.PORT ?? 3000);
 
-app.use(createLoginRouter({ db: loginPool, admit: loginLimiter.admit,
+app.use(browserSessions.router);
+app.use(createLoginRouter({ db: loginPool, admit: loginLimiter.admit, browserSessions,
   readSecret: () => process.env.JWT_SECRET, concurrency: process.env.LOGIN_HASH_CONCURRENCY,
   trustedProxy: process.env.LOGIN_TRUSTED_PROXY_IP }));
+app.use(createAccountRouter({ db: loginPool, readSecret: () => process.env.JWT_SECRET,
+  admitPassword: accountLimiter.admit, concurrency: process.env.LOGIN_HASH_CONCURRENCY,
+  trustedProxy: process.env.LOGIN_TRUSTED_PROXY_IP }));
 app.use(express.json());
+app.use(notificationInboxRouter);
 app.use(shipmentsRouter);
 app.use(dispatchRouter);
 app.use(statusRouter);
@@ -108,6 +120,8 @@ if (require.main === module) {
     void startCleanup("tracking-cache", closeTrackingCache);
     void startCleanup("tracking-updates", closeTrackingUpdates);
     void startCleanup("login-redis", loginLimiter.close);
+    void startCleanup("account-redis", accountLimiter.close);
+    void startCleanup("session-redis", sessionStore.close);
     void startCleanup("login-pool", () => loginPool.end());
     void startCleanup("core-pool", () => pool.end());
   }

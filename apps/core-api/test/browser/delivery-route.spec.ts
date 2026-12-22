@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page, type Request, type Response } from "@playwright/test";
 
 const shipment = {
   id: "00000000-0000-4000-8000-000000000001", trackingCode: "GPS-ROUTE", recipientName: "Người nhận thử nghiệm",
@@ -10,15 +10,17 @@ const shipment = {
 const location = { eventId: "00000000-0000-4000-8000-000000000011", driverId: shipment.driverId, shipmentId: shipment.id,
   ...shipment.pickup.coordinates, speedKmh: 25, recordedAt: "2026-11-16T10:00:00.000Z",
   receivedAt: "2026-11-16T10:00:00.000Z", sequenceNumber: 1 };
-type Snapshot = { currentStatus: string; version: number; complete: boolean; location: typeof location };
+type SnapshotEta = { estimatedDeliveryAt: string; etaSource: "rule" | "ai"; etaObservedAt: string };
+type Snapshot = Partial<SnapshotEta> & { currentStatus: string; version: number; complete: boolean; location: typeof location };
 type TrackingWindow = Window & { pushTracking: (change: Partial<Snapshot>) => void };
 
-async function openTracking(page: Page, options: { fail?: boolean; missingDestination?: boolean; journeyPaging?: boolean } = {}) {
+async function openTracking(page: Page, options: { fail?: boolean; missingDestination?: boolean; journeyPaging?: boolean; initialEta?: SnapshotEta } = {}) {
   await page.clock.install({ time: new Date(location.recordedAt) });
   const requests: string[] = [];
   const journeyRequests: { limit: string | null; cursor: string | null }[] = [];
   const errors: string[] = [];
-  const detail = options.missingDestination ? { ...shipment, dropoff: { address: "Cầu Giấy" } } : { ...shipment };
+  const detail = { ...shipment, ...options.initialEta,
+    dropoff: options.missingDestination ? { address: "Cầu Giấy" } : shipment.dropoff };
   page.on("pageerror", error => errors.push(error.message));
   await page.route("https://router.project-osrm.org/route/v1/driving/**", route => {
     requests.push(route.request().url());
@@ -35,6 +37,8 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
     const path = url.pathname;
     const offset = Number(url.searchParams.get("offset") ?? 0);
 
+    if (path === "/api/v1/auth/session") return route.fulfill({ status: 401, json: {} });
+    if (path === "/api/v1/notifications") return route.fulfill({ json: { data: [], unreadCount: 0 } });
     if (path === "/api/v1/auth/login") {
       return route.fulfill({ json: { accessToken: "mock.route.token", tokenType: "Bearer", expiresIn: 1800,
         user: { id: shipment.customerId, fullName: "Route preview fixture", role: "CUSTOMER" } } });
@@ -78,13 +82,13 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
       : path.endsWith("/shipments") ? { data: [detail], total: 1, limit: 10, offset: 0 } : detail });
   });
   // Keep SSE open so GPS changes exercise the real stream parser without a backend or reconnects.
-  await page.addInitScript(({ shipment, location }) => {
+  await page.addInitScript(({ shipment, location, initialEta }) => {
     const originalFetch = window.fetch.bind(window);
     window.fetch = async (input, init) => {
       if (typeof input !== "string" || !input.endsWith("/tracking/stream")) return originalFetch(input, init);
       let stopped = false;
       let snapshot = { shipmentId: shipment.id, trackingCode: shipment.trackingCode, driverId: shipment.driverId,
-        currentStatus: shipment.currentStatus, version: 3, location, estimatedDeliveryAt: null, stale: false, complete: false };
+        currentStatus: shipment.currentStatus, version: 3, location, estimatedDeliveryAt: null, ...initialEta, stale: false, complete: false };
       const encoder = new TextEncoder();
       const body = new ReadableStream({
         start(controller) {
@@ -102,7 +106,7 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
       });
       return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
     };
-  }, { shipment, location });
+  }, { shipment, location, initialEta: options.initialEta });
   await page.goto("/");
   await page.getByLabel("Email", { exact: true }).fill("route-preview@example.invalid");
   await page.getByLabel("Mật khẩu", { exact: true }).fill("mock-only");
@@ -171,7 +175,8 @@ test("GPS journey uses cursor pages and refreshes the loaded tail from realtime 
   });
   await expect.poll(() => journeyRequests.length).toBe(3);
   expect(journeyRequests[2]).toEqual({ limit: "100", cursor: "opaque-page-cursor" });
-  await expect(page.getByText("3 điểm hợp lệ đã tải · 3 điểm từ server")).toBeVisible();
+  const journey = page.getByRole("region", { name: "Hành trình GPS thực tế" });
+  await expect(journey.getByText("3 điểm hợp lệ đã tải · 3 điểm đã nhận", { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -207,14 +212,137 @@ test("driver popup remains clickable when the driver arrives at the destination 
   await expect(page.getByText("Tài xế · 0 km/h", { exact: true })).toBeVisible();
 });
 
-test("SSE status changes refresh shipment details and the list without reopening the shipment", async ({ page }) => {
-  const { detail } = await openTracking(page);
-  const status = page.locator('.detail-grid > div').filter({ has: page.getByText('Trạng thái', { exact: true }) }).locator('dd');
-  await expect(status).toHaveText('Đang vận chuyển');
-  detail.currentStatus = 'DELIVERED'; detail.version = 4; detail.deliveredAt = '2026-11-16T10:00:02.000Z';
-  await page.evaluate(() => (window as unknown as TrackingWindow).pushTracking({ complete: true, currentStatus: 'DELIVERED', version: 4 }));
-  await expect(status).toHaveText('Đã giao');
-  await expect(page.getByRole('row').filter({ hasText: shipment.trackingCode }).locator('.status-tag')).toHaveText('Đã giao');
-  await expect(page.locator('.detail-grid > div').filter({ has: page.getByText('Phiên bản', { exact: true }) }).locator('dd')).toHaveText('4');
-  await expect(page.locator('.detail-grid > div').filter({ has: page.getByText('Ngày giao thành công', { exact: true }) }).locator('dd')).not.toHaveText('—');
+test("terminal SSE recovers detail, history and list after a failed and stale read", async ({ page }) => {
+  const listPath = "/api/v1/shipments";
+  const detailPath = `${listPath}/${shipment.id}`;
+  const isListRequest = (request: Request) => request.method() === "GET" && new URL(request.url()).pathname === listPath;
+  const isDetailResponse = (response: Response) => response.request().method() === "GET" && new URL(response.url()).pathname === detailPath;
+  let listRequests = 0;
+  let historyRequests = 0;
+  page.on("request", request => {
+    if (isListRequest(request)) listRequests += 1;
+    if (new URL(request.url()).pathname === `${detailPath}/history`) historyRequests += 1;
+  });
+  const pushSnapshot = (change: Partial<Snapshot>) =>
+    page.evaluate(update => (window as unknown as TrackingWindow).pushTracking(update), change);
+  const waitForRender = () => page.evaluate(() => new Promise<void>(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+  }));
+  const initialEta: SnapshotEta = {
+    estimatedDeliveryAt: "2026-11-16T10:12:00.000Z", etaSource: "rule", etaObservedAt: location.recordedAt,
+  };
+  // Let the refresh from the initial SSE snapshot finish before changing the fixture.
+  let initialDetailResponses = 0;
+  const [initialRefresh, { detail }] = await Promise.all([
+    page.waitForResponse(response => {
+      if (!isDetailResponse(response)) return false;
+      initialDetailResponses += 1;
+      return initialDetailResponses === 2;
+    }),
+    openTracking(page, { initialEta }),
+  ]);
+  expect(await initialRefresh.json()).toMatchObject({ id: shipment.id, version: 3 });
+  await page.clock.setFixedTime(new Date(location.recordedAt));
+
+  const detailRegion = page.getByRole("region", { name: "Chi tiết vận đơn" });
+  const status = detailRegion.locator(".detail-heading .status-tag");
+  const deliveredDate = detailRegion.locator(".detail-grid > div").filter({
+    has: page.getByText("Ngày giao thành công", { exact: true }),
+  }).locator("dd");
+  await expect(status).toHaveText("Đang vận chuyển");
+  await expect(deliveredDate).toHaveText("—");
+  expect(listRequests).toBe(1);
+  await expect(detailRegion.getByText("0 sự kiện")).toBeVisible();
+  await pushSnapshot({ location: { ...location, sequenceNumber: location.sequenceNumber + 1 } });
+  await waitForRender();
+  expect(historyRequests).toBe(1);
+
+  const assessment = detailRegion.getByRole("region", { name: "Thời gian giao hàng" });
+  for (const estimatedDeliveryAt of ["2026-11-16T10:12:05.000Z", "2026-11-16T10:12:10.000Z"]) {
+    detail.estimatedDeliveryAt = estimatedDeliveryAt;
+    const [response] = await Promise.all([
+      page.waitForResponse(isDetailResponse),
+      pushSnapshot({ estimatedDeliveryAt }),
+    ]);
+    expect(await response.json()).toMatchObject({ version: 3, etaObservedAt: location.recordedAt, estimatedDeliveryAt });
+    const formattedEta = await page.evaluate(eta => new Date(eta).toLocaleString("vi-VN"), estimatedDeliveryAt);
+    await expect(assessment).toContainText(formattedEta);
+    expect(listRequests).toBe(1);
+    expect(historyRequests).toBe(1);
+  }
+
+  const rejectedDetail = { ...detail, recipientName: "Unexpected refresh payload" };
+  const invalidResponses = [
+    { status: 200, json: { ...rejectedDetail, version: 2 } },
+    { status: 200, json: { ...rejectedDetail, version: undefined } },
+    { status: 200, json: { ...rejectedDetail, id: shipment.driverId } },
+    { status: 500, json: rejectedDetail },
+  ];
+  for (const [index, fixture] of invalidResponses.entries()) {
+    await page.route(`**${detailPath}`, route => route.fulfill(fixture), { times: 1 });
+    const estimatedDeliveryAt = `2026-11-16T10:13:0${index}.000Z`;
+    const [response] = await Promise.all([
+      page.waitForResponse(isDetailResponse),
+      pushSnapshot({ estimatedDeliveryAt }),
+    ]);
+    expect(response.status()).toBe(fixture.status);
+    expect(await response.json()).toMatchObject({ recipientName: rejectedDetail.recipientName });
+    await waitForRender();
+    await expect(detailRegion.getByText(shipment.recipientName, { exact: true })).toBeVisible();
+    expect(listRequests).toBe(1);
+    expect(historyRequests).toBe(1);
+  }
+
+  // Accept an intermediate detail version below the SSE version without refreshing the list.
+  Object.assign(detail, { version: 4, etaSource: "ai" });
+  const [intermediateResponse] = await Promise.all([
+    page.waitForResponse(isDetailResponse),
+    pushSnapshot({ version: 5 }),
+  ]);
+  expect(await intermediateResponse.json()).toMatchObject({ version: 4, etaSource: "ai" });
+  await expect(assessment).toContainText("ETA do AI dự báo");
+  expect(listRequests).toBe(1);
+  await expect.poll(() => historyRequests).toBe(2);
+
+  const deliveredAt = "2026-11-16T10:00:02.000Z";
+  Object.assign(detail, { currentStatus: "DELIVERED", version: 5, deliveredAt,
+    estimatedDeliveryAt: null, etaSource: "unavailable", etaObservedAt: null });
+  await page.route(`**${detailPath}`, route => route.fulfill({
+    json: { ...detail, version: 4, currentStatus: "IN_TRANSIT", deliveredAt: null },
+  }), { times: 1 });
+  await page.route(`**${detailPath}`, route => route.fulfill({ status: 500, json: {} }), { times: 1 });
+  const staleResponse = page.waitForResponse(async response =>
+    isDetailResponse(response) && response.ok() && (await response.json()).version === 4);
+  const [detailResponse, listResponse, failedResponse] = await Promise.all([
+    page.waitForResponse(async response =>
+      isDetailResponse(response) && response.ok() && (await response.json()).version === 5),
+    page.waitForResponse(response => isListRequest(response.request())),
+    page.waitForResponse(response => isDetailResponse(response) && response.status() === 500),
+    pushSnapshot({ complete: true, currentStatus: "DELIVERED", version: 5 }),
+  ]);
+  expect(failedResponse.status()).toBe(500);
+  expect(await (await staleResponse).json()).toMatchObject({ version: 4, currentStatus: "IN_TRANSIT" });
+  expect(detailResponse.status()).toBe(200);
+  expect(await detailResponse.json()).toMatchObject({ id: shipment.id, version: 5, deliveredAt });
+  expect(listResponse.status()).toBe(200);
+  expect(Object.fromEntries(new URL(listResponse.url()).searchParams)).toEqual({ limit: "10", offset: "0" });
+  expect(await listResponse.json()).toMatchObject({ data: [{ id: shipment.id, currentStatus: "DELIVERED" }] });
+
+  const expectedDate = await page.evaluate(timestamp => new Date(timestamp).toLocaleString("vi-VN", {
+    day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit",
+  }), deliveredAt);
+  await expect(detailRegion).toBeVisible();
+  await expect(status).toHaveText("Đã giao");
+  await expect(deliveredDate).toBeVisible();
+  await expect(deliveredDate).toHaveText(expectedDate);
+  expect(listRequests).toBe(2);
+  await expect.poll(() => historyRequests).toBe(3);
+
+  await page.getByRole("button", { name: "Quay lại danh sách", exact: true }).click();
+  const shipmentRow = page.getByRole("region", { name: "Danh sách vận đơn" }).getByRole("row").filter({
+    has: page.getByRole("button", { name: shipment.trackingCode, exact: true }),
+  });
+  await expect(shipmentRow.locator(".status-tag")).toHaveText("Đã giao");
+  await waitForRender();
+  expect(listRequests).toBe(2);
 });

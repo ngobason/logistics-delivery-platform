@@ -12,6 +12,10 @@ servers:
 security:
 - bearerAuth: []
 tags:
+- name: Accounts
+  description: Login, browser session and self-service account
+- name: Notifications
+  description: Customer shipment inbox
 - name: Shipments
   description: Shipment creation and retrieval
 - name: Dispatch
@@ -27,6 +31,239 @@ tags:
 - name: Geocoding
   description: Optional address lookup for shipment entry
 paths:
+  /api/v1/auth/login:
+    post:
+      tags: [Accounts]
+      operationId: login
+      summary: Issue a 30-minute Bearer token
+      security: []
+      description: >-
+        Send X-Browser-Session with value 1 for same-origin browser login. The response also sets
+        an HttpOnly, SameSite=Strict session cookie. HTTPS uses the Secure __Host-logistics_session
+        cookie. Loopback HTTP uses logistics_local_session. Every response is no-store.
+      parameters:
+      - name: X-Browser-Session
+        in: header
+        schema: {type: string, enum: ['1']}
+      - name: Origin
+        in: header
+        description: Required for browser login and must match the public origin.
+        schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, password]
+              properties:
+                email: {type: string}
+                password: {type: string, format: password}
+      responses:
+        '200':
+          description: Bearer and active user profile. Browser login additionally receives Set-Cookie.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SessionAccess'}
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
+        '401': {description: Invalid credentials}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {description: Request exceeds 8 KiB}
+        '429':
+          description: Rate limited
+          headers:
+            Retry-After:
+              schema: {type: integer, minimum: 1}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/BrowserSessionUnavailable'}
+  /api/v1/auth/session:
+    post:
+      tags: [Accounts]
+      operationId: restoreBrowserSession
+      summary: Restore the original Bearer lifetime and current account role
+      description: Same-origin only. Returns no-store. Uses the matching browser session cookie.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/BrowserSessionHeader'
+      - $ref: '#/components/parameters/BrowserSessionOrigin'
+      responses:
+        '200':
+          description: Bearer valid for the remaining time in the original 30-minute lifetime
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SessionAccess'}
+        '401': {description: Missing, invalid or expired session or inactive account}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/BrowserSessionUnavailable'}
+  /api/v1/auth/logout:
+    post:
+      tags: [Accounts]
+      operationId: logoutBrowserSession
+      summary: Remove the Redis session and clear the browser cookie
+      description: Same-origin only. Returns no-store. An issued Bearer keeps its original expiration.
+      security: []
+      parameters:
+      - $ref: '#/components/parameters/BrowserSessionHeader'
+      - $ref: '#/components/parameters/BrowserSessionOrigin'
+      responses:
+        '204': {description: Session cleared or already absent}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '503': {$ref: '#/components/responses/BrowserSessionUnavailable'}
+  /api/v1/notifications:
+    get:
+      tags: [Notifications]
+      operationId: listCustomerNotifications
+      summary: List the most recent 20 notifications and the complete unread count
+      description: >-
+        CUSTOMER only. Requires notification recipient and current shipment owner to match the actor.
+        Most recent first by event time, then event ID descending. Returns no-store.
+      responses:
+        '200':
+          description: Customer inbox
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data, unreadCount]
+                properties:
+                  data:
+                    type: array
+                    maxItems: 20
+                    items: {$ref: '#/components/schemas/CustomerNotification'}
+                  unreadCount: {type: integer, minimum: 0}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
+  /api/v1/notifications/{notificationId}/read:
+    patch:
+      tags: [Notifications]
+      operationId: readCustomerNotification
+      summary: Mark one owned notification as read
+      description: CUSTOMER only. Repeating the operation retains the original read time. Returns no-store.
+      parameters:
+      - name: notificationId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '204': {description: Notification marked read or already read}
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {description: Notification absent or outside the customer's ownership}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
+  /api/v1/notifications/read-all:
+    post:
+      tags: [Notifications]
+      operationId: readAllCustomerNotifications
+      summary: Mark all currently unread owned notifications as read
+      description: CUSTOMER only. Applies to the entire inbox, including notifications outside the recent page. Returns no-store.
+      responses:
+        '204': {description: Owned notifications marked read}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
+  /api/v1/users/me:
+    get:
+      tags: [Accounts]
+      operationId: getOwnAccount
+      summary: Read the authenticated user's profile
+      description: >-
+        CUSTOMER, DISPATCHER, DRIVER and ADMIN can read only the active account identified
+        by the verified JWT subject. Role is read from the database. No user ID is accepted
+        from the client. All responses use Cache-Control no-store. Password hashes are never returned.
+      responses:
+        '200':
+          description: Own profile; email and role are read-only
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountProfile'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/AccountUnavailable'}
+    patch:
+      tags: [Accounts]
+      operationId: updateOwnAccount
+      summary: Update own full name and phone
+      description: >-
+        Updates only the verified subject's active account. At least one editable field
+        is required; unknown fields including id, email and role are rejected. Names and
+        phone numbers are trimmed; an empty phone becomes null. Partial updates retain
+        omitted fields. All responses use Cache-Control no-store.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/UpdateOwnAccountRequest'}
+      responses:
+        '200':
+          description: Saved own profile
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AccountProfile'}
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/AccountChanged'}
+        '413':
+          description: JSON body exceeds 8 KiB; PAYLOAD_TOO_LARGE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/AccountUnavailable'}
+  /api/v1/users/me/password:
+    patch:
+      tags: [Accounts]
+      operationId: changeOwnPassword
+      summary: Change own password after verifying the current password
+      description: >-
+        Requires an active account of one of the four supported roles. Passwords are
+        preserved exactly, including whitespace. Current password must match the stored
+        Argon2id hash; replacement uses the existing provisioning password policy and hash
+        parameters. A compare-and-swap prevents overwriting a concurrent password change.
+        Wrong current password returns 400, not 401, so an otherwise valid session remains
+        active. Existing JWT expiry and session policies are unchanged; this operation does
+        not issue or revoke tokens. No automatic retry after an uncertain network result.
+        Redis admission allows five attempts per account and thirty per client IP over
+        fifteen minutes, in a namespace separate from login; hashing concurrency is bounded
+        by LOGIN_HASH_CONCURRENCY. All responses use Cache-Control no-store.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChangeOwnPasswordRequest'}
+      responses:
+        '204': {description: Password changed; empty body}
+        '400':
+          description: INVALID_REQUEST or CURRENT_PASSWORD_INVALID; no password change
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/AccountChanged'}
+        '413':
+          description: JSON body exceeds 8 KiB; PAYLOAD_TOO_LARGE
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '429':
+          description: RATE_LIMITED; no password verification or change
+          headers:
+            Retry-After:
+              description: Seconds until another attempt is allowed
+              schema: {type: integer, minimum: 1}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/AccountUnavailable'}
   /api/v1/shipments:
     post:
       tags: [Shipments]
@@ -102,12 +339,19 @@ paths:
         CUSTOMER sees owned shipments, DRIVER sees shipments assigned to their driver profile,
         and DISPATCHER or ADMIN sees all shipments. A driver without a profile receives 403.
         A driver with a profile and no assignments receives an empty page. The role comes from the
-        active database account. Total is calculated after authorization and status filtering
-        and before pagination. Sorted by createdAt descending, then ID descending.
+        active database account. Total is calculated after authorization, status and search filtering
+        and before pagination. Defaults to createdAt descending, then ID descending.
         Declared query parameters must be single valid values.
         For limit and offset, use 0 or a sequence of digits starting with 1-9,
         within the range for each parameter. Values such as 01, +1, 1.0 and 1e0 are rejected.
       parameters:
+      - name: sort
+        in: query
+        description: >-
+          Orders by the latest creation, assignment or status-change event, descending,
+          with creation time as fallback and ID descending as tie-breaker. GPS and ETA
+          activity have no effect on this sort.
+        schema: {type: string, enum: [latest-status-event]}
       - name: status
         in: query
         schema:
@@ -126,6 +370,14 @@ paths:
           minimum: 0
           maximum: 2147483647
           default: 0
+      - name: q
+        in: query
+        description: >-
+          Optional literal substring of tracking code, recipient name or recipient phone.
+          Trimmed, case- and Vietnamese-diacritic-insensitive. Empty/whitespace means no search.
+          Percent, underscore and backslash are literal. Repeated values and control characters return 400.
+          Applied within the authorized scope before total and pagination, including the final ETA read recheck.
+        schema: {type: string, maxLength: 100}
       responses:
         '200':
           description: Paginated shipment list
@@ -558,6 +810,44 @@ paths:
         '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/TrackingServerConfigError'}
         '503': {$ref: '#/components/responses/TrackingUnavailable'}
+  /api/v1/drivers:
+    get:
+      tags: [Drivers]
+      operationId: listDriverRoster
+      summary: Paginated roster of drivers with active accounts
+      description: >-
+        ADMIN and DISPATCHER only. Ordered by full name and driver ID ascending.
+        Total reflects filters. Roster total and availability counts cover the full active roster.
+        Active assignment counts and most recent active assignment are independent of availability.
+        Returns no-store.
+      parameters:
+      - name: limit
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+      - name: offset
+        in: query
+        schema: {type: integer, minimum: 0, maximum: 2147483647, default: 0}
+      - name: q
+        in: query
+        description: Literal case- and Vietnamese-diacritic-insensitive name or license plate substring.
+        schema: {type: string, maxLength: 100}
+      - name: vehicleType
+        in: query
+        schema: {type: string, minLength: 1, maxLength: 50}
+      - name: availability
+        in: query
+        schema: {type: string, enum: [AVAILABLE, BUSY, OFFLINE]}
+      responses:
+        '200':
+          description: Driver roster and totals
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DriverRosterPage'}
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
   /api/v1/drivers/nearby:
     get:
       tags: [Drivers]
@@ -607,7 +897,7 @@ paths:
       description: >-
         Requires a valid HS256 JWT with a UUID subject and an active DISPATCHER or ADMIN account.
         The database supplies the role. Includes only active DRIVER accounts with an AVAILABLE driver profile.
-        Only limit and offset are accepted. Repeated, empty, invalid or unknown parameters are rejected.
+        Only limit, offset, q and vehicleType are accepted. Repeated, invalid or unknown parameters are rejected. Empty limit, offset or vehicleType is rejected; empty q means no search.
         For limit and offset, use 0 or a sequence of digits starting with 1-9,
         within the range for each parameter. Values such as 01, +1, 1.0 and 1e0 are rejected.
         Sorted by full name ascending, then driver profile ID ascending. The page and total use the same
@@ -619,6 +909,18 @@ paths:
       - name: offset
         in: query
         schema: {type: integer, minimum: 0, maximum: 2147483647, default: 0}
+      - name: q
+        in: query
+        description: >-
+          Optional literal substring of driver full name or license plate.
+          Trimmed, case- and Vietnamese-diacritic-insensitive. Empty/whitespace means no search.
+          Percent, underscore and backslash are literal. Repeated values and control characters return 400.
+          Eligibility and search are applied before total and pagination.
+        schema: {type: string, maxLength: 100}
+      - name: vehicleType
+        in: query
+        description: Optional exact vehicle type, trimmed, nonblank, without control characters; repeated values return 400.
+        schema: {type: string, minLength: 1, maxLength: 50}
       responses:
         '200':
           description: Page and total eligible driver count before pagination
@@ -639,6 +941,34 @@ paths:
         '400': {$ref: '#/components/responses/InvalidCoreRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/CoreServerError'}
+        '503': {$ref: '#/components/responses/DatabaseUnavailable'}
+  /api/v1/drivers/{driverId}:
+    get:
+      tags: [Drivers]
+      operationId: getDriverOperationalDetail
+      summary: Read driver profile and current operational facts
+      description: >-
+        Active DISPATCHER or ADMIN only; the database supplies the caller role.
+        Target must be an active DRIVER account. AVAILABLE, BUSY and OFFLINE profiles can be read.
+        Profile, counts and up to ten newest active shipments use one database snapshot.
+        Counts use the current driver_id on shipments, not historical assignments or a quality rating.
+        No availability, assignment, GPS, review or approval state is changed. Cache-Control is no-store.
+      parameters:
+      - name: driverId
+        in: path
+        required: true
+        schema: {type: string, format: uuid}
+      responses:
+        '200':
+          description: Driver operational detail
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DriverOperationalDetail'}
+        '400': {$ref: '#/components/responses/InvalidCoreRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
         '500': {$ref: '#/components/responses/CoreServerError'}
         '503': {$ref: '#/components/responses/DatabaseUnavailable'}
   /api/v1/geocode/reverse:
@@ -841,6 +1171,16 @@ components:
       scheme: bearer
       bearerFormat: JWT
   parameters:
+    BrowserSessionHeader:
+      name: X-Browser-Session
+      in: header
+      required: true
+      schema: {type: string, enum: ['1']}
+    BrowserSessionOrigin:
+      name: Origin
+      in: header
+      required: true
+      schema: {type: string}
     ShipmentId:
       name: shipmentId
       in: path
@@ -860,6 +1200,23 @@ components:
         minLength: 1
         maxLength: 128
   responses:
+    BrowserSessionUnavailable:
+      description: Authentication dependencies temporarily unavailable
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    AccountUnavailable:
+      description: ACCOUNT_UNAVAILABLE; database, rate limiter or password service unavailable or hashing capacity exhausted
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {code: ACCOUNT_UNAVAILABLE, message: Account service temporarily unavailable}
+    AccountChanged:
+      description: ACCOUNT_CHANGED; account changed concurrently, reload before retrying
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {code: ACCOUNT_CHANGED, message: Account changed; reload and try again}
     InvalidCoreRequest:
       description: Invalid request payload or query parameters
       content:
@@ -977,6 +1334,91 @@ components:
             code: SERVICE_UNAVAILABLE
             message: Tracking dependency unavailable; retry with the same event IDs
   schemas:
+    SessionAccess:
+      type: object
+      required: [accessToken, tokenType, expiresIn, user]
+      properties:
+        accessToken: {type: string}
+        tokenType: {type: string, enum: [Bearer]}
+        expiresIn: {type: integer, minimum: 1, maximum: 1800}
+        user:
+          type: object
+          required: [id, fullName, role]
+          properties:
+            id: {type: string, format: uuid}
+            fullName: {type: string}
+            role: {type: string, enum: [CUSTOMER, DRIVER, DISPATCHER, ADMIN]}
+    CustomerNotification:
+      type: object
+      required: [id, kind, shipmentId, trackingCode, occurredAt, readAt]
+      properties:
+        id: {type: string, format: uuid}
+        kind: {type: string, enum: [PICKED_UP, IN_TRANSIT, NEAR_DESTINATION, DELIVERED]}
+        shipmentId: {type: string, format: uuid}
+        trackingCode: {type: string}
+        occurredAt: {type: string, format: date-time}
+        readAt: {type: string, format: date-time, nullable: true}
+    DriverRosterPage:
+      type: object
+      required: [data, total, rosterTotal, availabilityCounts, limit, offset]
+      properties:
+        total: {type: integer, minimum: 0}
+        rosterTotal: {type: integer, minimum: 0}
+        limit: {type: integer, minimum: 1, maximum: 100}
+        offset: {type: integer, minimum: 0, maximum: 2147483647}
+        availabilityCounts:
+          type: object
+          required: [AVAILABLE, BUSY, OFFLINE]
+          properties:
+            AVAILABLE: {type: integer, minimum: 0}
+            BUSY: {type: integer, minimum: 0}
+            OFFLINE: {type: integer, minimum: 0}
+        data:
+          type: array
+          items:
+            type: object
+            required: [driverId, fullName, vehicleType, licensePlate, availabilityStatus, activeAssignmentCount, latestAssignment]
+            properties:
+              driverId: {type: string, format: uuid}
+              fullName: {type: string}
+              vehicleType: {type: string, nullable: true}
+              licensePlate: {type: string, nullable: true}
+              availabilityStatus: {type: string, enum: [AVAILABLE, BUSY, OFFLINE]}
+              activeAssignmentCount: {type: integer, minimum: 0}
+              latestAssignment:
+                type: object
+                nullable: true
+                required: [id, trackingCode, currentStatus]
+                properties:
+                  id: {type: string, format: uuid}
+                  trackingCode: {type: string}
+                  currentStatus: {type: string, enum: [ASSIGNED, PICKED_UP, IN_TRANSIT]}
+    AccountProfile:
+      type: object
+      additionalProperties: false
+      required: [id, fullName, email, phone, role]
+      properties:
+        id: {type: string, format: uuid, readOnly: true}
+        fullName: {type: string, minLength: 1, maxLength: 150}
+        email: {type: string, format: email, readOnly: true}
+        phone: {type: string, nullable: true, maxLength: 20}
+        role: {type: string, enum: [CUSTOMER, DISPATCHER, DRIVER, ADMIN], readOnly: true}
+    UpdateOwnAccountRequest:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      description: Rejects NUL and unpaired Unicode surrogate characters; whitespace is trimmed before length validation
+      properties:
+        fullName: {type: string, minLength: 1, maxLength: 150}
+        phone: {type: string, nullable: true, maxLength: 20}
+    ChangeOwnPasswordRequest:
+      type: object
+      additionalProperties: false
+      required: [currentPassword, newPassword]
+      description: Lengths count Unicode characters. Rejects unpaired surrogate characters. Passwords are never trimmed.
+      properties:
+        currentPassword: {type: string, format: password, minLength: 1, maxLength: 128, writeOnly: true}
+        newPassword: {type: string, format: password, minLength: 12, maxLength: 128, writeOnly: true}
     AvailableDriverPage:
       type: object
       required: [data, total, limit, offset]
@@ -999,6 +1441,41 @@ components:
         vehicleType: {type: string, nullable: true}
         licensePlate: {type: string, nullable: true}
         availabilityStatus: {type: string, enum: [AVAILABLE]}
+    DriverOperationalDetail:
+      type: object
+      additionalProperties: false
+      required: [driverId, fullName, vehicleType, licensePlate, availabilityStatus, updatedAt, shipmentCounts, activeShipments]
+      properties:
+        driverId: {type: string, format: uuid}
+        fullName: {type: string}
+        vehicleType: {type: string, nullable: true}
+        licensePlate: {type: string, nullable: true}
+        availabilityStatus: {type: string, enum: [AVAILABLE, BUSY, OFFLINE]}
+        updatedAt: {type: string, format: date-time, description: 'Profile update time, not a GPS observation or availability audit timestamp.'}
+        shipmentCounts:
+          type: object
+          additionalProperties: false
+          required: [total, active, delivered, failedDelivery]
+          properties:
+            total: {type: integer, minimum: 0}
+            active: {type: integer, minimum: 0, description: ASSIGNED plus PICKED_UP plus IN_TRANSIT.}
+            delivered: {type: integer, minimum: 0}
+            failedDelivery: {type: integer, minimum: 0}
+        activeShipments:
+          type: array
+          maxItems: 10
+          description: Active assignments ordered by createdAt descending then ID ascending.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, trackingCode, currentStatus, pickupAddress, dropoffAddress, createdAt]
+            properties:
+              id: {type: string, format: uuid}
+              trackingCode: {type: string}
+              currentStatus: {type: string, enum: [ASSIGNED, PICKED_UP, IN_TRANSIT]}
+              pickupAddress: {type: string}
+              dropoffAddress: {type: string}
+              createdAt: {type: string, format: date-time}
     ShipmentStatus:
       type: string
       enum: [CREATED, ASSIGNED, PICKED_UP, IN_TRANSIT, DELIVERED, FAILED_DELIVERY]

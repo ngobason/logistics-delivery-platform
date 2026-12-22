@@ -1,5 +1,5 @@
 import { useSessionFetch } from "./auth-session";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { divIcon } from "leaflet";
 import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
 import driverMarkerSvg from "./assets/driver-marker.svg?raw";
@@ -11,6 +11,7 @@ import { useDeliveryRoute } from "./use-delivery-route";
 import { fetchGpsJourney, fetchGpsJourneyPage, gpsJourneyPositions, isEarlierJourneyPoint, type GpsJourneyPoint } from "./gps-journey";
 import { GpsJourneyPanel } from "./GpsJourneyPanel";
 import "leaflet/dist/leaflet.css";
+import { MapResize } from "./MapResize";
 
 const driverIcons = {
   live: divIcon({
@@ -78,12 +79,30 @@ function JourneyLayer({ points }: { points: GpsJourneyPoint[] }) {
   </>;
 }
 
-export function TrackingMap({ shipmentId, token, destination, onVersionChange, onEtaChange }: {
+type TrackingMapProps = {
   shipmentId: string; token: string; destination: { address: string; coordinates: Coordinates };
-  onVersionChange: (version: number) => void;
+  onVersionChange: (version: number, terminal: boolean) => void;
   onEtaChange?: () => void;
+  onAccessLost?: () => void;
+};
+
+export function TrackingMap(props: TrackingMapProps) {
+  return <TrackingSession key={`${props.shipmentId}\u0000${props.token}`} {...props} />;
+}
+
+function TrackingSession({ shipmentId, token, destination, onVersionChange, onEtaChange, onAccessLost }: {
+  shipmentId: string; token: string; destination: { address: string; coordinates: Coordinates };
+  onVersionChange: (version: number, terminal: boolean) => void;
+  onEtaChange?: () => void;
+  onAccessLost?: () => void;
 }) {
-  const apiFetch = useSessionFetch();
+  const sessionFetch = useSessionFetch();
+  const accessLostCallback = useRef(onAccessLost);
+  useEffect(() => { accessLostCallback.current = onAccessLost; }, [onAccessLost]);
+  const deniedRef = useRef(false);
+  const [denied, setDenied] = useState(false);
+  const streamControllerRef = useRef<AbortController | null>(null);
+  const [tilesUnavailable, setTilesUnavailable] = useState(false);
   const [snapshot, setSnapshot] = useState<TrackingSnapshot | null>(null);
   const [connection, setConnection] = useState("Đang kết nối");
   const [error, setError] = useState("");
@@ -107,7 +126,28 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange, o
   const pendingJourneyActionRef = useRef<{ type: "initial" | "more" | "refresh" | "refresh-tail" } | null>(null);
   const journeyControllerRef = useRef<AbortController | null>(null);
   const [journeyControllerKey, setJourneyControllerKey] = useState(0);
+  // Both GPS reads share the same access boundary. Cancel the sibling request
+  // before clearing state so late results cannot restore revoked data.
+  const apiFetch = useCallback(async (path: string, init?: RequestInit) => {
+    if (deniedRef.current) throw new DOMException("Access stopped", "AbortError");
+    const response = await sessionFetch(path, init);
+    if (!init?.signal?.aborted && [401, 403, 404].includes(response.status)) {
+      deniedRef.current = true;
+      streamControllerRef.current?.abort();
+      journeyControllerRef.current?.abort();
+      pendingJourneyActionRef.current = null;
+      journeyPointsRef.current = [];
+      journeyLivePointRef.current = null;
+      setSnapshot(null);
+      setJourneyPoints([]);
+      setJourneyLivePoint(null);
+      setDenied(true);
+      accessLostCallback.current?.();
+    }
+    return response;
+  }, [sessionFetch]);
   const startJourneyAction = (action: { type: "initial" | "more" | "refresh" | "refresh-tail" }) => {
+    if (deniedRef.current) return;
     setJourneyLoading(true);
     setJourneyError("");
     if (journeyInFlightRef.current) {
@@ -120,7 +160,7 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange, o
     setJourneyControllerKey(value => value + 1);
   };
   const onJourneyLive = useEffectEvent((location: TrackingSnapshot["location"]) => {
-    if (!location) return;
+    if (!location || deniedRef.current) return;
     const point = location as GpsJourneyPoint;
     if (journeyPointsRef.current.some(existing => existing.eventId === point.eventId)) {
       journeyLivePointRef.current = null;
@@ -138,15 +178,18 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange, o
     setJourneyLivePoint(point);
     if (!journeyHasMoreRef.current) startJourneyAction({ type: "refresh-tail" });
   });
-  const notifyVersionChange = useEffectEvent((version: number) => onVersionChange(version));
+  const notifyVersionChange = useEffectEvent((version: number, terminal: boolean) => onVersionChange(version, terminal));
   const version = snapshot?.version;
-  useEffect(() => { if (version !== undefined) notifyVersionChange(version); }, [version]);
+  const terminal = snapshot?.complete === true || snapshot?.currentStatus === "DELIVERED" ||
+    snapshot?.currentStatus === "FAILED_DELIVERY";
+  useEffect(() => { if (version !== undefined) notifyVersionChange(version, terminal); }, [version, terminal]);
   const notifyEtaChange = useEffectEvent(() => onEtaChange?.());
   const etaArrival = snapshot?.estimatedDeliveryAt, etaSource = snapshot?.etaSource, etaObservedAt = snapshot?.etaObservedAt;
   useEffect(() => { if (etaArrival !== undefined) notifyEtaChange(); }, [etaArrival, etaSource, etaObservedAt]);
 
   useEffect(() => {
     const controller = new AbortController();
+    streamControllerRef.current = controller;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let attempts = 0;
     async function connect() {
@@ -179,9 +222,9 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange, o
         retryTimer = setTimeout(() => void connect(), Math.min(15_000, 1000 * 2 ** attempts++));
       }
     }
-    void connect();
+    const initial = setTimeout(() => void connect(), 0);
     const clock = setInterval(() => setNow(Date.now()), 1000);
-    return () => { controller.abort(); clearTimeout(retryTimer); clearInterval(clock); };
+    return () => { controller.abort(); clearTimeout(initial); clearTimeout(retryTimer); clearInterval(clock); };
   }, [apiFetch, shipmentId, token]);
 
   const journeySessionRef = useRef(`${shipmentId}\u0000${token}`);
@@ -287,7 +330,7 @@ export function TrackingMap({ shipmentId, token, destination, onVersionChange, o
         }
       } catch (caught) {
         if (!controller.signal.aborted) {
-          setJourneyError(caught instanceof Error ? caught.message : "GPS journey could not be loaded.");
+          setJourneyError(caught instanceof Error ? caught.message : "Không tải được hành trình GPS.");
         }
       } finally {
         if (!controller.signal.aborted) setJourneyLoading(false);
@@ -323,7 +366,7 @@ if (pending && !skipTailRefresh) {
     };
   }, [apiFetch, shipmentId, token, journeyControllerKey]);
 
-  const point = snapshot?.location;
+  const point = denied ? undefined : snapshot?.location;
   const stale = !point || now - Date.parse(point.recordedAt) > 30_000;
   const destinationPoint = isCoordinates(destination.coordinates) ? destination.coordinates : undefined;
   const planned = useDeliveryRoute(point, destinationPoint, snapshot?.complete ?? false);
@@ -331,6 +374,7 @@ if (pending && !skipTailRefresh) {
   const showLiveJourneyPoint = journeyLivePoint && !journeyHasMore && !journeyPointIds.has(journeyLivePoint.eventId) &&
     (!journeyPoints.length || !isEarlierJourneyPoint(journeyLivePoint, journeyPoints[journeyPoints.length - 1]));
   const displayedJourneyPoints = showLiveJourneyPoint ? [...journeyPoints, journeyLivePoint] : journeyPoints;
+  if (denied) return <section className="tracking-panel" aria-label="Theo dõi vị trí tài xế"><p className="error-message" role="alert">Bạn không còn quyền theo dõi vận đơn này hoặc vận đơn không còn tồn tại.</p></section>;
   return <section className="tracking-panel" aria-label="Theo dõi vị trí tài xế">
     <div className="panel-heading panel-heading-flex">
       <div><h3>Theo dõi tài xế</h3><p aria-live="polite">{connection}</p></div>
@@ -356,8 +400,11 @@ if (pending && !skipTailRefresh) {
       onRetry={() => startJourneyAction({ type: "refresh" })}
       onRefresh={() => startJourneyAction({ type: "refresh" })}
       onLoadMore={() => startJourneyAction({ type: "more" })} />
+    {tilesUnavailable && <p className="session-notice" role="status">Không tải được nền bản đồ. Thông tin GPS, ETA và lịch sử vẫn được cập nhật.</p>}
+    {point && <p className="tracking-coordinates">Tọa độ tài xế: {point.latitude.toFixed(6)}, {point.longitude.toFixed(6)}</p>}
     {(point || displayedJourneyPoints.length > 0) && <MapContainer center={[point?.latitude ?? displayedJourneyPoints[0].latitude, point?.longitude ?? displayedJourneyPoints[0].longitude]} zoom={15} className="tracking-map" scrollWheelZoom={false}>
-      <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" />
+      <MapResize/>
+      <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" eventHandlers={{ tileerror: () => setTilesUnavailable(true) }} />
       {planned.route && <>
         <Polyline positions={planned.route.positions} pathOptions={{ color: "#fff", weight: 9, opacity: 0.9 }} interactive={false} />
         {/* Leaflet reads className when creating the SVG path, before pathOptions applies. */}

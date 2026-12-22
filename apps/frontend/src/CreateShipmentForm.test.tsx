@@ -13,6 +13,7 @@ vi.mock("react-leaflet", async () => {
     Marker: () => null,
     TileLayer: () => null,
     useMapEvents: () => null,
+    useMap: () => ({ invalidateSize() {}, fitBounds() {}, setView() {}, getZoom: () => 15, getContainer: () => document.createElement("div") }),
   };
 });
 
@@ -308,7 +309,7 @@ const fetchMock = vi.fn((url: string, request?: RequestInit) => {
     fetchMock.mock.calls.filter(([url]) =>
       url.startsWith("/api/v1/geocode/reverse"),
     ),
-  ).toHaveLength(2);
+  ).toHaveLength(1);
 
   vi.useRealTimers();
 
@@ -346,4 +347,26 @@ const fetchMock = vi.fn((url: string, request?: RequestInit) => {
   expect(body.dropoff.address).toBe("Địa chỉ giao thủ công");
 });
 
+});
+
+
+it("accepts manual coordinates and rejects empty or out-of-range values without sending a shipment", async () => {
+  const fetchMock = vi.fn().mockResolvedValue(Response.json({}));
+  vi.stubGlobal("fetch", fetchMock);
+  render(<CreateShipmentForm token="fixture" role="CUSTOMER" onCreated={vi.fn()} />);
+  fireEvent.change(screen.getByLabelText(/Tên người nhận/), { target: { value: "Người nhận mẫu" } });
+  fireEvent.change(screen.getByLabelText(/Số điện thoại/), { target: { value: "0900000000" } });
+  const lat = screen.getByLabelText(/Vĩ độ điểm lấy/);
+  expect(lat).not.toHaveAttribute("readonly");
+  fireEvent.change(lat, { target: { value: "91" } });
+  fireEvent.click(screen.getByRole("button", { name: "Tạo vận đơn" }));
+  expect(screen.getByText("Giá trị phải nằm trong khoảng -90 đến 90.")).toBeVisible();
+  fireEvent.change(lat, { target: { value: "" } });
+  fireEvent.click(screen.getByRole("button", { name: "Tạo vận đơn" }));
+  expect(fetchMock.mock.calls.filter(([path]) => path === "/api/v1/shipments")).toHaveLength(0);
+  fireEvent.change(lat, { target: { value: "10.123456" } });
+  fireEvent.click(screen.getByRole("button", { name: "Tạo vận đơn" }));
+  await waitFor(() => expect(fetchMock.mock.calls.some(([path]) => path === "/api/v1/shipments")).toBe(true));
+  const call = fetchMock.mock.calls.find(([path]) => path === "/api/v1/shipments");
+  expect(JSON.parse(call![1].body).pickup.coordinates.latitude).toBe(10.123456);
 });

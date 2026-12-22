@@ -53,12 +53,12 @@ export async function fetchGpsJourneyPage(
   });
   const body = await response.json().catch(() => null) as Record<string, unknown> | null;
   if (!response.ok) {
-    throw new Error(typeof body?.message === "string" ? body.message : "GPS journey could not be loaded.");
+    throw new Error(typeof body?.message === "string" ? body.message : "Không tải được hành trình GPS.");
   }
   if (!body || body.shipmentId !== shipmentId || !Array.isArray(body.points) ||
       body.limit !== JOURNEY_PAGE_SIZE ||
       !(body.nextCursor === null || typeof body.nextCursor === "string")) {
-    throw new Error("GPS journey response is invalid.");
+    throw new Error("Dữ liệu hành trình GPS không hợp lệ.");
   }
   const points = body.points.filter((point): point is GpsJourneyPoint => isGpsJourneyPoint(point, shipmentId));
   return {
@@ -84,7 +84,7 @@ export async function fetchGpsJourney(
 
   while (true) {
     if (cursor !== null && seenCursors.has(cursor)) {
-      throw new Error("GPS journey returned a repeated cursor.");
+      throw new Error("Không tải tiếp được hành trình GPS. Vui lòng làm mới.");
     }
     if (cursor !== null) seenCursors.add(cursor);
     const pageCursor = cursor;

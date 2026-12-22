@@ -23,7 +23,9 @@ type ShipmentHistoryPage = {
 
 type Props = {
   shipmentId: string;
+  shipmentVersion?: number;
   token: string;
+  onAccessLost?: () => void;
 };
 
 function orderSameTimestamp(events: HistoryEvent[]): HistoryEvent[] {
@@ -68,9 +70,34 @@ function orderHistoryEvents(events: HistoryEvent[]): HistoryEvent[] {
   return ordered;
 }
 
-function formatStatus(value: string | null): string {
-  if (!value) return "—";
-  return statusLabels[value as ShipmentStatus] ?? value;
+const eventLabels: Record<string, string> = {
+  SHIPMENT_CREATED: "Đã tạo vận đơn",
+  DRIVER_ASSIGNED: "Đã phân công tài xế",
+  SHIPMENT_STATUS_CHANGED: "Thiếu thông tin thay đổi trạng thái",
+  SHIPMENT_ETA_UPDATED: "Cập nhật thời gian giao dự kiến",
+  SHIPMENT_LATE_RISK: "Cảnh báo nguy cơ giao trễ",
+  DRIVER_APPROACHING: "Tài xế đang đến gần điểm giao",
+  NOTIFICATION_NEAR_DESTINATION: "Thông báo tài xế đến gần điểm giao",
+  NOTIFICATION_LATE_RISK: "Thông báo nguy cơ giao trễ",
+};
+
+function formatStatus(value: string): string {
+  return statusLabels[value as ShipmentStatus] ?? "Chưa xác định";
+}
+
+function describeEvent(event: HistoryEvent): string {
+  if (event.fromStatus && event.toStatus && event.fromStatus !== event.toStatus) {
+    return `${formatStatus(event.fromStatus)} → ${formatStatus(event.toStatus)}`;
+  }
+  if (event.toStatus) {
+    return event.eventType === "SHIPMENT_CREATED" && !event.fromStatus
+      ? eventLabels.SHIPMENT_CREATED
+      : `Trạng thái: ${formatStatus(event.toStatus)}`;
+  }
+  if (event.fromStatus) return `Trạng thái trước đó: ${formatStatus(event.fromStatus)}`;
+  return Object.hasOwn(eventLabels, event.eventType)
+    ? eventLabels[event.eventType]
+    : "Sự kiện chưa có mô tả";
 }
 
 async function readError(response: Response): Promise<string> {
@@ -80,12 +107,15 @@ async function readError(response: Response): Promise<string> {
   return body.message || `Không thể tải lịch sử (HTTP ${response.status})`;
 }
 
-export function ShipmentHistory({ shipmentId, token }: Props) {
+export function ShipmentHistory({ shipmentId, shipmentVersion, token, onAccessLost }: Props) {
   const apiFetch = useSessionFetch();
+  const [revision, setRevision] = useState(0);
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<ShipmentHistoryPage | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const accessLostCallback = useRef(onAccessLost);
+  useEffect(() => { accessLostCallback.current = onAccessLost; }, [onAccessLost]);
   const requestIdRef = useRef(0);
 
   useEffect(() => {
@@ -114,6 +144,8 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
           },
         );
 
+        if (!isCurrent() || controller.signal.aborted) return;
+        if ([401, 403, 404].includes(response.status)) accessLostCallback.current?.();
         if (!response.ok) throw new Error(await readError(response));
         const result = (await response.json()) as ShipmentHistoryPage;
         if (!isCurrent()) return;
@@ -132,7 +164,7 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
       controller.abort();
       requestIdRef.current += 1;
     };
-  }, [apiFetch, shipmentId, token, offset]);
+  }, [apiFetch, shipmentId, shipmentVersion, token, offset, revision]);
 
   const total = page?.total ?? 0;
   const hasPrevious = offset > 0;
@@ -141,13 +173,13 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
   return (
     <section className="shipment-history" aria-label="Lịch sử vận đơn">
       <div className="shipment-history-heading">
-        <h4>Lịch sử trạng thái</h4>
+        <h4>Lịch sử vận đơn</h4>
         {!loading && !error && <span>{total} sự kiện</span>}
       </div>
 
       {loading && <p role="status">Đang tải lịch sử...</p>}
       {!loading && error && (
-        <p className="error-message" role="alert">{error}</p>
+        <p className="error-message" role="alert">{error}<button className="text-button" onClick={() => setRevision(value => value + 1)}>Thử lại</button></p>
       )}
       {!loading && !error && page?.events.length === 0 && (
         <p className="shipment-history-empty">Chưa có sự kiện lịch sử.</p>
@@ -161,8 +193,7 @@ export function ShipmentHistory({ shipmentId, token }: Props) {
                   {new Date(event.occurredAt).toLocaleString("vi-VN")}
                 </time>
                 <p className="shipment-history-transition">
-                  {formatStatus(event.fromStatus)} <span aria-hidden="true">→</span>{" "}
-                  {formatStatus(event.toStatus)}
+                  {describeEvent(event)}
                 </p>
                 {event.reason && (
                   <p className="shipment-history-reason">
