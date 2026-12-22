@@ -1,9 +1,11 @@
 import { createContext, useContext } from "react";
+import type { ProtectedFetch } from "./protected-fetch";
+
+export type { ProtectedFetch } from "./protected-fetch";
 
 const roles = ["CUSTOMER", "DRIVER", "DISPATCHER", "ADMIN"] as const;
 export type SessionUser = { id: string; fullName: string; role: typeof roles[number] };
 export type Session = { accessToken: string; user: SessionUser; expiresAt: number; controller: AbortController };
-export type ProtectedFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
 export const SessionFetch = createContext<ProtectedFetch>((path, init) => fetch(path, init));
 export function useSessionFetch() {

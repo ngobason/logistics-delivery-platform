@@ -1,4 +1,4 @@
-import type { ProtectedFetch } from "./auth-session.js";
+import type { ProtectedFetch } from "./protected-fetch.js";
 
 export type Coordinates = { latitude: number; longitude: number };
 export type DeliveryRoute = {

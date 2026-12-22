@@ -1,5 +1,5 @@
 import type { LocationPoint } from "./tracking-stream.js";
-import type { ProtectedFetch } from "./auth-session.js";
+import type { ProtectedFetch } from "./protected-fetch.js";
 
 export type GpsJourneyPoint = LocationPoint & { heading?: number | null };
 export type GpsJourneyPage = {
