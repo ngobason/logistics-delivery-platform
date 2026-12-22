@@ -1,5 +1,5 @@
 import express, { Router, type ErrorRequestHandler, type NextFunction, type Request, type Response } from "express";
-import jwt from "jsonwebtoken";
+import { BEARER_SECONDS, signAccessToken, validLoginSecret, type createBrowserSessions } from "./browser-session";
 import { isIP } from "node:net";
 import type { Pool } from "pg";
 import { z } from "zod";
@@ -7,7 +7,6 @@ import { accountEmail, accountRole, EMAIL_WHITESPACE, MATCH_ACCOUNT_EMAIL } from
 import { isLoginPassword, isSupportedPasswordHash, verifyPassword } from "./password";
 
 const PATH = "/api/v1/auth/login";
-const EXPIRES_IN = 1800;
 // Same parameters as provisioned credentials, generated from a disposable random input.
 const DUMMY_HASH = "$argon2id$v=19$m=19456,t=2,p=1$OtZi39LdFJ8kfLeTGKujBw$em4zoBSQcCbm8YcmanSh8SzuD1Gl/xctsmCd/+k8R6c";
 const inputSchema = z.strictObject({ email: accountEmail, password: z.string().refine(isLoginPassword) });
@@ -45,9 +44,10 @@ type LoginOptions = {
   concurrency?: string;
   trustedProxy?: string;
   verify?: typeof verifyPassword;
+  browserSessions?: ReturnType<typeof createBrowserSessions>;
 };
 
-export function createLoginRouter({ db, admit, readSecret, concurrency = "4", trustedProxy, verify = verifyPassword }: LoginOptions) {
+export function createLoginRouter({ db, admit, readSecret, concurrency = "4", trustedProxy, verify = verifyPassword, browserSessions }: LoginOptions) {
   const router = Router();
   const limit = Number(concurrency);
   let inFlight = 0;
@@ -63,10 +63,13 @@ export function createLoginRouter({ db, admit, readSecret, concurrency = "4", tr
     res.set("Cache-Control", "no-store");
     next();
   }, express.json({ limit: 8192, type: () => true }), parserError, async (req: Request, res: Response) => {
+    const browserLogin = browserSessions && req.get("X-Browser-Session") !== undefined;
+    const cookieMode = browserLogin ? browserSessions.authorize(req, res) : undefined;
+    if (browserLogin && !cookieMode) return;
     const input = inputSchema.safeParse(req.body);
     if (!req.is("application/json") || !input.success) { res.status(400).json(invalidRequest); return; }
     const secret = readSecret();
-    if (!secret || Buffer.byteLength(secret.trim()) < 32 || /^(?:replace-|change-?me)/i.test(secret.trim()) ||
+    if (!validLoginSecret(secret) ||
         !Number.isInteger(limit) || limit < 1 || limit > 32 || (trustedProxy && !canonicalIp(trustedProxy))) {
       res.status(500).json(configError);
       return;
@@ -97,14 +100,16 @@ export function createLoginRouter({ db, admit, readSecret, concurrency = "4", tr
       const matched = await verify(password, eligible ? account.password_hash : DUMMY_HASH);
       if (!eligible || !matched || !role.success) { res.status(401).json(invalidCredentials); return; }
 
+      const issuedAt = Math.floor(Date.now() / 1000);
       let accessToken: string;
       try {
-        accessToken = jwt.sign({}, secret, { algorithm: "HS256", subject: account.id, expiresIn: EXPIRES_IN });
+        accessToken = signAccessToken(secret, account.id, issuedAt);
       } catch {
         res.status(500).json(configError);
         return;
       }
-      res.json({ accessToken, tokenType: "Bearer", expiresIn: EXPIRES_IN,
+      if (cookieMode) await browserSessions!.begin(req, res, cookieMode, { userId: account.id, issuedAt }, secret);
+      res.json({ accessToken, tokenType: "Bearer", expiresIn: BEARER_SECONDS,
         user: { id: account.id, fullName: account.full_name, role: role.data } });
     } catch {
       res.status(503).json(unavailable);

@@ -164,10 +164,10 @@ Compose khởi động Core API, Outbox Publisher, Frontend và các dịch vụ
 
 ### 4.2. Cấu hình có GPS Worker
 
-Áp dụng migration `001` đến `005` trước khi khởi động GPS Worker. Với database đã có `001` và `002`, áp dụng các migration Notification còn thiếu theo thứ tự:
+Áp dụng migration `001` đến `006` cho stack demo đầy đủ. Với database đã có `001` và `002`, áp dụng các migration Notification còn thiếu theo thứ tự:
 
 ```powershell
-foreach ($migration in @("003_notification_delivery.sql", "004_notification_handoff.sql", "005_notification_triggers.sql")) {
+foreach ($migration in @("003_notification_delivery.sql", "004_notification_handoff.sql", "005_notification_triggers.sql", "006_customer_notification_inbox.sql")) {
     docker compose cp ".\database\migrations\$migration" "postgres:/tmp/$migration"
     if ($LASTEXITCODE -ne 0) { throw "Không thể sao chép $migration" }
     docker compose exec postgres psql -v ON_ERROR_STOP=1 -U logistics_user -d logistics_db -f "/tmp/$migration"
@@ -175,7 +175,15 @@ foreach ($migration in @("003_notification_delivery.sql", "004_notification_hand
 }
 ```
 
-GPS Worker kiểm tra index của migration `005` trước khi nhận GPS. Để demo tới Mock Provider, dùng thêm `-f compose.notification.yaml` cùng cấu hình Notification, hai HMAC key và RabbitMQ vhost `/`. Dùng Outbox Publisher và Notification Worker cùng phiên bản rồi gửi điểm GPS. Với browser E2E dùng container worker, chạy `npx tsx test/helpers/prepare-gps-schema.ts` từ `apps/core-api` sau khi PostgreSQL fixture sẵn sàng và trước khi khởi động container worker.
+GPS Worker kiểm tra index của migration `005` trước khi nhận GPS. Để demo inbox và Mock Provider, dùng thêm `-f compose.notification.yaml` cùng cấu hình Notification, hai HMAC key và RabbitMQ vhost `/`. Dùng Outbox Publisher và Notification Worker cùng phiên bản rồi gửi điểm GPS. Với browser E2E dùng container worker, chạy `npx tsx test/helpers/prepare-gps-schema.ts` từ `apps/core-api` sau khi PostgreSQL fixture sẵn sàng và trước khi khởi động container worker.
+
+Khi phát hành lên database đã có `005`, chỉ áp dụng `006_customer_notification_inbox.sql` với `ON_ERROR_STOP=1` trước Core API và Notification Worker phiên bản mới. Kiểm tra bảng `customer_notification_inbox` và hai index đọc/tổng chưa đọc; chạy smoke test Customer bell với vận đơn mới. Migration bổ sung bảng cùng các ràng buộc và index trong một transaction. Dữ liệu hiện có được giữ và inbox bắt đầu rỗng. Khi quay lại image cũ, có thể giữ bảng để bảo toàn trạng thái đọc. Các event đã được Worker cũ ACK trong thời gian rollback không được phát lại vào inbox.
+
+Phiên trình duyệt yêu cầu frontend và đường dẫn `/api/` cùng origin. Local demo qua `http://127.0.0.1:5173` hoặc `http://localhost:5173` dùng chế độ loopback. Với Azure HTTPS, bảo toàn Host công khai qua ingress hoặc cấu hình `BROWSER_SESSION_ORIGIN` bằng origin HTTPS của frontend, không có dấu gạch chéo cuối. Cùng một phiên dùng chung Redis và JWT secret trên các instance Core. Khi kiểm tra staging, đăng nhập, tải lại trang chi tiết, kiểm tra cookie Secure/HttpOnly/SameSite và thử logout rồi tải lại.
+
+Khi tích hợp Cloud sau này, xác nhận migration `006` đã được áp dụng trên database PostgreSQL đích trước khi chuyển traffic vào Core API mới hoặc khởi động Notification Worker mới. Với database hiện có đủ `001`–`005`, chạy riêng `006_customer_notification_inbox.sql` một lần và xác nhận bảng cùng các index sau khi transaction commit.
+
+Migration `006` tạo inbox rỗng và không nạp lại sự kiện đã xử lý. Các sự kiện hợp lệ mới được Worker xử lý, kể cả sự kiện từ seed demo, có thể tạo thông báo. Khi kiểm thử demo, ghi lại số chưa đọc ban đầu và kiểm tra phần tăng sau các mốc mới, hoặc dùng thao tác đánh dấu tất cả đã đọc từ chuông Customer trước khi kích hoạt mốc kiểm thử.
 
 ```powershell
 docker compose -f compose.yaml -f compose.gps.yaml up -d --build --wait

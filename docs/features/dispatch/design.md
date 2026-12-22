@@ -253,3 +253,7 @@ UI tìm phía server, 10 tài xế hoặc trang vận đơn theo limit hiện h�
 Ranh giới hiệu năng: response và DOM có phân trang hữu hạn; tìm substring hiện quét các dòng đủ quyền bằng SQL, chưa thêm index tìm kiếm hoặc cam kết p95 ở quy mô chưa đo. Nếu cần index/extension sau đo tải, phải có quyết định dữ liệu riêng.
 
 Available Drivers hỗ trợ thêm `vehicleType` exact-match, áp dụng trong CTE eligible cùng q và điều kiện active/AVAILABLE; total và page dùng cùng statement snapshot.
+
+## D2.5b.4h.5 · F04
+
+`GET /drivers` trả tổng roster, các tổng theo availability, tổng phù hợp và trang trong một truy vấn. Mỗi hàng có loại xe, biển số, số vận đơn đang xử lý và vận đơn đang xử lý mới nhất. UI tái sử dụng danh sách và modal hồ sơ. Bộ chọn phân công gọi `/drivers/available`.

@@ -7,6 +7,8 @@ import { CreateShipmentForm } from "./CreateShipmentForm";
 import { LoginForm } from "./LoginForm";
 import {
   createSessionFetch,
+  logoutBrowserSession,
+  restoreSession,
   SessionFetch,
   useSessionFetch,
   type Session,
@@ -96,7 +98,6 @@ function Workspace({
     Number.isSafeInteger(rawOffset) && rawOffset >= 0 && rawOffset <= 2147483647
       ? rawOffset
       : 0;
-  const [revision, setRevision] = useState(0);
   const [visited, setVisited] = useState(() => new Set([path]));
   const [draftDirty, setDraftDirty] = useState(false);
   useEffect(() => {
@@ -108,16 +109,33 @@ function Workspace({
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [draftDirty]);
-  const [detail, setDetail] = useState<Shipment | null>(null);
+  const [{ detail, revision }, setShipmentView] = useState<{
+    detail: Shipment | null;
+    revision: number;
+  }>({ detail: null, revision: 0 });
+  const setDetail = useCallback((detail: Shipment | null) => {
+    setShipmentView((current) => ({ ...current, detail }));
+  }, []);
+  const refreshLists = useCallback(() => {
+    setShipmentView((current) => ({ ...current, revision: current.revision + 1 }));
+  }, []);
   const [detailNotice, setDetailNotice] = useState<{ id: string; message: string } | null>(null);
   const [detailError, setDetailError] = useState("");
   const [detailLoading, setDetailLoading] = useState(false);
-  const [trackingVersion, setTrackingVersion] = useState(0);
+  const [trackingTarget, setTrackingTarget] = useState<{ id: string; version: number; terminal: boolean } | null>(null);
   const [trackingEtaRevision, setTrackingEtaRevision] = useState(0);
   const [detailRevision, setDetailRevision] = useState(0);
+  const [syncAttempt, setSyncAttempt] = useState(0);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const loseDetailAccess = useCallback((message: string) => {
+    setTrackingTarget(null);
+    setSyncError(null);
+    setDetail(null);
+    setDetailError(message);
+  }, [setDetail, setDetailError, setSyncError, setTrackingTarget]);
   const queue = useDispatchData(token, operations);
   const allQuery = `limit=${PAGE_SIZE}&offset=0`;
-  const activeQuery = `limit=${PAGE_SIZE}&offset=${offset}${statusFilter === "ALL" ? "" : `&status=${statusFilter}`}${searchQuery ? `&q=${encodeURIComponent(searchQuery)}` : ""}`;
+  const activeQuery = `limit=${PAGE_SIZE}&offset=${offset}${statusFilter === "ALL" ? "" : `&status=${statusFilter}`}${searchQuery ? `&q=${encodeURIComponent(searchQuery)}` : ""}${user.role === "DISPATCHER" ? "&sort=latest-status-event" : ""}`;
   const overview = useShipmentPage(allQuery, operations, revision);
   const filtered = useShipmentPage(
     activeQuery,
@@ -126,7 +144,6 @@ function Workspace({
     revision,
   );
   const list = operations && activeQuery === allQuery ? overview : filtered;
-  const refreshLists = () => setRevision((value) => value + 1);
 
   const acceptRoute = useCallback(
     (next: string) => {
@@ -137,7 +154,7 @@ function Workspace({
         routeRef.current.split("?")[0] === "/work" &&
         allowed.split("?")[0] === "/shipments"
       )
-        setRevision((value) => value + 1);
+        refreshLists();
       scrollPositions.current.set(routeRef.current, window.scrollY);
       routeRef.current = allowed;
       setRoute(allowed);
@@ -149,7 +166,7 @@ function Workspace({
       setVisited((current) => new Set(current).add(nextPath));
       return allowed;
     },
-    [user.role],
+    [refreshLists, user.role],
   );
   const navigate = useCallback(
     (next: string) => {
@@ -193,7 +210,8 @@ function Workspace({
       setDetailLoading(true);
       setDetailError("");
       setDetail(null);
-      setTrackingVersion(0);
+      setTrackingTarget(null);
+      setSyncError(null);
       try {
         const response = await apiFetch(`/api/v1/shipments/${detailId}`, {
           signal: request.signal,
@@ -212,35 +230,70 @@ function Workspace({
     }
     void load();
     return () => request.abort();
-  }, [apiFetch, detailId, detailRevision]);
+  }, [apiFetch, detailId, detailRevision, setDetail]);
+  const etaRefresh = trackingTarget?.terminal ? 0 : trackingEtaRevision;
   useEffect(() => {
-    if (!detailId || (!trackingVersion && !trackingEtaRevision)) return;
+    if (!detailId || trackingTarget?.id !== detailId) return;
+    const { version: targetVersion, terminal } = trackingTarget;
     const request = new AbortController();
+    const retryDelays = [500, 1500];
+    let retries = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    function retryTerminal() {
+      if (!terminal || request.signal.aborted) return;
+      const delay = retryDelays[retries++];
+      if (delay === undefined) setSyncError(detailId);
+      else timer = setTimeout(() => void refresh(), delay);
+    }
     async function refresh() {
+      const signal = terminal ? AbortSignal.any([request.signal, AbortSignal.timeout(5000)]) : request.signal;
       try {
         const response = await apiFetch(`/api/v1/shipments/${detailId}`, {
-          signal: request.signal,
+          signal,
         });
-        if ([403, 404].includes(response.status)) {
+        if ([401, 403, 404].includes(response.status)) {
           const message = await getApiError(response);
-          if (!request.signal.aborted) { setDetail(null); setDetailError(message); }
+          if (!request.signal.aborted) loseDetailAccess(message);
           return;
         }
-        if (!response.ok) return;
+        if (!response.ok) {
+          if (response.status >= 500) retryTerminal();
+          else if (terminal && !request.signal.aborted) setSyncError(detailId);
+          return;
+        }
         const fresh = (await response.json()) as Shipment;
-        if (!request.signal.aborted)
-          setDetail((current) =>
-            current?.id === fresh.id && fresh.version >= current.version
-              ? fresh
-              : current,
+        if (request.signal.aborted) return;
+        if (fresh.id !== detailId || (terminal && !(fresh.version >= targetVersion))) {
+          retryTerminal();
+          return;
+        }
+        if (terminal) setSyncError(null);
+        setShipmentView((current) => {
+          const previous = current.detail;
+          if (previous?.id !== fresh.id || !(fresh.version >= previous.version))
+            return current;
+
+          const hasEta = fresh.estimatedDeliveryAt != null;
+          const hadEta = previous.estimatedDeliveryAt != null;
+          // Rule ETA uses the evaluation time, so the same observation can yield a later arrival on each poll.
+          const etaChanged = fresh.etaSource !== previous.etaSource || hasEta !== hadEta ||
+            (hasEta && (fresh.etaObservedAt !== previous.etaObservedAt ||
+              (fresh.etaSource !== "rule" && fresh.estimatedDeliveryAt !== previous.estimatedDeliveryAt)));
+          const shouldRefreshList = fresh.version >= targetVersion && (
+            fresh.version > previous.version || etaChanged
           );
+          return {
+            detail: fresh,
+            revision: shouldRefreshList ? current.revision + 1 : current.revision,
+          };
+        });
       } catch {
-        /* Tracking can continue when the detail refresh fails. */
+        retryTerminal();
       }
     }
-    const timer = setTimeout(() => void refresh(), 0);
+    timer = setTimeout(() => void refresh(), 0);
     return () => { clearTimeout(timer); request.abort(); };
-  }, [apiFetch, detailId, trackingVersion, trackingEtaRevision]);
+  }, [apiFetch, detailId, trackingTarget, etaRefresh, syncAttempt, loseDetailAccess]);
 
   const listLabel = user.role === "CUSTOMER" ? "Vận đơn của tôi" : "Vận đơn";
   const items: NavigationItem[] = [
@@ -723,7 +776,7 @@ function Workspace({
             token={token}
             role={user.role}
             data={queue}
-            refreshKey={0}
+            refreshKey={revision}
             onRefresh={refreshLists}
             active={path === "/dispatch"}
             tab={new URLSearchParams(route.split("?")[1]).get("view") === "drivers" ? "drivers" : "shipments"}
@@ -764,6 +817,15 @@ function Workspace({
               </button>
             </p>
           )}
+          {syncError && syncError === detailId && (
+            <p className="error-message" role="alert">
+              Chưa thể đồng bộ trạng thái kết thúc của vận đơn.
+              <button className="text-button" type="button" onClick={() => {
+                setSyncError(null);
+                setSyncAttempt(value => value + 1);
+              }}>Thử đồng bộ lại</button>
+            </p>
+          )}
           {detail?.id === detailId && (
             <section aria-label="Chi tiết vận đơn">
               <div className="page-heading detail-heading">
@@ -775,7 +837,7 @@ function Workspace({
               <ShipmentDeliveryAssessment {...detail} />
               {user.role === "ADMIN" && <ShipmentStatusActions key={`${detail.id}:${detail.version}`} shipment={detail}
                 onRefresh={(message) => { setDetailNotice({ id: detail.id, message }); setDetailRevision(value => value + 1); refreshLists(); queue.reload(); }}
-                onAccessLost={() => { setDetail(null); setDetailError("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại."); }} />}
+                onAccessLost={() => loseDetailAccess("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại.")} />}
 
               <div className="detail-columns">
                 <div className="shipment-panel">
@@ -813,8 +875,9 @@ function Workspace({
                   <ShipmentHistory
                     key={`history:${detail.id}`}
                     shipmentId={detail.id}
+                    shipmentVersion={detail.version}
                     token={token}
-                    onAccessLost={() => { setDetail(null); setDetailError("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại."); }}
+                    onAccessLost={() => loseDetailAccess("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại.")}
                   />
                 </div>
                 <div className="shipment-panel">
@@ -823,8 +886,8 @@ function Workspace({
                     shipmentId={detail.id}
                     token={token}
                     destination={detail.dropoff}
-                    onAccessLost={() => { setDetail(null); setDetailError("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại."); }}
-                    onVersionChange={setTrackingVersion}
+                    onAccessLost={() => loseDetailAccess("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại.")}
+                    onVersionChange={(version, terminal) => setTrackingTarget({ id: detail.id, version, terminal })}
                     onEtaChange={() =>
                       setTrackingEtaRevision((value) => value + 1)
                     }
@@ -843,6 +906,38 @@ function Workspace({
 export default function App() {
   const [session, setSession] = useState<Session | null>(null);
   const [notice, setNotice] = useState("");
+  const [restore, setRestore] = useState<"loading" | "failed" | "done">("loading");
+  const [logout, setLogout] = useState<"idle" | "loading" | "failed">("idle");
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  useEffect(() => {
+    const request = new AbortController();
+    async function load() {
+      await Promise.resolve();
+      if (request.signal.aborted) return;
+      try {
+        const restored = await restoreSession(AbortSignal.any([request.signal, AbortSignal.timeout(5000)]));
+        if (!request.signal.aborted) {
+          setSession(restored);
+          setRestore("done");
+        }
+      } catch {
+        if (!request.signal.aborted) setRestore("failed");
+      }
+    }
+    void load();
+    return () => request.abort();
+  }, [restoreAttempt]);
+  async function finishLogout() {
+    setLogout("loading");
+    try {
+      await logoutBrowserSession();
+      history.replaceState(null, "", location.pathname);
+      setNotice("");
+      setLogout("idle");
+    } catch {
+      setLogout("failed");
+    }
+  }
   const endSession = useCallback((current: Session, message: string) => {
     if (current.controller.signal.aborted) return;
     current.controller.abort();
@@ -883,14 +978,29 @@ export default function App() {
     () => (session ? createSessionFetch(session, expire) : null),
     [session, expire],
   );
+  if (restore !== "done" || logout !== "idle") {
+    return <main className="auth-shell">
+      {restore === "loading" || logout === "loading" ? (
+        <p role="status">{logout === "loading" ? "Đang đăng xuất…" : "Đang khôi phục phiên đăng nhập…"}</p>
+      ) : (
+        <div role="alert">
+          <p>{logout === "failed" ? "Chưa thể đăng xuất. Vui lòng thử lại." : "Chưa thể khôi phục phiên đăng nhập."}</p>
+          <button type="button" onClick={() => {
+            if (logout === "failed") void finishLogout();
+            else { setRestore("loading"); setRestoreAttempt(value => value + 1); }
+          }}>Thử lại</button>
+        </div>
+      )}
+    </main>;
+  }
   return session && apiFetch ? (
     <SessionFetch.Provider value={apiFetch}>
       <Workspace
         key={session.accessToken}
         session={session}
         onLogout={() => {
-          history.replaceState(null, "", location.pathname);
           endSession(session, "");
+          void finishLogout();
         }}
       />
     </SessionFetch.Provider>

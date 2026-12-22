@@ -23,6 +23,7 @@ type ShipmentHistoryPage = {
 
 type Props = {
   shipmentId: string;
+  shipmentVersion?: number;
   token: string;
   onAccessLost?: () => void;
 };
@@ -106,7 +107,7 @@ async function readError(response: Response): Promise<string> {
   return body.message || `Không thể tải lịch sử (HTTP ${response.status})`;
 }
 
-export function ShipmentHistory({ shipmentId, token, onAccessLost }: Props) {
+export function ShipmentHistory({ shipmentId, shipmentVersion, token, onAccessLost }: Props) {
   const apiFetch = useSessionFetch();
   const [revision, setRevision] = useState(0);
   const [offset, setOffset] = useState(0);
@@ -163,7 +164,7 @@ export function ShipmentHistory({ shipmentId, token, onAccessLost }: Props) {
       controller.abort();
       requestIdRef.current += 1;
     };
-  }, [apiFetch, shipmentId, token, offset, revision]);
+  }, [apiFetch, shipmentId, shipmentVersion, token, offset, revision]);
 
   const total = page?.total ?? 0;
   const hasPrevious = offset > 0;

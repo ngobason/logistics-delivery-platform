@@ -9,6 +9,7 @@ const migrations = [
   ["notification_deliveries", "003_notification_delivery.sql"],
   ["uq_handoff_rejection", "004_notification_handoff.sql"],
   ["uq_outbox_notification_trigger", "005_notification_triggers.sql"],
+  ["customer_notification_inbox", "006_customer_notification_inbox.sql"],
 ] as const;
 
 export async function prepareGpsSchema(db: Pick<Pool, "query">) {

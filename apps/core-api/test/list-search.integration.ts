@@ -67,4 +67,28 @@ test("authorized server-side list search", { timeout: 120_000 }, async t => {
     assert.deepEqual(await h.counts(), before);
   });
 
+  await t.test("opt-in business ordering uses status events before taking a page", async () => {
+    await h.db.query("UPDATE shipments SET created_at=CASE WHEN id=$1 THEN now()-interval '1 day' ELSE now() END", [own.id]);
+    await h.db.query("UPDATE shipment_events SET occurred_at=CASE WHEN shipment_id=$1 THEN now()-interval '1 day' ELSE now() END", [own.id]);
+    await h.assign(own, driver, dispatcher);
+    await h.db.query(
+      `INSERT INTO shipment_events (shipment_id, idempotency_key, event_type, occurred_at)
+       VALUES ($1, 'fixture-eta-ordering', 'SHIPMENT_ETA_UPDATED', now()+interval '1 day')`, [hidden.id]);
+    await h.db.query("UPDATE shipments SET updated_at=now()+interval '1 day' WHERE id=$1", [hidden.id]);
+    const sorted = "/api/v1/shipments?sort=latest-status-event&limit=1";
+    const defaultPage = await h.request<ShipmentPage>("GET", "/api/v1/shipments?limit=1", dispatcher);
+    assert.equal(defaultPage.body.data[0].id, hidden.id);
+    const first = await h.request<ShipmentPage>("GET", sorted, dispatcher);
+    const next = await h.request<ShipmentPage>("GET", sorted + "&offset=1", dispatcher);
+    assert.equal(first.body.total, 2);
+    assert.equal(next.body.total, 2);
+    assert.deepEqual([first.body.data[0].id, next.body.data[0].id], [own.id, hidden.id]);
+    for (const [actor, filter] of [[customer, ""], [dispatcher, "&status=ASSIGNED&q=0000991"]] as const) {
+      const page = await h.request<ShipmentPage>("GET", sorted + filter, actor);
+      assert.equal(page.body.total, 1);
+      assert.equal(page.body.data[0].id, own.id);
+    }
+    expectError(await h.request("GET", "/api/v1/shipments?sort=updatedAt", dispatcher), 400, "INVALID_REQUEST");
+  });
+
 });

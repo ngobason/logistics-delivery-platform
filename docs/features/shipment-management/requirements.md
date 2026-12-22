@@ -152,3 +152,7 @@ Theo yêu cầu người dùng cho phép bổ sung Backend hỗ trợ UI, giữ 
 | `SM-SEARCH-AC-01` | Có nhiều trang dữ liệu được phép đọc | Tìm tên không dấu hoặc định danh nằm ngoài trang đầu | Trả đúng trang kết quả và tổng số sau lọc, không yêu cầu tải toàn bộ danh sách |
 | `SM-SEARCH-AC-02` | Có dữ liệu ngoài quyền hoặc không đủ điều kiện | Tìm bằng query khớp dữ liệu đó | Không trả dữ liệu hoặc tổng số ngoài quyền/điều kiện; không ghi thay đổi nghiệp vụ |
 | `SM-SEARCH-AC-03` | Có query hợp lệ và sai định dạng | Gọi API với chuỗi rỗng, wildcard literal, q lặp/điều khiển/quá dài | Không lọc với chuỗi rỗng; không mở rộng wildcard; query sai trả 400 |
+
+## D2.5b.4h.5 · F03
+
+`SM-AC-BUSINESS-SORT` (UC01/UC02, `FR-COM-02`). Khi Dispatcher mở danh sách chung, phân trang theo mốc tạo, phân công hoặc đổi trạng thái gần nhất. GPS và ETA không ảnh hưởng thứ tự. API mặc định theo ngày tạo.

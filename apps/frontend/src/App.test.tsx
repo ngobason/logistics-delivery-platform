@@ -52,7 +52,8 @@ function profile(role = "CUSTOMER", expiresIn = 1800) {
   });
 }
 
-function submitLogin() {
+async function submitLogin() {
+  if (!screen.queryByLabelText("Email")) await screen.findByLabelText("Email");
   fireEvent.change(screen.getByLabelText("Email"), {
     target: { value: credentials.email },
   });
@@ -73,11 +74,17 @@ function deferred<T>() {
 describe("App authentication", () => {
   let reply: () => Response | Promise<Response>;
   let list: () => Response | Promise<Response>;
+  let restore: () => Response;
+  let logoutResponse: () => Response;
   let stream: () => Response | Promise<Response>;
+  let detail: () => Response;
   const fetchMock = vi.fn<
     (url: string, init?: RequestInit) => Promise<Response>
   >(async (url) => {
     if (url.endsWith("/health")) return json({ status: "ok" });
+    if (url.endsWith("/auth/session")) return restore();
+    if (url.endsWith("/auth/logout")) return logoutResponse();
+    if (url.endsWith("/notifications")) return json({ data: [], unreadCount: 0 });
     if (url.endsWith("/auth/login")) return reply();
     if (url.includes("/drivers/available"))
       return json({ data: [], total: 0, limit: 100, offset: 0 });
@@ -89,15 +96,18 @@ describe("App authentication", () => {
     if (url.includes("/journey?"))
       return json({ shipmentId, points: [], limit: 100, nextCursor: null });
     if (url.endsWith("/tracking/stream")) return stream();
-    return json(shipment);
+    return detail();
   });
 
   beforeEach(() => {
     history.replaceState(null, "", "/");
     reply = () => profile();
+    restore = () => json({}, 401);
+    logoutResponse = () => new Response(null, { status: 204 });
     list = () =>
       json({ data: [shipment], total: 1, offset: 0, role: "DRIVER" });
     stream = () => json({}, 503);
+    detail = () => json(shipment);
     vi.stubGlobal("fetch", fetchMock);
   });
 
@@ -123,7 +133,7 @@ describe("App authentication", () => {
         offset: 0,
       });
     render(<App />);
-    submitLogin();
+    await submitLogin();
     expect(await screen.findByText("ETA do AI dự báo")).toBeVisible();
     expect(screen.getAllByRole("columnheader")).toHaveLength(6);
   });
@@ -132,7 +142,7 @@ describe("App authentication", () => {
     render(<App />);
     for (const role of ["CUSTOMER", "DISPATCHER", "DRIVER", "ADMIN"]) {
       reply = () => profile(role);
-      submitLogin();
+      await submitLogin();
       expect(await screen.findByText(`Demo ${role}`)).toBeVisible();
       expect(Boolean(screen.queryByRole("link", { name: "Tạo vận đơn" }))).toBe(
         role === "CUSTOMER" || role === "DISPATCHER",
@@ -204,7 +214,7 @@ describe("App authentication", () => {
     async (_label, response, message) => {
       reply = response;
       render(<App />);
-      submitLogin();
+      await submitLogin();
       expect(await screen.findByRole("alert")).toHaveTextContent(message);
       expect(screen.queryByText(/private information/)).toBeNull();
       expect(
@@ -218,7 +228,7 @@ describe("App authentication", () => {
     const pending = deferred<Response>();
     reply = () => pending.promise;
     const first = render(<App />);
-    submitLogin();
+    await submitLogin();
     const button = screen.getByRole("button", { name: "Đang đăng nhập…" });
     expect(button).toBeDisabled();
     fireEvent.submit(button.closest("form")!);
@@ -233,24 +243,88 @@ describe("App authentication", () => {
     expect(loginButton()).toBeVisible();
   });
 
-  it("keeps credentials in memory and requires login after a fresh mount", async () => {
+  it("restores an in-memory Bearer and the current route after a fresh mount", async () => {
     const persist = vi.spyOn(Storage.prototype, "setItem");
     const first = render(<App />);
-    submitLogin();
+    await submitLogin();
     expect(await screen.findByText("PRIVATE-001")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Xem" }));
+    expect(location.hash).toBe(`#/shipments/${shipmentId}`);
     first.unmount();
+    restore = () => profile("CUSTOMER", 120);
     render(<App />);
-    expect(loginButton()).toBeVisible();
-    expect(screen.queryByText("PRIVATE-001")).toBeNull();
+    expect(await screen.findByText("Private recipient")).toBeVisible();
+    expect(location.hash).toBe(`#/shipments/${shipmentId}`);
     expect(persist).not.toHaveBeenCalled();
     expect(document.cookie).toBe("");
     expect(location.href).not.toContain("fixture.CUSTOMER.token");
   });
 
+  it("keeps the route while retrying a temporary session restoration failure", async () => {
+    history.replaceState(null, "", `#/shipments/${shipmentId}`);
+    restore = () => json({}, 503);
+    render(<App />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("Chưa thể khôi phục phiên đăng nhập.");
+    expect(screen.queryByLabelText("Email")).toBeNull();
+    restore = () => profile("CUSTOMER", 120);
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+    expect(await screen.findByText("Private recipient")).toBeVisible();
+    expect(location.hash).toBe(`#/shipments/${shipmentId}`);
+  });
+
+  it("hides the workspace while retrying an unconfirmed logout", async () => {
+    render(<App />);
+    await submitLogin();
+    expect(await screen.findByText("PRIVATE-001")).toBeVisible();
+    logoutResponse = () => json({}, 503);
+    await act(async () => logout());
+    expect(screen.queryByText("PRIVATE-001")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("Chưa thể đăng xuất");
+    logoutResponse = () => new Response(null, { status: 204 });
+    fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
+    expect(await screen.findByRole("button", { name: "Đăng nhập" })).toBeVisible();
+    expect(location.hash).toBe("");
+  });
+
+  it("refreshes history only when the accepted shipment version advances", async () => {
+    let tracking!: ReadableStreamDefaultController<Uint8Array>;
+    stream = () => new Response(new ReadableStream({ start(controller) { tracking = controller; } }));
+    const historyRequests = () => fetchMock.mock.calls.filter(([url]) => url.includes("/history?")).length;
+    const detailRequests = () => fetchMock.mock.calls.filter(([url]) => url === `/api/v1/shipments/${shipmentId}`).length;
+    const snapshot = {
+      shipmentId, version: shipment.version, currentStatus: shipment.currentStatus,
+      etaSource: "rule", etaObservedAt: "2026-12-20T10:00:00Z",
+      estimatedDeliveryAt: "2026-12-20T10:10:00Z", location: null,
+    };
+    const frame = (fields: Record<string, unknown> = {}) => act(async () => {
+      tracking.enqueue(new TextEncoder().encode(`event: update\ndata: ${JSON.stringify({ ...snapshot, ...fields })}\n\n`));
+    });
+    render(<App />);
+    await submitLogin();
+    expect(await screen.findByText("PRIVATE-001")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Xem" }));
+    await waitFor(() => expect(tracking).toBeDefined());
+    await waitFor(() => expect(historyRequests()).toBe(1));
+
+    detail = () => json({ ...shipment, ...snapshot });
+    await frame();
+    await waitFor(() => expect(detailRequests()).toBe(2));
+    await frame({ estimatedDeliveryAt: "2026-12-20T10:10:05Z" });
+    await waitFor(() => expect(detailRequests()).toBe(3));
+    expect(historyRequests()).toBe(1);
+
+    detail = () => json({ ...shipment, ...snapshot, version: 3 });
+    await frame({ version: 3 });
+    await waitFor(() => expect(historyRequests()).toBe(2));
+    await frame({ version: 3 });
+    await frame({ version: 2, estimatedDeliveryAt: "2026-12-20T10:10:09Z" });
+    expect(historyRequests()).toBe(2);
+  });
+
   it("keeps the session on protected 403 and ends it on protected 401", async () => {
     list = () => json({ message: "Insufficient permissions" }, 403);
     render(<App />);
-    submitLogin();
+    await submitLogin();
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Insufficient permissions",
     );
@@ -266,7 +340,7 @@ describe("App authentication", () => {
     const old = deferred<Response>();
     list = () => old.promise;
     render(<App />);
-    submitLogin();
+    await submitLogin();
     await waitFor(() =>
       expect(
         fetchMock.mock.calls.some(([url]) => url.includes("/shipments?")),
@@ -279,7 +353,7 @@ describe("App authentication", () => {
     expect(oldCall?.[1]?.signal?.aborted).toBe(true);
     reply = () => profile("ADMIN");
     list = () => json({ data: [], total: 0, offset: 0 });
-    submitLogin();
+    await submitLogin();
     expect(await screen.findByText("Demo ADMIN")).toBeVisible();
     await act(async () => old.resolve(json({}, 401)));
     expect(screen.getByText("Demo ADMIN")).toBeVisible();
@@ -289,6 +363,7 @@ describe("App authentication", () => {
     vi.useFakeTimers();
     reply = () => profile("CUSTOMER", 1);
     render(<App />);
+    await act(async () => {});
     await act(async () => submitLogin());
     expect(screen.getByText("PRIVATE-001")).toBeVisible();
     if (trigger === "timer")
@@ -308,6 +383,7 @@ describe("App authentication", () => {
       const pending = deferred<Response>();
       stream = () => (retrying ? json({}, 503) : pending.promise);
       render(<App />);
+      await act(async () => {});
       await act(async () => submitLogin());
       await act(async () =>
         fireEvent.click(screen.getByRole("button", { name: "Xem" })),

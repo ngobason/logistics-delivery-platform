@@ -34,6 +34,8 @@ Tài liệu quy định hợp đồng giao tiếp bất đồng bộ giữa **Co
 | `DRIVER_ASSIGNED` | `shipment.assigned` | Phân công tài xế hợp lệ |
 | `SHIPMENT_STATUS_CHANGED` | `shipment.status.changed` | Chuyển trạng thái vận đơn hợp lệ |
 
+Hộp thông báo Customer dùng các envelope hiện có của `SHIPMENT_STATUS_CHANGED` cho `PICKED_UP`, `IN_TRANSIT`, `DELIVERED` và envelope `NOTIFICATION_NEAR_DESTINATION` ở mục 7.1. Worker dùng event ID và mốc trên vận đơn để ghi inbox idempotent. Việc xử lý `IN_TRANSIT` chỉ tạo mục inbox.
+
 **Quy tắc phân phối:** Producer publish vào exchange kèm routing key; exchange chuyển tới các queue dựa trên binding. Những nhóm consumer cần nhận độc lập cùng một event phải sử dụng queue/binding phù hợp, không cùng đọc một queue với kỳ vọng mỗi consumer đều nhận đủ các message.
 
 ## 3. Event Envelope – Cấu trúc chung

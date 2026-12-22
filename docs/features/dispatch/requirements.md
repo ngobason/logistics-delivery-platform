@@ -154,3 +154,7 @@ Phạm vi người dùng yêu cầu và xác nhận: xem dữ liệu thực tế
 | `DP-DETAIL-AC-01` | Có vận đơn đang xử lý và kết thúc gán cho tài xế | Dispatcher/Admin xem chi tiết | Hồ sơ, đếm và danh sách đúng một snapshot; phân biệt dữ liệu vận hành với đánh giá; không ghi DB |
 | `DP-DETAIL-AC-02` | Người gọi sai quyền, inactive hoặc target không còn hợp lệ | Đọc chi tiết | 401/403/404 phù hợp; UI không giữ response cũ khi đổi hồ sơ/session hoặc retry bị từ chối |
 | `DP-DETAIL-AC-03` | Đang chọn tài xế cho một vận đơn | Mở/đóng chi tiết | Không tự chọn/phân công; giữ ngữ cảnh, focus và bước xác nhận gốc |
+
+## D2.5b.4h.5 · F04
+
+`DP-AC-ROSTER` (UC02, `FR-UC02-07`, `FR-COM-02`). Admin và Dispatcher xem roster tài xế có account active, tổng toàn roster và phân bố AVAILABLE, BUSY, OFFLINE. Có tìm tên, biển số, lọc loại xe, trạng thái và phân trang. Hiển thị công việc đang xử lý riêng với trạng thái nhận đơn. Chỉ Dispatcher được phân công.

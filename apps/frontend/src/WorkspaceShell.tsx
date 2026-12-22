@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Brand, Icon, Initials } from "./ui";
 import { roleLabels } from "./ui-format";
 import type { SessionUser } from "./auth-session";
+import { NotificationBell } from "./NotificationBell";
 
 export type NavigationItem = {
   label: string;
@@ -218,6 +219,8 @@ export function WorkspaceShell({
               )}
             </nav>
           </div>
+          <div className="topbar-actions">
+          {user.role === "CUSTOMER" && <NotificationBell onNavigate={onNavigate} />}
           <button
             type="button"
             className="user-profile"
@@ -231,6 +234,7 @@ export function WorkspaceShell({
               <span>{roleLabels[user.role]}</span>
             </div>
           </button>
+          </div>
         </header>
         <main
           className="workspace-content"

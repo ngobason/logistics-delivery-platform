@@ -237,3 +237,7 @@ Kiểm thử HTTP có DB thật cần môi trường test độc lập. `npm tes
 UI tìm phía server, 10 tài xế hoặc trang vận đơn theo limit hiện hành. Không quét/tải toàn bộ các trang tài xế khi mở màn; debounce tìm tên/biển số 300ms, hủy và bỏ kết quả cũ, reset offset khi đổi query. Hộp chọn ghi rõ vận đơn, chọn ứng viên chỉ cập nhật lựa chọn của đúng đơn; lệnh phân công vẫn phải bấm xác nhận với body/key/version như cũ.
 
 Ranh giới hiệu năng: response và DOM có phân trang hữu hạn; tìm substring hiện quét các dòng đủ quyền bằng SQL, chưa thêm index tìm kiếm hoặc cam kết p95 ở quy mô chưa đo. Nếu cần index/extension sau đo tải, phải có quyết định dữ liệu riêng.
+
+## D2.5b.4h.5 · F03
+
+`sort=latest-status-event` dùng thời gian mới nhất của `SHIPMENT_CREATED`, `DRIVER_ASSIGNED`, `SHIPMENT_STATUS_CHANGED`. Dùng `created_at` khi thiếu mốc, thêm ID giảm dần khi trùng giờ. Rule và bước xác nhận trang AI-first dùng cùng biểu thức sắp xếp sau lọc và kiểm tra phạm vi.

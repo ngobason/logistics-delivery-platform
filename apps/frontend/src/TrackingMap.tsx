@@ -81,7 +81,7 @@ function JourneyLayer({ points }: { points: GpsJourneyPoint[] }) {
 
 type TrackingMapProps = {
   shipmentId: string; token: string; destination: { address: string; coordinates: Coordinates };
-  onVersionChange: (version: number) => void;
+  onVersionChange: (version: number, terminal: boolean) => void;
   onEtaChange?: () => void;
   onAccessLost?: () => void;
 };
@@ -92,7 +92,7 @@ export function TrackingMap(props: TrackingMapProps) {
 
 function TrackingSession({ shipmentId, token, destination, onVersionChange, onEtaChange, onAccessLost }: {
   shipmentId: string; token: string; destination: { address: string; coordinates: Coordinates };
-  onVersionChange: (version: number) => void;
+  onVersionChange: (version: number, terminal: boolean) => void;
   onEtaChange?: () => void;
   onAccessLost?: () => void;
 }) {
@@ -178,9 +178,11 @@ function TrackingSession({ shipmentId, token, destination, onVersionChange, onEt
     setJourneyLivePoint(point);
     if (!journeyHasMoreRef.current) startJourneyAction({ type: "refresh-tail" });
   });
-  const notifyVersionChange = useEffectEvent((version: number) => onVersionChange(version));
+  const notifyVersionChange = useEffectEvent((version: number, terminal: boolean) => onVersionChange(version, terminal));
   const version = snapshot?.version;
-  useEffect(() => { if (version !== undefined) notifyVersionChange(version); }, [version]);
+  const terminal = snapshot?.complete === true || snapshot?.currentStatus === "DELIVERED" ||
+    snapshot?.currentStatus === "FAILED_DELIVERY";
+  useEffect(() => { if (version !== undefined) notifyVersionChange(version, terminal); }, [version, terminal]);
   const notifyEtaChange = useEffectEvent(() => onEtaChange?.());
   const etaArrival = snapshot?.estimatedDeliveryAt, etaSource = snapshot?.etaSource, etaObservedAt = snapshot?.etaObservedAt;
   useEffect(() => { if (etaArrival !== undefined) notifyEtaChange(); }, [etaArrival, etaSource, etaObservedAt]);

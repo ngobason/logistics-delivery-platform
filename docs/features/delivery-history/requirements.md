@@ -136,3 +136,7 @@ Dữ liệu GPS phải gắn với đúng vận đơn/tài xế và không đư�
 - `DH-AC-INTEGRATION-03` (FR-UC05-03/06/07): Given an open SSE stream, when GPS refreshes overlap or shipment becomes terminal, then older refreshes cannot replace newer snapshots and terminal handling remains effective.
 
 The approved Journey/live ETA integration in design.md supersedes earlier statements restricting GPS to internal reads or Tracking ETA to stored values.
+
+## D2.5b.4h.5 · F02
+
+`DH-AC-RT` (UC06, `FR-COM-05`). Khi chi tiết chấp nhận phiên bản nghiệp vụ mới, tự tải lại trang lịch sử đang xem. GPS, frame trùng/cũ và Rule ETA trôi theo thời gian không tạo yêu cầu lịch sử.

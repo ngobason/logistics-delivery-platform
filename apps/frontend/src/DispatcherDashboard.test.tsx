@@ -37,6 +37,13 @@ function response(data: unknown, status = 200) {
 
 function setupFetch(total = 1) {
   const fetchMock = vi.fn().mockImplementation((url: string) => {
+    if (url.startsWith("/api/v1/drivers?")) {
+      return response({
+        data: [{ ...driver, availabilityStatus: "OFFLINE", activeAssignmentCount: 1,
+          latestAssignment: { id: "assigned", trackingCode: "ON-ROUTE", currentStatus: "IN_TRANSIT" } }],
+        total: 1, rosterTotal: 3, availabilityCounts: { AVAILABLE: 1, BUSY: 1, OFFLINE: 1 },
+      });
+    }
     if (url.includes("/drivers/available")) {
       return Promise.resolve(
         response({ data: [driver], total: 1, limit: 20, offset: 0 }),
@@ -185,7 +192,7 @@ describe("DispatcherDashboard", () => {
     fireEvent.change(screen.getByLabelText("Tìm tài xế"), { target: { value: "DEMO-2000" } });
     fireEvent.click(await screen.findByRole("button", { name: /^Chọn Driver 2000 ·/ }));
     expect(screen.getByLabelText("Chọn tài xế")).toHaveTextContent("Driver 2000");
-    fireEvent.click(screen.getByRole("tab", { name: /Tài xế khả dụng/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Danh sách tài xế" }));
     fireEvent.click(screen.getByRole("tab", { name: /Chờ phân công/ }));
     expect(screen.getByLabelText("Chọn tài xế")).toHaveTextContent("Driver 2000");
     expect(fetchMock.mock.calls.some(([url]) => url.includes("offset=100"))).toBe(false);
@@ -205,7 +212,7 @@ describe("DispatcherDashboard", () => {
     fireEvent.click(await screen.findByRole("button", { name: /^Chọn Tran Van B/ }));
     expect(choices[1]).toHaveTextContent("Tìm và chọn tài xế");
     expect(screen.getAllByRole("button", { name: "Phân công" })[1]).toBeDisabled();
-    fireEvent.click(screen.getByRole("tab", { name: /Tài xế khả dụng/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Danh sách tài xế" }));
     expect(screen.queryByRole("button", { name: /để phân công/ })).toBeNull();
     fireEvent.click(screen.getByRole("tab", { name: /Chờ phân công/ }));
     expect(screen.getAllByLabelText("Chọn tài xế")[0]).toHaveTextContent("Tran Van B");
@@ -218,11 +225,17 @@ describe("DispatcherDashboard", () => {
     expect(JSON.parse(call![1].body)).toEqual({ driverId: "driver-1", expectedVersion: 3 });
   });
   it("does not expose driver selection to Admin", async () => {
-    setupFetch();
+    const fetchMock = setupFetch();
     render(<DispatcherDashboard token="fixture" role="ADMIN" onRefresh={onRefresh} refreshKey={0} />);
     await screen.findByText("TEST001");
-    fireEvent.click(screen.getByRole("tab", { name: /Tài xế khả dụng/ }));
+    fireEvent.click(screen.getByRole("tab", { name: "Danh sách tài xế" }));
     expect(await screen.findByText("Tran Van B")).toBeVisible();
+    expect(screen.getByText(/Tổng số tài xế 3/)).toBeVisible();
+    expect(screen.getByText("Nhận đơn · Không nhận phân công")).toBeVisible();
+    expect(screen.getByText("ON-ROUTE")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("Trạng thái nhận đơn"), { target: { value: "OFFLINE" } });
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) =>
+      url.startsWith("/api/v1/drivers?") && url.includes("availability=OFFLINE"))).toBe(true));
     expect(screen.queryByRole("button", { name: /để phân công/ })).toBeNull();
   });
 

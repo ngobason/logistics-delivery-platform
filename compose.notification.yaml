@@ -1,6 +1,6 @@
 # Local/test overlay only; configuration validation does not start containers:
 # docker compose -f compose.yaml -f compose.notification.yaml config --quiet
-# Database schema and RabbitMQ vhost/permissions must already be prepared.
+# Database migrations 001 through 006 and RabbitMQ vhost/permissions must already be prepared.
 # Base Outbox uses the root vhost; use RABBITMQ_VHOST=/ for that pipeline.
 # A non-root vhost requires separately aligned Outbox configuration.
 services:

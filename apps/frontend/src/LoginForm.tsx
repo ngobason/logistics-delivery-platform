@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { login, type Session } from "./auth-session";
 import { Brand, Icon } from "./ui";
 
@@ -14,7 +14,7 @@ export function LoginForm({
   const [error, setError] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
-  useEffect(
+  useLayoutEffect(
     () => () => {
       pendingRequest.current?.abort();
       pendingRequest.current = null;

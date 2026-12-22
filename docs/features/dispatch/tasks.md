@@ -346,3 +346,7 @@ Phần chi tiết liên quan có task riêng `DP-DETAIL-TASK` bên dưới.
 Yêu cầu/AC: `DP-DETAIL-REQ-01/02`, `DP-DETAIL-AC-01/02/03`. Phụ thuộc: auth, drivers, shipments và danh sách hiện có. File: `src/driver-detail.ts`, router Dispatch, `DriverDetail.tsx`, `DriverPicker.tsx`, App/CSS, OpenAPI/API Documentation và ba spec Dispatch.
 
 Thực hiện: API đọc có giới hạn/phân quyền, giữ route tĩnh GPS; modal dữ liệu thực, loading/error/empty/stale và focus; các section xếp dọc. Không thay AVAILABLE hay thêm quy trình duyệt. Kiểm chứng: `test/driver-detail.integration.ts`, hồi quy Dispatch/Shipment/search/ETA trên DB test riêng; tests Frontend/browser desktop/mobile, mở chi tiết không chọn/phân công. Điều kiện hoàn thành: AC đúng, lint/build/tests qua, báo cáo thực chạy riêng.
+
+## D2.5b.4h.5 · F04
+
+Kiểm thử các role, tài khoản inactive, ba trạng thái, tìm kiếm, lọc và phân trang. Kiểm tra Admin bị từ chối phân công và bộ chọn chỉ hiển thị AVAILABLE.

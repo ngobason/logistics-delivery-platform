@@ -62,7 +62,8 @@ const driver = {
   availabilityStatus: "AVAILABLE",
 };
 const json = (body: unknown, status = 200) => Response.json(body, { status });
-function login() {
+async function login() {
+  await screen.findByLabelText("Email");
   fireEvent.change(screen.getByLabelText("Email"), {
     target: { value: "fixture@example.invalid" },
   });
@@ -85,6 +86,9 @@ describe("LMS workspace", () => {
   let createFailures: number;
   const fetchMock = vi.fn(
     async (url: string, init?: RequestInit): Promise<Response> => {
+      if (url.endsWith("/auth/session")) return json({}, 401);
+      if (url.endsWith("/auth/logout")) return new Response(null, { status: 204 });
+      if (url.endsWith("/notifications")) return json({ data: [], unreadCount: 0 });
       if (url.endsWith("/auth/login"))
         return json({
           accessToken: `fixture.${role}.token`,
@@ -107,6 +111,8 @@ describe("LMS workspace", () => {
           phone: null,
           role,
         });
+      if (url.startsWith("/api/v1/drivers?"))
+        return json({ data: [driver], total: 1, rosterTotal: 1, availabilityCounts: { AVAILABLE: 1, BUSY: 0, OFFLINE: 0 } });
       if (url.includes("/drivers/available"))
         return json({
           data: assigned ? [] : [driver],
@@ -161,7 +167,7 @@ describe("LMS workspace", () => {
       role = nextRole;
       history.replaceState(null, "", "/#/dispatch");
       render(<App />);
-      login();
+      await login();
       expect(await screen.findByText(roleLabels[role])).toBeVisible();
       const operationRole = ["DISPATCHER", "ADMIN"].includes(role);
       expect(Boolean(screen.queryByRole("link", { name: "Điều phối" }))).toBe(
@@ -191,7 +197,7 @@ describe("LMS workspace", () => {
   );
   it("uses server totals on overview and never mounts a form or map there", async () => {
     render(<App />);
-    login();
+    await login();
     expect(await screen.findByText("48")).toBeVisible();
     const totals = screen.getByRole("region", { name: "Tổng quan vận hành" });
     expect(
@@ -211,13 +217,13 @@ describe("LMS workspace", () => {
       within(totals).getByRole("button", { name: /Tài xế khả dụng/ }),
     );
     expect(
-      await screen.findByRole("tab", { name: /Tài xế khả dụng/ }),
+      await screen.findByRole("tab", { name: "Danh sách tài xế" }),
     ).toBeVisible();
   });
   it("keeps form values on collapse, sidebar navigation and uncertain creation retry", async () => {
     createFailures = 1;
     render(<App />);
-    login();
+    await login();
     await screen.findByText("48");
     nav("Tạo vận đơn");
     fireEvent.change(screen.getByLabelText(/Mã khách hàng/), {
@@ -255,7 +261,7 @@ describe("LMS workspace", () => {
   it("opens exact queue selection, preserves assignment retry and refreshes badge after success", async () => {
     assignmentFailures = 1;
     render(<App />);
-    login();
+    await login();
     await screen.findByText("48");
     fireEvent.click(screen.getByRole("button", { name: "Phân công" }));
     const select = await screen.findByLabelText("Chọn tài xế");
@@ -292,7 +298,7 @@ describe("LMS workspace", () => {
   it("filters once, returns to the same list page and supports browser Back", async () => {
     role = "CUSTOMER";
     render(<App />);
-    login();
+    await login();
     await screen.findByText(shipment.trackingCode);
     nav("Đã giao");
     const filteredRoute = location.hash;
@@ -350,7 +356,7 @@ describe("LMS workspace", () => {
             offset: 0,
           });
     render(<App />);
-    login();
+    await login();
     await screen.findByText(shipment.trackingCode);
     nav("Đang vận chuyển");
     await waitFor(() => expect(resolve).toBeDefined());
@@ -362,9 +368,9 @@ describe("LMS workspace", () => {
     expect(screen.getByText(shipment.trackingCode)).toBeVisible();
     expect(screen.getByRole("tab", { name: "Đã giao" })).toHaveAttribute("aria-selected", "true");
   });
-  it("shows and hides password without changing its value", () => {
+  it("shows and hides password without changing its value", async () => {
     render(<App />);
-    const input = screen.getByLabelText("Mật khẩu");
+    const input = await screen.findByLabelText("Mật khẩu");
     fireEvent.change(input, { target: { value: "fixture-password" } });
     fireEvent.click(screen.getByRole("button", { name: "Hiện mật khẩu" }));
     expect(input).toHaveAttribute("type", "text");
@@ -374,7 +380,7 @@ describe("LMS workspace", () => {
   });
   it("opens account from avatar, updates the topbar and keeps the session alive", async () => {
     render(<App />);
-    login();
+    await login();
     await screen.findByText("48");
     fireEvent.click(
       screen.getByRole("button", { name: "Mở tài khoản của tôi" }),
@@ -398,7 +404,7 @@ describe("LMS workspace", () => {
     role = "CUSTOMER";
     history.replaceState(null, "", "/#/shipments?status=DELIVERED&offset=10");
     render(<App />);
-    login();
+    await login();
     await screen.findByText(shipment.trackingCode);
     fireEvent.click(screen.getByRole("button", { name: "Xem" }));
     await screen.findByRole("region", { name: "Chi tiết vận đơn" });
@@ -424,15 +430,18 @@ describe("LMS workspace", () => {
   });
   it("issues only one initial request per operations resource in StrictMode", async () => {
     render(<StrictMode><App /></StrictMode>);
-    login();
+    await login();
     await screen.findByText("48");
     expect(fetchMock.mock.calls.filter(([url]) => url.includes("status=CREATED"))).toHaveLength(1);
     expect(fetchMock.mock.calls.filter(([url]) => url.includes("/drivers/available"))).toHaveLength(1);
     expect(fetchMock.mock.calls.filter(([url]) => url === "/api/v1/shipments?limit=10&offset=0")).toHaveLength(1);
+    nav("Vận đơn");
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) =>
+      url === "/api/v1/shipments?limit=10&offset=0&sort=latest-status-event")).toBe(true));
   });
 
   it("groups tracking in one destination with keyboard tabs and no duplicate page heading", async () => {
-    render(<App />); login();
+    render(<App />); await login();
     await screen.findByText("48");
     expect(screen.queryByRole("heading", { name: "Tổng quan vận hành" })).toBeNull();
     expect(screen.queryByRole("link", { name: "Tài xế khả dụng" })).toBeNull();
@@ -446,14 +455,14 @@ describe("LMS workspace", () => {
   });
   it("redirects the former driver page to the useful assignment tab", async () => {
     history.replaceState(null, "", "/#/drivers");
-    render(<App />); login();
-    expect(await screen.findByRole("tab", { name: /Tài xế khả dụng/ })).toHaveAttribute("aria-selected", "true");
+    render(<App />); await login();
+    expect(await screen.findByRole("tab", { name: "Danh sách tài xế" })).toHaveAttribute("aria-selected", "true");
     await waitFor(() => expect(location.hash).toBe("#/dispatch?view=drivers"));
   });
 
   it("searches shipments on the server and preserves the query across status and paging", async () => {
     role = "CUSTOMER";
-    render(<App />); login();
+    render(<App />); await login();
     await screen.findByText(shipment.trackingCode);
     fireEvent.change(screen.getByRole("searchbox", { name: "Tìm vận đơn" }), { target: { value: "Nguoi nhan" } });
     fireEvent.submit(screen.getByRole("search", { name: "Tìm vận đơn" }));
@@ -471,7 +480,7 @@ describe("LMS workspace", () => {
       const params = new URLSearchParams(url.split("?")[1]);
       return json({ data: params.get("q") ? [] : [shipment], total: params.get("q") ? 0 : params.get("status") === "CREATED" ? 23 : 48, limit: Number(params.get("limit")), offset: 0 });
     };
-    render(<App />); login(); await screen.findByText("48");
+    render(<App />); await login(); await screen.findByText("48");
     nav("Điều phối");
     fireEvent.change(screen.getByRole("searchbox", { name: "Tìm vận đơn chờ" }), { target: { value: "not-found" } });
     fireEvent.submit(screen.getByRole("search", { name: "Tìm vận đơn chờ" }));

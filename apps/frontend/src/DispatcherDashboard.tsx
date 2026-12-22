@@ -165,8 +165,8 @@ export default function DispatcherDashboard({
               const next = event.key === "Home" ? "shipments" : event.key === "End" ? "drivers" : index === 0 ? "drivers" : "shipments";
               switchTab(next); document.getElementById(`dispatch-tab-${next}`)?.focus();
             }}>
-            {value === "shipments" ? "Chờ phân công" : "Tài xế khả dụng"}
-            <span className="tab-count">{value === "shipments" ? queueLoading ? "—" : queueTotal ?? "—" : driversLoading || driversError ? "—" : driverTotal ?? "—"}</span>
+            {value === "shipments" ? "Chờ phân công" : "Danh sách tài xế"}
+            {value === "shipments" && <span className="tab-count">{queueLoading ? "—" : queueTotal ?? "—"}</span>}
           </button>)}
         </div>
         <button className="secondary-button" onClick={reload} disabled={queueLoading || driversLoading}>
@@ -174,7 +174,7 @@ export default function DispatcherDashboard({
         </button>
       </div>
       <div className="dispatch-content" id={`dispatch-panel-${currentTab}`} role="tabpanel" aria-labelledby={`dispatch-tab-${currentTab}`}>
-      {currentTab === "drivers" ? active && <DriverDirectory token={token} refreshKey={queue.revision} /> : <>
+      {currentTab === "drivers" ? active && <DriverDirectory token={token} refreshKey={queue.revision + refreshKey} /> : <>
       <SearchForm value={queue.shipmentQuery} onSearch={queue.setShipmentQuery} label="Tìm vận đơn chờ" />
       {(error || queueError) && (
         <p className="error-message" role="alert">

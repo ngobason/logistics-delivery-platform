@@ -116,3 +116,9 @@ Nhóm sự kiện `SHIPMENT_CREATED` có thể tới queue do binding `shipment.
 - `NFR16`: Retry có giới hạn, DLQ và không làm thất bại giao dịch vận đơn.
 - `NFR26`, `NFR27`: quan sát backlog, lỗi xử lý và truy vết mà không làm lộ dữ liệu nhạy cảm.
 - Kiểm chứng nghiệp vụ theo `TC-UC08-01` đến `TC-UC08-06`, `TC-FT-03`, `TC-E2E-02`. Các test được nêu trong Test Cases là **kịch bản nghiệm thu**, không đồng nghĩa đã có file automated test hoặc kết quả PASS.
+
+## D2.5b.4h.5 · F05
+
+`NT-AC-INBOX` (`FR-UC08-01`–`FR-UC08-05`, `FR-UC08-07`). Customer đang hoạt động thấy mốc lấy hàng, bắt đầu vận chuyển, gần điểm giao và giao thành công của vận đơn mình sở hữu, kể cả khi provider lỗi. Mốc gần điểm giao đã commit vẫn hiển thị khi Worker nhận muộn sau lúc giao hàng. Customer xem tổng chưa đọc, 20 mục gần đây, mở vận đơn liên quan và đánh dấu từng mục hoặc toàn bộ đã đọc.
+
+Migration `006` tạo inbox rỗng và không nạp lại sự kiện lịch sử đã xử lý. Worker ghi các sự kiện hợp lệ được xử lý sau khi nâng cấp, kể cả sự kiện nghiệp vụ sinh ra khi seed demo. Nghiệm thu demo đo phần tăng so với số chưa đọc ban đầu hoặc dùng nút đánh dấu tất cả đã đọc trước khi tạo sự kiện kiểm thử mới.

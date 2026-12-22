@@ -11,3 +11,9 @@ export function parseListSearch(value: unknown): { pattern: string | null } | nu
 export function searchableColumn(expression: string): string {
   return String.raw`translate(regexp_replace(normalize(lower(${expression}), NFD), U&'[\0300-\036f]', '', 'g'), 'đ', 'd')`;
 }
+export function parsePageInteger(value: unknown, fallback: number, min: number, max: number): number | null {
+  if (value === undefined) return fallback;
+  if (typeof value !== "string" || !/^(0|[1-9]\d*)$/.test(value)) return null;
+  const number = Number(value);
+  return Number.isSafeInteger(number) && number >= min && number <= max ? number : null;
+}

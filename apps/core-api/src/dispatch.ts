@@ -3,18 +3,11 @@ import { Router } from "express";
 import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { pool } from "./db";
-import { parseListSearch, searchableColumn } from "./list-search";
+import { parseListSearch, parsePageInteger, searchableColumn } from "./list-search";
 import { readShipment } from "./shipments";
 import { driverDetailRouter } from "./driver-detail";
 
 export const dispatchRouter = Router();
-
-function parseAvailableDriversPageInteger(value: unknown, defaultValue: number, min: number, max: number): number | null {
-  if (value === undefined) return defaultValue;
-  if (typeof value !== "string" || !/^(0|[1-9]\d*)$/.test(value)) return null;
-  const number = Number(value);
-  return Number.isSafeInteger(number) && number >= min && number <= max ? number : null;
-}
 
 dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
   const secret = process.env.JWT_SECRET;
@@ -91,8 +84,8 @@ dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
       return;
     }
 
-    const limit = parseAvailableDriversPageInteger(req.query.limit, 20, 1, 100);
-    const offset = parseAvailableDriversPageInteger(req.query.offset, 0, 0, 2147483647);
+    const limit = parsePageInteger(req.query.limit, 20, 1, 100);
+    const offset = parsePageInteger(req.query.offset, 0, 0, 2147483647);
     const search = parseListSearch(req.query.q);
     const vehicleType = req.query.vehicleType;
     if (limit === null || offset === null || search === null ||

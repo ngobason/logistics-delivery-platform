@@ -73,6 +73,9 @@ async function fixture(page, state) {
         contentType: "application/json",
         body: JSON.stringify(body),
       });
+    if (pathname.endsWith("/auth/session")) return reply({}, 401);
+    if (pathname.endsWith("/auth/logout")) return route.fulfill({ status: 204 });
+    if (pathname.endsWith("/notifications")) return reply({ data: [], unreadCount: 0 });
     if (pathname.endsWith("/auth/login"))
       return reply({
         accessToken: "browser.fixture.token",
@@ -86,15 +89,17 @@ async function fixture(page, state) {
       });
     if (pathname.endsWith("/geocode/reverse"))
       return reply({ code: "GEOCODE_UNAVAILABLE" }, 503);
-    if (pathname.endsWith("/drivers/available")) {
-      (state.driverRequests ??= []).push(url.searchParams.toString());
+    if (pathname === "/api/v1/drivers" || pathname.endsWith("/drivers/available")) {
+      if (pathname.endsWith("/available")) (state.driverRequests ??= []).push(url.searchParams.toString());
       const normalize = value => value.normalize("NFD").replace(/\p{M}/gu, "").replace(/đ/g, "d").toLowerCase();
       const q = normalize(url.searchParams.get("q") ?? "");
       const available = state.empty ? [] : (state.fleet ?? drivers).filter(driver =>
         (!q || normalize(`${driver.fullName} ${driver.licensePlate}`).includes(q)) &&
         (!url.searchParams.get("vehicleType") || driver.vehicleType === url.searchParams.get("vehicleType")));
       const offset = Number(url.searchParams.get("offset")), limit = Number(url.searchParams.get("limit"));
-      return reply({ data: available.slice(offset, offset + limit), total: available.length, limit, offset });
+      return reply({ data: available.slice(offset, offset + limit), total: available.length, limit, offset,
+        ...(pathname.endsWith("/available") ? {} : { rosterTotal: available.length,
+          availabilityCounts: { AVAILABLE: available.length, BUSY: 0, OFFLINE: 0 } }) });
     }
     if (/^\/api\/v1\/drivers\/[\w-]+$/.test(pathname)) {
       const driver = (state.fleet ?? drivers).find(driver => driver.driverId === pathname.split("/")[4]);
@@ -303,7 +308,7 @@ async function assertStacked(page, selector) {
         page.getByRole("region", { name: "Điều phối vận đơn", exact: true }),
       ).toBeVisible();
       await screenshot(page, `dispatch-${size}`, true);
-      await page.getByRole("tab", { name: /Tài xế khả dụng/ }).click();
+      await page.getByRole("tab", { name: "Danh sách tài xế" }).click();
       await expect(page.getByRole("button", { name: /để phân công/ })).toHaveCount(0);
       await screenshot(page, `dispatch-drivers-${size}`, true);
       await page.getByRole("tab", { name: /Chờ phân công/ }).click();

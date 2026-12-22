@@ -40,6 +40,8 @@ fs.mkdirSync(output, { recursive: true });
             contentType: "application/json",
             body: JSON.stringify(body),
           });
+        if (url.pathname.endsWith("/auth/session")) return reply({}, 401);
+        if (url.pathname.endsWith("/notifications")) return reply({ data: [], unreadCount: 0 });
         if (url.pathname.endsWith("/auth/login"))
           return reply({
             accessToken: "account.fixture.token",

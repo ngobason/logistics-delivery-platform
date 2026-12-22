@@ -215,3 +215,9 @@ npm run test:integration:gps
 ```
 
 Nếu bổ sung test Core mới `test/identity-access.integration.ts`, chạy `npx tsx --test test/identity-access.integration.ts` **chỉ sau khi đã tạo file và chuẩn bị test DB cô lập**. Không thay thế các test chức năng đã có bằng tuyên bố kiểm thử bảo mật tổng quát.
+
+## D2.5b.4h.5 · F01
+
+Browser login opt-in qua header `X-Browser-Session: 1`. Cookie ngẫu nhiên ánh xạ tới subject và thời điểm cấp JWT trong Redis với TTL giới hạn. Khóa Redis liên kết với JWT secret để việc xoay secret hủy phiên. Restore kiểm tra TTL, tài khoản active và role DB. Logout xóa Redis key và cookie. Bearer đã cấp hết hạn theo mốc gốc.
+
+HTTPS dùng `__Host-logistics_session` với `Secure`, `HttpOnly`, `SameSite=Strict`, `Path=/`. Loopback HTTP dùng cookie tên riêng, scope `/api/v1/auth`. Các thao tác phiên kiểm tra Origin, custom header và Fetch Metadata khi có, trả `Cache-Control: no-store`. Lỗi Redis hoặc DB khi restore/logout trả 503.

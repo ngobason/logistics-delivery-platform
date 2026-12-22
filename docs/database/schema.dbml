@@ -148,3 +148,21 @@ Ref: gps_processed_events.driver_id > drivers.id
 Ref: drivers.id - driver_latest_locations.driver_id
 Ref: driver_latest_locations.event_id > gps_processed_events.event_id
 Ref: driver_latest_locations.shipment_id > shipments.id
+
+Table customer_notification_inbox {
+  event_id uuid [pk, not null]
+  customer_id uuid [not null]
+  shipment_id uuid [not null]
+  kind varchar(30) [not null, note: 'PICKED_UP, IN_TRANSIT, NEAR_DESTINATION or DELIVERED']
+  occurred_at timestamptz [not null]
+  read_at timestamptz
+
+  indexes {
+    (shipment_id, kind) [unique]
+    (customer_id, occurred_at, event_id) [name: 'idx_customer_notification_recent']
+    (customer_id, shipment_id) [name: 'idx_customer_notification_unread', note: 'Partial index where read_at IS NULL']
+  }
+}
+
+Ref: customer_notification_inbox.customer_id > users.id [delete: restrict]
+Ref: customer_notification_inbox.shipment_id > shipments.id [delete: restrict]

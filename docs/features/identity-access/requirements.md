@@ -138,3 +138,7 @@ Nguồn: yêu cầu người dùng đã duyệt mục Tài khoản của tôi, s
 | `IA-AC-24` | Có phiên hợp lệ | Sai mật khẩu hiện tại hoặc hai yêu cầu đổi hash đồng thời | Sai mật khẩu trả 400, không ghi; chỉ một cập nhật dựa trên hash cũ thành công, yêu cầu còn lại trả 409. |
 | `IA-AC-25` | Token thiếu/hết hạn, tài khoản inactive hoặc dependency lỗi/quá tải | Gọi API tài khoản | 401/403/429/503 đúng contract; không ghi; không trả/log credential; Retry-After có trên 429. |
 | `IA-AC-26` | UI tài khoản đã tải | Sửa hồ sơ, gửi lặp, đổi mật khẩu, gặp 400/403/429/lỗi mạng hoặc rời trang | Tên topbar cập nhật không logout; email/role không chỉnh được; gửi một lần; lỗi có thể truy cập; xác nhận mật khẩu chỉ dùng phía UI; không gửi lại mật khẩu tự động. |
+
+## D2.5b.4h.5 · F01
+
+`IA-AC-27` (`FR-COM-01`, `FR-COM-05`, `NFR21`–`NFR24`). Khi tải lại trang trong phiên hợp lệ, trả role DB hiện tại và Bearer đến đúng hạn gốc 30 phút. Mở route được phép. Phiên hết hạn, vô hiệu hóa hoặc đã logout yêu cầu đăng nhập. Lỗi tạm thời cho phép thử lại. Bearer chỉ lưu trong bộ nhớ.

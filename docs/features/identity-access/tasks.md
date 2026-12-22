@@ -283,3 +283,7 @@ npx tsx --test test/identity-access.integration.ts
 3. Xác minh đúng Bearer/HS256/sub/active user, và hành vi SSE theo snapshot GPS, không tạo cơ chế cấp token không có trong contract.
 4. Build/unit/integration chạy phù hợp phạm vi nhánh; kết quả được báo cáo riêng, không điền tiến độ vào bản đặc tả.
 5. Không thay đổi API Contract, Event Contract, migration, secrets, cấu trúc module hoặc source GPS ngoài phạm vi được phê duyệt.
+
+## D2.5b.4h.5 · F01
+
+Tích hợp Redis với `browser-session.ts`, `login.ts` và frontend. Kiểm thử khôi phục route, role DB, cookie HTTP/HTTPS, CSRF, hết hạn, logout và retry.

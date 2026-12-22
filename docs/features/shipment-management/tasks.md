@@ -323,3 +323,7 @@ Với từng task, yêu cầu AI: (1) chỉ ra các file/hành vi đã tồn t�
 **Thực hiện:** kiểm tra endpoint/quyền hiện có; thêm query bounded/literal trước total/page; giữ final read ETA filter; thay dropdown dài bằng tìm kiếm/phân trang server; giữ body/idempotency/version của lệnh ghi; kiểm thử dữ liệu ngoài trang đầu, quyền, query sai, stale response và request/DOM hữu hạn.
 
 **Kiểm chứng:** Core build, unit, typecheck integration; `npx tsx --test --test-concurrency=1 test/list-search.integration.ts test/dispatch.integration.ts test/shipments.integration.ts test/shipment-eta-resolver.integration.ts` với DB test biệt lập. Frontend lint/build/test và Chromium desktop/mobile bốn vai trò. Điều kiện hoàn thành: AC đúng, không có thay đổi nghiệp vụ ghi, báo rõ giới hạn hiệu năng và kết quả thực chạy trong báo cáo riêng.
+
+## D2.5b.4h.5 · F03
+
+Bổ sung tham số tùy chọn trong API và đường gọi từ `App.tsx`. Kiểm thử trang đầu và trang kế, bộ lọc, quyền, thứ tự mặc định và mốc ETA mới hơn.

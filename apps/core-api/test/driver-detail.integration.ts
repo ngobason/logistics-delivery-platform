@@ -48,4 +48,42 @@ test("read-only driver operational detail", { timeout: 120_000 }, async t => {
     expectError(await h.request("GET", path, admin), 401, "UNAUTHORIZED");
     assert.deepEqual(await h.counts(), before);
   });
+  await t.test("driver roster counts all active drivers and keeps assignment authorization separate", async () => {
+    const rosterAdmin = await h.actor("ADMIN");
+    const rosterDispatcher = await h.actor("DISPATCHER");
+    const available = await h.driver(), inactive = await h.driver();
+    await h.db.query("UPDATE users SET is_active=FALSE WHERE id=$1", [inactive.id]);
+    await h.db.query("UPDATE drivers SET license_plate='ROSTER-001', vehicle_type='VAN' WHERE id=$1", [otherDriver.driverId]);
+    type Roster = { total: number; rosterTotal: number; availabilityCounts: Record<string, number>;
+      data: { driverId: string; availabilityStatus: string; activeAssignmentCount: number;
+        latestAssignment: { id: string; currentStatus: string } | null }[] };
+    for (const actor of [rosterDispatcher, rosterAdmin]) {
+      const all = await h.request<Roster>("GET", "/api/v1/drivers", actor);
+      assert.equal(all.status, 200);
+      assert.equal(all.body.rosterTotal, 3);
+      assert.equal(all.body.total, 3);
+      assert.deepEqual(all.body.availabilityCounts, { AVAILABLE: 1, BUSY: 1, OFFLINE: 1 });
+      const work = all.body.data.find(row => row.driverId === driver.driverId)!;
+      assert.equal(work.availabilityStatus, "BUSY");
+      assert.equal(work.activeAssignmentCount, 1);
+      assert.equal(work.latestAssignment?.id, active.id);
+      assert.equal(work.latestAssignment?.currentStatus, "IN_TRANSIT");
+    }
+    const query = "/api/v1/drivers?q=roster-001&vehicleType=VAN&availability=OFFLINE&limit=1";
+    const found = await h.request<Roster>("GET", query, rosterAdmin);
+    assert.equal(found.body.rosterTotal, 3);
+    assert.equal(found.body.total, 1);
+    assert.equal(found.body.data[0].driverId, otherDriver.driverId);
+    const empty = await h.request<Roster>("GET", query + "&offset=1", rosterDispatcher);
+    assert.equal(empty.body.total, 1);
+    assert.deepEqual(empty.body.data, []);
+    expectError(await h.request("GET", "/api/v1/drivers", null), 401, "UNAUTHORIZED");
+    for (const actor of [customer, driver]) expectError(await h.request("GET", "/api/v1/drivers", actor), 403, "FORBIDDEN");
+    const picker = await h.request<Roster>("GET", "/api/v1/drivers/available", rosterAdmin);
+    assert.deepEqual(picker.body.data.map(row => row.driverId), [available.driverId]);
+    const unassigned = await h.createShipment(customer);
+    const path = `/api/v1/shipments/${unassigned.id}/assignment`;
+    expectError(await h.request("PATCH", path, rosterAdmin, { driverId: available.driverId, expectedVersion: unassigned.version }), 403, "FORBIDDEN");
+    expectError(await h.request("PATCH", path, rosterDispatcher, { driverId: otherDriver.driverId, expectedVersion: unassigned.version }), 409, "DRIVER_UNAVAILABLE");
+  });
 });

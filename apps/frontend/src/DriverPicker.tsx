@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AvailableDriver } from "./use-dispatch-data";
-import { Icon, Initials } from "./ui";
+import { Icon, Initials, StatusTag } from "./ui";
 import "./DriverPicker.css";
-import { DRIVER_PAGE_SIZE, useAvailableDrivers } from "./use-available-drivers";
+import { DRIVER_PAGE_SIZE, useDriverDirectory } from "./use-available-drivers";
 import { DriverDetail } from "./DriverDetail";
 
 function vehicleLabel(value: string | null) {
   return ({ MOTORBIKE: "Xe máy", VAN: "Xe van", TRUCK: "Xe tải" } as Record<string, string>)[value ?? ""] ?? value ?? "Chưa có loại xe";
 }
+const availabilityLabels = { AVAILABLE: "Sẵn sàng", BUSY: "Đang bận", OFFLINE: "Không nhận phân công" };
 export function DriverDirectory({ token, onChoose, selectedId, disabled = false, refreshKey = 0 }: {
   token: string;
   refreshKey?: number;
@@ -19,6 +20,7 @@ export function DriverDirectory({ token, onChoose, selectedId, disabled = false,
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [vehicle, setVehicle] = useState("");
+  const [availability, setAvailability] = useState("");
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -26,8 +28,10 @@ export function DriverDirectory({ token, onChoose, selectedId, disabled = false,
     const timer = setTimeout(() => setDebouncedQuery(query), 300);
     return () => clearTimeout(timer);
   }, [query]);
-  const result = useAvailableDrivers(token, debouncedQuery, vehicle, offset, query === debouncedQuery, revision + refreshKey, setOffset);
-  const { data: drivers, total, loading, error } = result;
+  const roster = !onChoose;
+  const result = useDriverDirectory(token, debouncedQuery, vehicle, offset, query === debouncedQuery,
+    revision + refreshKey, setOffset, roster, availability);
+  const { data: drivers, total, loading, error, rosterTotal, availabilityCounts } = result;
   return <div className="driver-directory">
     <div className="directory-tools">
       <label className="form-field">Tìm tài xế
@@ -40,7 +44,16 @@ export function DriverDirectory({ token, onChoose, selectedId, disabled = false,
           {["MOTORBIKE", "VAN", "TRUCK"].map(type => <option key={type} value={type}>{vehicleLabel(type)}</option>)}
         </select>
       </label>
+      {roster && <label className="form-field">Trạng thái nhận đơn
+        <select value={availability} onChange={event => { setAvailability(event.target.value); setOffset(0); }}>
+          <option value="">Tất cả trạng thái</option>
+          {Object.entries(availabilityLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+        </select>
+      </label>}
     </div>
+    {rosterTotal !== undefined && availabilityCounts && <p className="directory-count">
+      Tổng số tài xế {rosterTotal} · Sẵn sàng {availabilityCounts.AVAILABLE} · Đang bận {availabilityCounts.BUSY} · Không nhận phân công {availabilityCounts.OFFLINE}
+    </p>}
     <p className="directory-count" role="status">{loading ? "Đang tìm tài xế…" : `${total.toLocaleString("vi-VN")} tài xế phù hợp`}</p>
     {error && <p className="error-message" role="alert">{error}<button type="button" className="text-button" onClick={() => setRevision(value => value + 1)}>Thử lại</button></p>}
     {!loading && !error && (drivers.length ? <ul className="directory-results" aria-label="Kết quả tài xế">
@@ -50,10 +63,15 @@ export function DriverDirectory({ token, onChoose, selectedId, disabled = false,
           onClick={() => onChoose(driver)}>
           <Initials name={driver.fullName} /><span><strong>{driver.fullName}</strong><small>{driver.licensePlate ?? "Chưa có biển số"} · {vehicleLabel(driver.vehicleType)}</small></span>
           {selectedId === driver.driverId ? <span className="directory-selected">Đang chọn</span> : <Icon name="arrow" />}
-        </button> : <div className="directory-driver"><Initials name={driver.fullName} /><span><strong>{driver.fullName}</strong><small>{driver.licensePlate ?? "Chưa có biển số"} · {vehicleLabel(driver.vehicleType)}</small></span></div>}
+        </button> : <div className="directory-driver"><Initials name={driver.fullName} /><span>
+          <strong>{driver.fullName}</strong><small>{driver.licensePlate ?? "Chưa có biển số"} · {vehicleLabel(driver.vehicleType)}</small>
+          <small>Nhận đơn · {availabilityLabels[driver.availabilityStatus]}</small>
+          <small>Vận đơn đang xử lý · {driver.activeAssignmentCount ?? 0}</small>
+          {driver.latestAssignment && <small>{driver.latestAssignment.trackingCode} <StatusTag status={driver.latestAssignment.currentStatus} /></small>}
+        </span></div>}
         <button type="button" className="text-button directory-detail-link" aria-label={`Xem chi tiết ${driver.fullName}`} onClick={() => setDetailId(driver.driverId)}>Xem chi tiết</button>
       </li>)}
-    </ul> : <div className="empty-state"><p>Không có tài xế khớp tên, biển số và loại xe đã chọn.</p><button type="button" className="secondary-button" onClick={() => { setQuery(""); setVehicle(""); setOffset(0); }}>Xóa bộ lọc</button></div>)}
+    </ul> : <div className="empty-state"><p>Không có tài xế phù hợp.</p><button type="button" className="secondary-button" onClick={() => { setQuery(""); setVehicle(""); setAvailability(""); setOffset(0); }}>Xóa bộ lọc</button></div>)}
     {!loading && !error && total > DRIVER_PAGE_SIZE && <nav className="pagination" aria-label="Phân trang tài xế">
       <span>{offset + 1}–{Math.min(offset + DRIVER_PAGE_SIZE, total)} / {total.toLocaleString("vi-VN")}</span>
       <div className="pagination-actions">

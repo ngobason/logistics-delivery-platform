@@ -6,11 +6,15 @@ import type { ConsumeMessage, ConfirmChannel } from "amqplib";
 import { NotificationConsumer, processNotification, type ConsumerDependencies } from "../src/notification-worker";
 import { NotificationStoreError, type Delivery } from "../src/notification-store";
 import { MockNotificationProvider, type MockOutcome } from "../src/notification-provider";
+import { projectNotificationInbox } from "../src/notification-inbox";
 
 const id = "550e8400-e29b-41d4-a716-446655440001";
 const event = { eventId: id, eventType: "DRIVER_ASSIGNED", shipmentId: id, schemaVersion: 1,
   shipmentVersion: 1, occurredAt: "2026-10-22T10:00:00Z", data: { driverId: id, previousStatus: "CREATED", newStatus: "ASSIGNED" } };
 const created = { ...event, eventType: "SHIPMENT_CREATED", data: { customerId: id, trackingCode: "TEST", status: "CREATED" } };
+function statusEvent(fromStatus: string, toStatus: string) {
+  return { ...event, eventType: "SHIPMENT_STATUS_CHANGED", data: { fromStatus, toStatus, actorId: id, reason: null } };
+}
 function fixture(outcome: MockOutcome = "SUCCESS") {
   const row: Delivery = { id, event_id: id, customer_id: id, event_digest: "test", status: "PENDING", attempt_count: 0, claim_token: null, lease_until: null };
   const calls: string[] = [];
@@ -52,6 +56,50 @@ test("SKIP and SENT return ACK, duplicate SENT never calls provider or queries r
   f.deps.db.query = async () => { assert.fail("duplicate SENT must not query recipient"); };
   assert.deepEqual(await processNotification(event, f.deps), { action: "ACK", reason: "SENT" });
   assert.deepEqual(f.calls, []);
+});
+test("inbox receives eligible events before provider failure, including transit without a provider call", async () => {
+  const f = fixture("PERMANENT_FAILURE");
+  f.deps.projectInbox = validated => projectNotificationInbox({
+    async query(_sql, values) {
+      f.calls.push(String(values[2]));
+      return { rows: [] };
+    },
+  }, validated);
+  assert.equal((await processNotification(statusEvent("ASSIGNED", "PICKED_UP"), f.deps)).reason, "PERMANENT_FAILURE");
+  assert.deepEqual(f.calls, ["PICKED_UP", "claim", "CALL_STARTED", "PERMANENT_FAILURE"]);
+  assert.equal((await processNotification(statusEvent("PICKED_UP", "IN_TRANSIT"), f.deps)).reason, "SKIP");
+  assert.equal(f.calls.at(-1), "IN_TRANSIT");
+  assert.equal((await processNotification(event, f.deps)).reason, "PERMANENT_FAILURE");
+  assert.equal(f.calls.includes("DRIVER_ASSIGNED"), false);
+  const beforeNear = f.calls.length;
+  assert.equal((await processNotification({
+    ...event, eventType: "NOTIFICATION_NEAR_DESTINATION", data: {},
+  }, f.deps)).reason, "PERMANENT_FAILURE");
+  assert.deepEqual(f.calls.slice(beforeNear), ["NEAR_DESTINATION", "claim", "CALL_STARTED", "PERMANENT_FAILURE"]);
+  f.deps.projectInbox = async () => { throw new Error("database unavailable"); };
+  assert.equal((await processNotification(statusEvent("IN_TRANSIT", "DELIVERED"), f.deps)).action, "DEFER");
+  assert.equal((f.deps.provider as MockNotificationProvider).calls.length, 3);
+});
+test("near-destination projection completes before a provider journal duplicate can ACK", async () => {
+  const f = fixture();
+  const near = { ...event, eventType: "NOTIFICATION_NEAR_DESTINATION", data: {} };
+  let failProjection = true;
+  f.deps.projectInbox = async validated => {
+    assert.deepEqual(validated, near);
+    f.calls.push("project");
+    if (failProjection) throw new Error("inbox unavailable");
+  };
+  f.deps.store.createOrFind = async () => {
+    f.calls.push("journal");
+    throw new NotificationStoreError("DUPLICATE_TRIGGER");
+  };
+
+  assert.deepEqual(await processNotification(near, f.deps), { action: "DEFER", reason: "PROCESSING_FAILED" });
+  assert.deepEqual(f.calls, ["project"]);
+  failProjection = false;
+  assert.deepEqual(await processNotification(near, f.deps), { action: "ACK", reason: "DUPLICATE_TRIGGER" });
+  assert.deepEqual(f.calls, ["project", "project", "journal"]);
+  assert.equal((f.deps.provider as MockNotificationProvider).calls.length, 0);
 });
 for (const outcome of ["SUCCESS", "TRANSIENT_FAILURE", "PERMANENT_FAILURE", "TIMEOUT"] as const) {
   test(`provider ${outcome}: journal first, ACK only after successful commit`, async () => {

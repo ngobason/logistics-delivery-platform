@@ -34,6 +34,20 @@ function transition(text: string) {
 }
 
 describe("ShipmentHistory", () => {
+  it("keeps the current page and cancels a pending read when the version advances", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(response(page([event()], 41)))
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce(response(page([event({ reason: "Updated" })], 42, 20)));
+    vi.stubGlobal("fetch", fetchMock);
+    const view = render(<ShipmentHistory shipmentId="shipment-1" shipmentVersion={2} token="test-token" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Sau" }));
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    view.rerender(<ShipmentHistory shipmentId="shipment-1" shipmentVersion={3} token="test-token" />);
+    expect(await screen.findByText("Lý do giao thất bại: Updated")).toBeVisible();
+    expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(true);
+    expect(fetchMock.mock.calls[2][0]).toContain("offset=20");
+  });
   it("loads history with the API contract and displays timestamp, transition, reason, and total", async () => {
     const fetchMock = vi.fn().mockResolvedValue(response(page([event()], 3)));
     vi.stubGlobal("fetch", fetchMock);
