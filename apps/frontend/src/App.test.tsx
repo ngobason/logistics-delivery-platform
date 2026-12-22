@@ -77,7 +77,9 @@ describe("App authentication", () => {
   let restore: () => Response;
   let logoutResponse: () => Response;
   let stream: () => Response | Promise<Response>;
-  let detail: () => Response;
+  let detail: () => Response | Promise<Response>;
+  let historyReply: () => Response | Promise<Response>;
+  let journeyReply: () => Response | Promise<Response>;
   const fetchMock = vi.fn<
     (url: string, init?: RequestInit) => Promise<Response>
   >(async (url) => {
@@ -92,9 +94,9 @@ describe("App authentication", () => {
       return json({ data: [], total: 0, limit: 20, offset: 0 });
     if (url.includes("/shipments?")) return list();
     if (url.endsWith("/history?limit=20&offset=0"))
-      return json({ events: [], total: 0 });
+      return historyReply();
     if (url.includes("/journey?"))
-      return json({ shipmentId, points: [], limit: 100, nextCursor: null });
+      return journeyReply();
     if (url.endsWith("/tracking/stream")) return stream();
     return detail();
   });
@@ -108,6 +110,8 @@ describe("App authentication", () => {
       json({ data: [shipment], total: 1, offset: 0, role: "DRIVER" });
     stream = () => json({}, 503);
     detail = () => json(shipment);
+    historyReply = () => json({ events: [], total: 0 });
+    journeyReply = () => json({ shipmentId, points: [], limit: 100, nextCursor: null });
     vi.stubGlobal("fetch", fetchMock);
   });
 
@@ -288,16 +292,17 @@ describe("App authentication", () => {
 
   it("refreshes history only when the accepted shipment version advances", async () => {
     let tracking!: ReadableStreamDefaultController<Uint8Array>;
-    stream = () => new Response(new ReadableStream({ start(controller) { tracking = controller; } }));
+    stream = () => new Response(new ReadableStream({ start(controller) { tracking = controller; } }), { headers: { "Content-Type": "text/event-stream" } });
     const historyRequests = () => fetchMock.mock.calls.filter(([url]) => url.includes("/history?")).length;
     const detailRequests = () => fetchMock.mock.calls.filter(([url]) => url === `/api/v1/shipments/${shipmentId}`).length;
     const snapshot = {
       shipmentId, version: shipment.version, currentStatus: shipment.currentStatus,
       etaSource: "rule", etaObservedAt: "2026-12-20T10:00:00Z",
       estimatedDeliveryAt: "2026-12-20T10:10:00Z", location: null,
+      trackingCode: shipment.trackingCode, driverId: null, stale: true, complete: false,
     };
     const frame = (fields: Record<string, unknown> = {}) => act(async () => {
-      tracking.enqueue(new TextEncoder().encode(`event: update\ndata: ${JSON.stringify({ ...snapshot, ...fields })}\n\n`));
+      tracking.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify({ ...snapshot, ...fields })}\n\n`));
     });
     render(<App />);
     await submitLogin();
@@ -319,6 +324,125 @@ describe("App authentication", () => {
     await frame({ version: 3 });
     await frame({ version: 2, estimatedDeliveryAt: "2026-12-20T10:10:09Z" });
     expect(historyRequests()).toBe(2);
+  });
+
+  it("removes a denied shipment from a previously loaded list and refreshes authorization", async () => {
+    render(<App />);
+    await submitLogin();
+    expect(await screen.findByText("PRIVATE-001")).toBeVisible();
+    const pending = deferred<Response>();
+    stream = () => pending.promise;
+    fireEvent.click(screen.getByRole("button", { name: "Xem" }));
+    await screen.findByText("Private recipient");
+    await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.endsWith("/tracking/stream"))).toBe(true));
+    const freshList = deferred<Response>();
+    list = () => freshList.promise;
+    await act(async () => pending.resolve(json({}, 403)));
+    expect(screen.queryByText("Private recipient")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Quay lại danh sách" }));
+    expect(screen.queryByText("PRIVATE-001")).toBeNull();
+    await act(async () => freshList.resolve(json({ data: [], total: 0, offset: 0 })));
+    expect(await screen.findByText("Chưa có vận đơn để hiển thị")).toBeVisible();
+  });
+
+  it("cancels concurrent detail, history and journey reads after tracking loses access", async () => {
+    let tracking!: ReadableStreamDefaultController<Uint8Array>;
+    let attempts = 0;
+    stream = () => ++attempts === 1
+      ? new Response(new ReadableStream({ start(controller) { tracking = controller; } }), { headers: { "Content-Type": "text/event-stream" } })
+      : json({}, 403);
+    const lateHistory = deferred<Response>(), lateJourney = deferred<Response>(), lateDetail = deferred<Response>();
+    historyReply = () => lateHistory.promise;
+    journeyReply = () => lateJourney.promise;
+    render(<App />);
+    await submitLogin();
+    await screen.findByText("PRIVATE-001");
+    fireEvent.click(screen.getByRole("button", { name: "Xem" }));
+    await screen.findByText("Private recipient");
+    await waitFor(() => expect(tracking).toBeDefined());
+    detail = () => lateDetail.promise;
+    await act(async () => tracking.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify({
+      shipmentId, trackingCode: shipment.trackingCode, currentStatus: "IN_TRANSIT", version: 2,
+      driverId: null, estimatedDeliveryAt: null, location: null, stale: true, complete: false,
+    })}\n\n`)));
+    const reads = () => fetchMock.mock.calls.filter(([url]) => url === `/api/v1/shipments/${shipmentId}` || url.includes("/history?") || url.includes("/journey?"));
+    await waitFor(() => expect(reads().length).toBeGreaterThanOrEqual(4));
+    await act(async () => tracking.close());
+    await waitFor(() => expect(screen.queryByText("Private recipient")).toBeNull(), { timeout: 2500 });
+    expect(reads().slice(1).every(([,init]) => init?.signal?.aborted)).toBe(true);
+    await act(async () => {
+      lateDetail.resolve(json({ ...shipment, recipientName: "Revoked recipient" }));
+      lateHistory.resolve(json({ events: [], total: 1 }));
+      lateJourney.resolve(json({ shipmentId, points: [], limit: 100, nextCursor: null }));
+    });
+    expect(screen.queryByText("Revoked recipient")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Chi tiết vận đơn" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Hành trình GPS thực tế" })).toBeNull();
+  });
+
+  it("discards an in-flight list response started before tracking denied access", async () => {
+    let tracking!: ReadableStreamDefaultController<Uint8Array>;
+    let attempts = 0;
+    stream = () => ++attempts === 1
+      ? new Response(new ReadableStream({ start(controller) { tracking = controller; } }), { headers: { "Content-Type": "text/event-stream" } })
+      : json({}, 403);
+    render(<App />);
+    await submitLogin();
+    await screen.findByText("PRIVATE-001");
+    fireEvent.click(screen.getByRole("button", { name: "Xem" }));
+    await screen.findByText("Private recipient");
+    await waitFor(() => expect(tracking).toBeDefined());
+    const oldList = deferred<Response>(), newList = deferred<Response>();
+    let listReads = 0;
+    list = () => ++listReads === 1 ? oldList.promise : newList.promise;
+    detail = () => json({ ...shipment, version: 3 });
+    await act(async () => tracking.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify({
+      shipmentId, trackingCode: shipment.trackingCode, currentStatus: "IN_TRANSIT", version: 3,
+      driverId: null, estimatedDeliveryAt: null, location: null, stale: true, complete: false,
+    })}\n\n`)));
+    await waitFor(() => expect(listReads).toBe(1));
+    const oldSignal = fetchMock.mock.calls.filter(([url]) => url.includes("/shipments?")).at(-1)?.[1]?.signal;
+    await act(async () => tracking.close());
+    await waitFor(() => expect(listReads).toBe(2), { timeout: 2500 });
+    expect(oldSignal?.aborted).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Quay lại danh sách" }));
+    await act(async () => oldList.resolve(json({ data: [shipment], total: 1, offset: 0 })));
+    expect(screen.queryByText("PRIVATE-001")).toBeNull();
+    await act(async () => newList.resolve(json({ data: [], total: 0, offset: 0 })));
+    expect(await screen.findByText("Chưa có vận đơn để hiển thị")).toBeVisible();
+  });
+
+  it("synchronizes terminal delivery through a failed and a stale detail read, preserving business history", async () => {
+    let tracking!: ReadableStreamDefaultController<Uint8Array>;
+    stream = () => new Response(new ReadableStream({ start(controller) { tracking = controller; } }), { headers: { "Content-Type": "text/event-stream" } });
+    const delivered = { ...shipment, currentStatus: "DELIVERED", version: 3 };
+    const createdEvent = { eventId: "created", eventType: "SHIPMENT_CREATED", fromStatus: null, toStatus: "CREATED", occurredAt: "2026-12-20T10:00:00Z", reason: null };
+    const deliveredEvent = { eventId: "delivered", eventType: "SHIPMENT_STATUS_CHANGED", fromStatus: "IN_TRANSIT", toStatus: "DELIVERED", occurredAt: "2026-12-20T10:10:00Z", reason: null };
+    historyReply = () => json({ events: [createdEvent], total: 1 });
+    render(<App />);
+    await submitLogin();
+    await screen.findByText("PRIVATE-001");
+    fireEvent.click(screen.getByRole("button", { name: "Xem" }));
+    await screen.findByText("Đã tạo vận đơn");
+    await waitFor(() => expect(tracking).toBeDefined());
+    let refreshes = 0;
+    detail = () => {
+      refreshes++;
+      if (refreshes === 1) return json({}, 500);
+      if (refreshes === 2) return json(shipment);
+      historyReply = () => json({ events: [createdEvent, deliveredEvent], total: 2 });
+      return json(delivered);
+    };
+    await act(async () => tracking.enqueue(new TextEncoder().encode(`event: complete\ndata: ${JSON.stringify({
+      shipmentId, trackingCode: shipment.trackingCode, currentStatus: "DELIVERED", version: 3,
+      driverId: null, estimatedDeliveryAt: null, location: null, stale: true, complete: true,
+    })}\n\n`)));
+    expect(screen.getByText("Đã kết thúc giao hàng")).toBeVisible();
+    expect(await screen.findByText("2 sự kiện", {}, { timeout: 3500 })).toBeVisible();
+    expect(refreshes).toBe(3);
+    expect(screen.getByText("Đã tạo vận đơn")).toBeVisible();
+    expect(screen.getByText(/Đang vận chuyển → Đã giao/)).toBeVisible();
+    expect(screen.getByText("Chưa có dữ liệu hành trình GPS cho vận đơn này.")).toBeVisible();
   });
 
   it("keeps the session on protected 403 and ends it on protected 401", async () => {

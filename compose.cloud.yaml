@@ -1,0 +1,81 @@
+name: logistics-delivery-cloud
+
+x-cloud-logging: &cloud-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-cloud-core-image: &cloud-core-image "logistics-core-api:${CLOUD_CORE_IMAGE_TAG:?Set CLOUD_CORE_IMAGE_TAG to the release revision}"
+
+services:
+  postgres:
+    ports: !reset []
+    restart: unless-stopped
+    logging: *cloud-logging
+
+  redis:
+    ports: !reset []
+    restart: unless-stopped
+    logging: *cloud-logging
+
+  rabbitmq:
+    ports: !reset []
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbitmq
+    restart: unless-stopped
+    logging: *cloud-logging
+
+  core-api:
+    image: *cloud-core-image
+    ports: !reset []
+    command: ["node", "dist/server.js"]
+    init: true
+    stop_grace_period: 30s
+    environment:
+      GEOCODING_PROVIDER: disabled
+      MAPS_PROVIDER: ${MAPS_PROVIDER:-disabled}
+      AZURE_MAPS_SUBSCRIPTION_KEY: ${AZURE_MAPS_SUBSCRIPTION_KEY:-}
+      AZURE_MAPS_TILE_MONTHLY_LIMIT: ${AZURE_MAPS_TILE_MONTHLY_LIMIT:-60000}
+      AZURE_MAPS_ROUTE_MONTHLY_LIMIT: ${AZURE_MAPS_ROUTE_MONTHLY_LIMIT:-800}
+      AZURE_MAPS_TILE_PER_MINUTE: ${AZURE_MAPS_TILE_PER_MINUTE:-120}
+      AI_ETA_ENABLED: "false"
+    restart: unless-stopped
+    logging: *cloud-logging
+
+  outbox-publisher:
+    image: *cloud-core-image
+    build: !reset null
+    pull_policy: never
+    init: true
+    environment:
+      RABBITMQ_VHOST: "/"
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+    restart: unless-stopped
+    logging: *cloud-logging
+
+  gps-worker:
+    image: *cloud-core-image
+    restart: unless-stopped
+    logging: *cloud-logging
+
+  notification-runner:
+    image: *cloud-core-image
+    build: !reset null
+    pull_policy: never
+    environment:
+      RABBITMQ_VHOST: "/"
+    # Keep startup failures visible for the operator-managed Mock Provider.
+    restart: "no"
+    logging: *cloud-logging
+
+  frontend:
+    build:
+      args:
+        VITE_EXTERNAL_PROVIDERS: azure
+    ports: !override ["127.0.0.1:5173:80"]
+    restart: unless-stopped
+    logging: *cloud-logging

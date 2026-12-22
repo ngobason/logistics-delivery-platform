@@ -280,7 +280,7 @@ if (role === "DRIVER") {
   } catch (error) {
     if (signal.aborted || res.destroyed) return;
     if (error instanceof EtaReadAuthorizationError) { res.status(error.status).json({ code: error.status === 401 ? "UNAUTHORIZED" : "FORBIDDEN", message: "Read authorization changed" }); return; }
-    console.error("List shipments failed:", error);
+    console.error("List shipments failed");
     res.status(500).json({ code: "INTERNAL_ERROR", message: "Could not list shipments" });
   } finally {
     if (!released) client.release();

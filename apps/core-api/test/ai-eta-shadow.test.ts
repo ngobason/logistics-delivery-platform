@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { EventEmitter } from "node:events";
 import test from "node:test";
-import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
+import { setImmediate as nextTurn } from "node:timers/promises";
+import { performance } from "node:perf_hooks";
 import express, { type Response as ExpressResponse } from "express";
 import jwt from "jsonwebtoken";
 import type { PoolClient } from "pg";
@@ -90,7 +91,7 @@ test("GPS notification calculation uses the rule inside its transaction without 
   assert.deepEqual(executed.slice(-2), ["COMMIT", "release"]);
 });
 
-test("authorized REST reads dispatch after release; disabled, denied and SSE reads stay rule-only", async t => {
+test("authorized REST reads dispatch after release; disabled, denied and SSE reads stay rule-only", { timeout: 10_000 }, async t => {
   const secret = "synthetic-shadow-test-secret";
   t.mock.method(jwt, "verify", (token: string) => {
     assert.equal(process.env.JWT_SECRET, secret);
@@ -123,6 +124,12 @@ test("authorized REST reads dispatch after release; disabled, denied and SSE rea
   });
   t.mock.method(redis, "connect", async () => { throw new Error("fixture cache miss"); });
   const sent: unknown[] = [];
+  // Advance the inference clock only for the timeout cases.
+  let inferenceTime = performance.now();
+  t.mock.method(performance, "now", () => inferenceTime);
+  let releaseUnavailableBody!: () => void;
+  const unavailableBodyCleanup = new Promise<void>(resolve => { releaseUnavailableBody = resolve; });
+  t.after(releaseUnavailableBody);
   let failure: "none" | "refused" | "headers" | "body" | "http" | "malformed" | "version" | "saturated" = "none";
   const fetchRequest: typeof fetch = async (_url, init) => {
     sent.push({ held, body: JSON.parse(String(init?.body)) });
@@ -134,17 +141,42 @@ test("authorized REST reads dispatch after release; disabled, denied and SSE rea
     if (failure === "http") return new Response("private body", { status: 500 });
     if (failure === "malformed") return Response.json({ model_version: "v2-mae/hgb-b-mae", predictions: [] });
     if (failure === "version") return Response.json({ model_version: "wrong", predictions: [{ remaining_seconds: 0 }] });
-    if (sent.length === 3) return new Response("private upstream details", { status: 503 });
+    if (sent.length === 3) return new Response(new ReadableStream({
+      cancel: () => unavailableBodyCleanup,
+    }), { status: 503 });
     return Response.json({ model_version: "v2-mae/hgb-b-mae", predictions: [{ remaining_seconds: 0 }] });
   };
   const runtime = createAiEtaShadow({ env, fetchRequest });
+  const completions: Promise<void>[] = [];
+  const shadow: typeof runtime.shadow = {
+    enabled: runtime.shadow.enabled,
+    submit(observations, response) {
+      let complete!: () => void;
+      completions.push(new Promise<void>(resolve => { complete = resolve; }));
+      runtime.shadow.submit(observations, {
+        get destroyed() { return response.destroyed; },
+        get writableFinished() { return response.writableFinished; },
+        once: (...args: Parameters<typeof response.once>) => response.once(...args),
+        off: (...args: Parameters<typeof response.off>) => {
+          const result = response.off(...args);
+          complete();
+          return result;
+        },
+      });
+    },
+  };
+  async function waitForCompletion(index: number) {
+    const completion = completions.at(index);
+    assert.ok(completion, "expected a Shadow submission");
+    await completion;
+  }
   const disabled = createAiEtaShadow({ env: {}, fetchRequest });
   const invalid = createAiEtaShadow({ env: { ...env, AI_ETA_TIMEZONE: "invalid" }, fetchRequest });
   const app = express();
   app.use("/disabled", createShipmentsListRouter(disabled.shadow));
   app.use("/invalid", createShipmentsListRouter(invalid.shadow));
-  app.use(createShipmentsListRouter(runtime.shadow), createShipmentsReadRouter(runtime.shadow),
-    createTrackingRouter(runtime.shadow, { subscribe: async () => undefined, refreshMs: 20 }));
+  app.use(createShipmentsListRouter(shadow), createShipmentsReadRouter(shadow),
+    createTrackingRouter(shadow, { subscribe: async () => undefined, refreshMs: 20 }));
   const server = app.listen(0, "127.0.0.1");
   t.after(() => { runtime.close(); disabled.close(); invalid.close(); server.close(); server.closeAllConnections(); });
   await once(server, "listening");
@@ -170,7 +202,11 @@ test("authorized REST reads dispatch after release; disabled, denied and SSE rea
     assert.ok(Date.parse(first.estimatedDeliveryAt) >= measured.getTime() + 100_000);
     if (path === root) assert.equal(body.data[1].estimatedDeliveryAt, null);
     if (!path.endsWith("/tracking")) { assert.equal(first.lateRisk, true); assert.equal(first.isOverdue, false); }
-    await nextTurn();
+    if (path.endsWith("/tracking")) {
+      assert.equal(runtime.diagnostics().outcomes.service_unavailable, undefined);
+      releaseUnavailableBody();
+    }
+    await waitForCompletion(-1);
   }
   const modelObservation = { distance_metres: 1000, speed_kmh: 36, ...createAiEtaTimeFeatures(env.AI_ETA_TIMEZONE)(measured) };
   assert.deepEqual(sent, Array(3).fill({ held: 0, body: { observations: [modelObservation] } }));
@@ -185,8 +221,8 @@ test("authorized REST reads dispatch after release; disabled, denied and SSE rea
     assert.ok(Date.parse(publicBody.estimatedDeliveryAt) >= measured.getTime() + 100_000);
     assert.equal(publicBody.lateRisk, true);
     assert.equal(publicBody.isOverdue, false);
-    if (scenario === "headers" || scenario === "body") await delay(70);
-    await nextTurn();
+    if (scenario === "headers" || scenario === "body") inferenceTime += 50;
+    await waitForCompletion(-1);
     assert.equal((sent.at(-1)! as { held: number }).held, 0);
   }
   assert.equal(runtime.diagnostics().outcomes.network_error.count, 1);
@@ -203,9 +239,10 @@ test("authorized REST reads dispatch after release; disabled, denied and SSE rea
     assert.equal(publicBody.lateRisk, true);
     assert.equal(publicBody.isOverdue, false);
   }
-  await nextTurn();
+  await waitForCompletion(-1);
   assert.equal(runtime.diagnostics().outcomes.saturated.count, 1);
-  await delay(70);
+  inferenceTime += 50;
+  await waitForCompletion(-2);
 
   failure = "none";
   for (const mode of ["missing", "stale", "future"] as const) {

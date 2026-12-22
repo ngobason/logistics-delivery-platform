@@ -1,7 +1,7 @@
 import { useSessionFetch } from "./auth-session";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { divIcon } from "leaflet";
-import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
+import { CircleMarker, MapContainer, Marker, Polyline, Popup, useMap } from "react-leaflet";
 import driverMarkerSvg from "./assets/driver-marker.svg?raw";
 import { readTrackingStream, reconcileTrackingSnapshot, type TrackingSnapshot } from "./tracking-stream";
 import { EtaDisplay } from "./EtaDisplay";
@@ -12,6 +12,11 @@ import { fetchGpsJourney, fetchGpsJourneyPage, gpsJourneyPositions, isEarlierJou
 import { GpsJourneyPanel } from "./GpsJourneyPanel";
 import "leaflet/dist/leaflet.css";
 import { MapResize } from "./MapResize";
+import { externalProviderMode } from "./external-providers";
+import { ProviderTileLayer } from "./ProviderTileLayer";
+
+// Core emits a heartbeat every 15 seconds. Allow two intervals plus five seconds.
+const STREAM_SILENCE_MS = 35_000;
 
 const driverIcons = {
   live: divIcon({
@@ -104,6 +109,7 @@ function TrackingSession({ shipmentId, token, destination, onVersionChange, onEt
   const streamControllerRef = useRef<AbortController | null>(null);
   const [tilesUnavailable, setTilesUnavailable] = useState(false);
   const [snapshot, setSnapshot] = useState<TrackingSnapshot | null>(null);
+  const snapshotRef = useRef<TrackingSnapshot | null>(null);
   const [connection, setConnection] = useState("Đang kết nối");
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now);
@@ -138,6 +144,7 @@ function TrackingSession({ shipmentId, token, destination, onVersionChange, onEt
       pendingJourneyActionRef.current = null;
       journeyPointsRef.current = [];
       journeyLivePointRef.current = null;
+      snapshotRef.current = null;
       setSnapshot(null);
       setJourneyPoints([]);
       setJourneyLivePoint(null);
@@ -191,40 +198,57 @@ function TrackingSession({ shipmentId, token, destination, onVersionChange, onEt
     const controller = new AbortController();
     streamControllerRef.current = controller;
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let silenceTimer: ReturnType<typeof setTimeout> | undefined;
     let attempts = 0;
     async function connect() {
       if (controller.signal.aborted) return;
+      const attempt = new AbortController();
+      const signal = AbortSignal.any([controller.signal, attempt.signal]);
+      const resetSilenceTimer = () => {
+        clearTimeout(silenceTimer);
+        silenceTimer = setTimeout(() => attempt.abort(new DOMException("Tracking stream timed out", "TimeoutError")), STREAM_SILENCE_MS);
+      };
+      resetSilenceTimer();
       try {
         const response = await apiFetch(`/api/v1/shipments/${shipmentId}/tracking/stream`, {
           headers: { Authorization: `Bearer ${token.trim()}`, Accept: "text/event-stream" },
-          signal: controller.signal,
+          signal,
         });
+        signal.throwIfAborted();
         if ([401, 403, 404].includes(response.status)) {
           setConnection("Đã dừng");
           const body = await response.json().catch(() => null) as { message?: string } | null;
           setError(body?.message || `Không thể theo dõi vận đơn (HTTP ${response.status}).`);
           return;
         }
-        const complete = await readTrackingStream(response, (event, data) => {
-          if (controller.signal.aborted) return;
+        await readTrackingStream(response, (_event, data) => {
+          if (signal.aborted) return;
+          const previous = snapshotRef.current;
+          const next = reconcileTrackingSnapshot(previous, data);
           attempts = 0;
           setError("");
-          setConnection(event === "complete" ? "Đã kết thúc giao hàng" : "Đang nhận trực tiếp");
-          onJourneyLive(data.location);
-          setSnapshot(previous => reconcileTrackingSnapshot(previous, data));
-        });
-        if (complete || controller.signal.aborted) return;
+          setConnection(next.complete ? "Đã kết thúc giao hàng" : "Đang nhận trực tiếp");
+          if (next.location?.eventId !== previous?.location?.eventId) onJourneyLive(next.location);
+          snapshotRef.current = next;
+          setSnapshot(next);
+        }, { shipmentId, signal, onActivity: resetSilenceTimer });
+        signal.throwIfAborted();
+        if (snapshotRef.current?.complete) return;
         throw new Error("Kết nối bị gián đoạn");
       } catch (caught) {
-        if (controller.signal.aborted || (caught instanceof DOMException && caught.name === "AbortError")) return;
+        if (controller.signal.aborted || (!attempt.signal.aborted && caught instanceof DOMException && caught.name === "AbortError")) return;
         setConnection("Đang kết nối lại");
-        setError(caught instanceof Error ? caught.message : "Không thể kết nối tracking");
+        setError(attempt.signal.aborted ? "Mất tín hiệu theo dõi. Đang kết nối lại." :
+          caught instanceof Error ? caught.message : "Không thể kết nối tracking");
         retryTimer = setTimeout(() => void connect(), Math.min(15_000, 1000 * 2 ** attempts++));
+      } finally {
+        clearTimeout(silenceTimer);
+        attempt.abort();
       }
     }
     const initial = setTimeout(() => void connect(), 0);
     const clock = setInterval(() => setNow(Date.now()), 1000);
-    return () => { controller.abort(); clearTimeout(initial); clearTimeout(retryTimer); clearInterval(clock); };
+    return () => { controller.abort(); clearTimeout(initial); clearTimeout(retryTimer); clearTimeout(silenceTimer); clearInterval(clock); };
   }, [apiFetch, shipmentId, token]);
 
   const journeySessionRef = useRef(`${shipmentId}\u0000${token}`);
@@ -367,9 +391,11 @@ if (pending && !skipTailRefresh) {
   }, [apiFetch, shipmentId, token, journeyControllerKey]);
 
   const point = denied ? undefined : snapshot?.location;
+  const mode = externalProviderMode();
+  const providersEnabled = mode !== "disabled";
   const stale = !point || now - Date.parse(point.recordedAt) > 30_000;
   const destinationPoint = isCoordinates(destination.coordinates) ? destination.coordinates : undefined;
-  const planned = useDeliveryRoute(point, destinationPoint, snapshot?.complete ?? false);
+  const planned = useDeliveryRoute(point, destinationPoint, snapshot?.complete ?? false, token);
   const journeyPointIds = new Set(journeyPoints.map(item => item.eventId));
   const showLiveJourneyPoint = journeyLivePoint && !journeyHasMore && !journeyPointIds.has(journeyLivePoint.eventId) &&
     (!journeyPoints.length || !isEarlierJourneyPoint(journeyLivePoint, journeyPoints[journeyPoints.length - 1]));
@@ -400,11 +426,11 @@ if (pending && !skipTailRefresh) {
       onRetry={() => startJourneyAction({ type: "refresh" })}
       onRefresh={() => startJourneyAction({ type: "refresh" })}
       onLoadMore={() => startJourneyAction({ type: "more" })} />
-    {tilesUnavailable && <p className="session-notice" role="status">Không tải được nền bản đồ. Thông tin GPS, ETA và lịch sử vẫn được cập nhật.</p>}
+    {(!providersEnabled || tilesUnavailable) && <p className="session-notice" role="status">Không tải được nền bản đồ. Thông tin GPS, ETA và lịch sử vẫn được cập nhật.</p>}
     {point && <p className="tracking-coordinates">Tọa độ tài xế: {point.latitude.toFixed(6)}, {point.longitude.toFixed(6)}</p>}
-    {(point || displayedJourneyPoints.length > 0) && <MapContainer center={[point?.latitude ?? displayedJourneyPoints[0].latitude, point?.longitude ?? displayedJourneyPoints[0].longitude]} zoom={15} className="tracking-map" scrollWheelZoom={false}>
+    {(point || displayedJourneyPoints.length > 0) && <MapContainer center={[point?.latitude ?? displayedJourneyPoints[0].latitude, point?.longitude ?? displayedJourneyPoints[0].longitude]} zoom={15} {...(mode === "azure" ? { maxZoom: 18, zoomAnimation: false } : {})} className="tracking-map" scrollWheelZoom={false}>
       <MapResize/>
-      <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" eventHandlers={{ tileerror: () => setTilesUnavailable(true) }} />
+      <ProviderTileLayer token={token} onUnavailable={setTilesUnavailable} />
       {planned.route && <>
         <Polyline positions={planned.route.positions} pathOptions={{ color: "#fff", weight: 9, opacity: 0.9 }} interactive={false} />
         {/* Leaflet reads className when creating the SVG path, before pathOptions applies. */}

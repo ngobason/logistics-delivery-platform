@@ -5,9 +5,12 @@ COPY apps/frontend/package*.json ./
 RUN npm ci
 
 COPY apps/frontend/ ./
-RUN npm run build
+ARG VITE_EXTERNAL_PROVIDERS=enabled
+RUN case "$VITE_EXTERNAL_PROVIDERS" in enabled|disabled|azure) ;; *) exit 1 ;; esac && npm run build
 
-FROM nginx:1.27-alpine AS runtime
+FROM nginx:1.30.9-alpine AS runtime
+ARG VITE_EXTERNAL_PROVIDERS=enabled
+LABEL org.logistics-delivery.external-providers=$VITE_EXTERNAL_PROVIDERS
 
 COPY apps/frontend/nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/dist /usr/share/nginx/html

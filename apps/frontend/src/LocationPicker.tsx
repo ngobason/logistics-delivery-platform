@@ -4,13 +4,14 @@ import { divIcon, type Marker as LeafletMarker } from "leaflet";
 import {
   MapContainer,
   Marker,
-  TileLayer,
   useMap,
   useMapEvents,
 } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
 import { isCoordinates } from "./delivery-route";
 import { MapResize } from "./MapResize";
+import { externalProviderMode } from "./external-providers";
+import { ProviderTileLayer } from "./ProviderTileLayer";
 
 type Props = {
   latitude: number;
@@ -94,6 +95,9 @@ export default function LocationPicker({
   otherPosition,
 }: Props) {
   const apiFetch = useSessionFetch();
+  const mode = externalProviderMode();
+  const providersEnabled = mode !== "disabled";
+  const geocodingEnabled = mode === "enabled";
   const markerRef = useRef<LeafletMarker>(null);
   const [tilesUnavailable, setTilesUnavailable] = useState(false);
   const valid = isCoordinates({ latitude, longitude });
@@ -102,7 +106,7 @@ export default function LocationPicker({
   const [lookupError, setLookupError] = useState("");
 
   useEffect(() => {
-    if (manualAddress || disabled || !valid) return;
+    if (!geocodingEnabled || manualAddress || disabled || !valid) return;
 
     const controller = new AbortController();
 
@@ -172,29 +176,29 @@ export default function LocationPicker({
     manualAddress,
     disabled,
     valid,
+    geocodingEnabled,
   ]);
 
   const position: [number, number] = [latitude, longitude];
+  // Keep camera inputs in pickup/dropoff order when the active marker changes.
+  const swapCameraPoints = mode === "azure" && point === "dropoff" && validOther;
 
   return (
     <div className="location-picker">
-      {valid ? <MapContainer
+      {providersEnabled && (valid ? <MapContainer
         center={position}
         zoom={15}
+        {...(mode === "azure" ? { maxZoom: 18, zoomAnimation: false } : {})}
         scrollWheelZoom={false}
         className="location-picker-map"
       >
         <MapResize />
         <CenterPoint
-          latitude={latitude}
-          longitude={longitude}
-          otherPosition={validOther}
+          latitude={swapCameraPoints ? swapCameraPoints[0] : latitude}
+          longitude={swapCameraPoints ? swapCameraPoints[1] : longitude}
+          otherPosition={swapCameraPoints ? position : validOther}
         />
-        <TileLayer
-          attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-          eventHandlers={{ tileerror: () => setTilesUnavailable(true) }}
-        />
+        <ProviderTileLayer token={token} onUnavailable={setTilesUnavailable} />
 
         {!disabled && <MapClickHandler onChange={onChange} />}
 
@@ -228,15 +232,15 @@ export default function LocationPicker({
             title={point === "pickup" ? "Điểm giao hàng" : "Điểm lấy hàng"}
           />
         )}
-      </MapContainer> : <p role="status">Nhập tọa độ hợp lệ để hiển thị ghim trên bản đồ.</p>}
-      {tilesUnavailable && <p className="session-notice" role="status">Không tải được nền bản đồ. Bạn vẫn có thể nhập địa chỉ và tọa độ thủ công bên dưới.</p>}
+      </MapContainer> : <p role="status">Nhập tọa độ hợp lệ để hiển thị ghim trên bản đồ.</p>)}
+      {(!providersEnabled || tilesUnavailable) && <p className="session-notice" role="status">Không tải được nền bản đồ. Bạn vẫn có thể nhập địa chỉ và tọa độ thủ công bên dưới.</p>}
 
-      <p className="location-picker-hint">
+      {providersEnabled && <p className="location-picker-hint">
         Bấm lên bản đồ hoặc kéo ghim để chọn vị trí.
-      </p>
+      </p>}
 
       <p className="location-picker-status" role="status">
-        {lookingUp && !manualAddress && !disabled && valid
+        {!geocodingEnabled ? "Đang dùng địa chỉ nhập thủ công." : lookingUp && !manualAddress && !disabled && valid
           ? "Đang tìm địa chỉ..."
           : manualAddress ? "Đang dùng địa chỉ nhập thủ công." : lookupError || "Có thể nhập địa chỉ thủ công hoặc chọn vị trí trên bản đồ."}
       </p>

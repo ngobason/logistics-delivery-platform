@@ -53,7 +53,6 @@ services:
       REDIS_URL: redis://redis:6379
       LOGIN_HASH_CONCURRENCY: ${LOGIN_HASH_CONCURRENCY:-4}
       LOGIN_TRUSTED_PROXY_IP: ${LOGIN_TRUSTED_PROXY_IP:-}
-      BROWSER_SESSION_ORIGIN: ${BROWSER_SESSION_ORIGIN:-}
     ports:
       - "127.0.0.1:3000:3000"
     depends_on:

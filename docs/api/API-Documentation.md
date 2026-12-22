@@ -755,3 +755,17 @@ Theo phạm vi được người dùng duyệt, hai API đọc danh sách nhận
 `q` tối đa 100 ký tự Unicode, trim, không phân biệt hoa/thường và dấu tiếng Việt; thiếu/rỗng/khoảng trắng là không tìm. `%`, `_`, `\` là literal. Query lặp, object/mảng, ký tự điều khiển hoặc quá dài trả `400 INVALID_REQUEST`. `vehicleType` tùy chọn, trim, 1–50 ký tự, không chứa ký tự điều khiển; không bổ sung enum loại xe. Total được đếm sau lọc, trước limit/offset, thứ tự cũ giữ nguyên. Các tham số khác vẫn theo contract hiện có.
 
 Tìm kiếm là read-only, không tự phân công hoặc thay ETA. UI tải từng trang kết quả, bỏ phản hồi đã hủy; không đọc toàn bộ các trang tài xế khi khởi tạo. Không thêm database index/extension trong thay đổi này.
+
+## D2.5c.2 — Azure Maps presentation API
+
+Authoritative schemas are in [openapi.yaml](openapi.yaml). All three operations use an active account with existing Bearer JWT and one of CUSTOMER, DISPATCHER, DRIVER, ADMIN. These generic geographic operations receive no shipment identifier or protected shipment data.
+
+| Method and path | Request | Success |
+|---|---|---|
+| GET `/api/v1/maps/tiles/{z}/{x}/{y}` | Integer zoom 0–22; x/y 0 through 2^z−1; no query/body | PNG 256×256 |
+| GET `/api/v1/maps/attribution` | `zoom,west,south,east,north` exactly once, finite decimal bounds, max eight decimal places; positive extent, world longitude bounds if crossing antimeridian | `{copyrights: string[]}` |
+| POST `/api/v1/maps/route` | JSON `{origin:{latitude,longitude},destination:{latitude,longitude}}`; finite WGS84 numeric coordinates, no extras or query | `{positions:[[latitude,longitude],...],distanceMeters,durationSeconds}` |
+
+Every response is private, no-store. The client renders attribution text before showing Azure tiles. 400 `INVALID_REQUEST`, 401 `UNAUTHORIZED`, 403 `FORBIDDEN`, 404 `MAPS_ROUTE_NOT_FOUND` (empty valid route response), 429 `RATE_LIMITED` with Retry-After (actor/monthly), 502 `MAPS_PROVIDER_ERROR`, 503 `MAPS_UNAVAILABLE`, 504 `MAPS_TIMEOUT`. Unsupported Maps paths/methods return 404 `NOT_FOUND`. Upstream credential failures are provider errors; 401 is reserved for application authentication. Route output is a display hint independent of ETA, GPS history and shipment commands.
+
+Core sends Route Directions `2025-01-01` a GeoJSON request with `Content-Type: application/geo+json` and explicitly requests `routeOutputOptions: ["routePath"]`. The browser-facing request stays `application/json`. Core projects upstream positions to two-dimensional Leaflet pairs, dropping optional elevation. Ordered `MultiLineString` parts with identical horizontal endpoints join at that point. A disjoint path or a `RoutePath` with empty geometry returns `502 MAPS_PROVIDER_ERROR` and uses the route-unavailable UI fallback. The operator observed HTTP 200 with an empty FeatureCollection for one unroutable pair. Core maps that response to `404 MAPS_ROUTE_NOT_FOUND`. Upstream HTTP 404 remains a provider error. [Azure Route Directions](https://learn.microsoft.com/en-us/rest/api/maps/route/post-route-directions?view=rest-maps-2025-01-01) · [GeoJSON](https://www.rfc-editor.org/rfc/rfc7946#section-3.1.5).

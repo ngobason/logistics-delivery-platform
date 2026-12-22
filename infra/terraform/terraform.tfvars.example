@@ -1,0 +1,11 @@
+# Set the subscription ID privately through TF_VAR_subscription_id or an ignored tfvars file.
+# Supply admin_ssh_cidr separately. 192.0.2.1/32 is a documentation-only example.
+# Supply ubuntu_image_version from Azure CLI and admin_ssh_public_key from your .pub file separately.
+location             = "eastasia"
+vm_size              = "Standard_B4as_v2"
+os_disk_size_gib     = 64
+public_ip_dns_label  = "logistics-stage-d-example"
+enable_http_ingress  = false
+enable_https_ingress = false
+https_admin_only     = true
+admin_username       = "logisticsops"

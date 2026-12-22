@@ -1,0 +1,82 @@
+name: Azure application release
+
+on:
+  push:
+    tags: ['azure-v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: azure-ghcr-publish
+  cancel-in-progress: false
+
+jobs:
+  trusted-ref:
+    if: >-
+      github.repository == 'ngobason/logistics-delivery-platform' &&
+      github.ref_type == 'tag' && github.ref_protected &&
+      !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check protected tag and reviewed branch ancestry
+        shell: bash
+        run: |
+          [[ "$GITHUB_REF" =~ ^refs/tags/azure-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse "$GITHUB_REF^{commit}")" = "$GITHUB_SHA"
+          git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+
+  ci:
+    needs: trusted-ref
+    uses: ./.github/workflows/ci.yml
+
+  gps:
+    needs: trusted-ref
+    uses: ./.github/workflows/gps-checks.yml
+
+  ai-eta:
+    needs: trusted-ref
+    uses: ./.github/workflows/ai-eta-checks.yml
+
+  publish:
+    needs: [ci, gps, ai-eta]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: azure-ghcr-publication
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build and smoke-test the exact images to publish
+        run: |
+          bash infra/deploy/release-images.sh build
+          bash infra/deploy/release-images.sh smoke
+      - name: Publish three application images and record registry digests
+        shell: bash
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          export DOCKER_CONFIG
+          DOCKER_CONFIG="$(mktemp -d)"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -f "$DOCKER_CONFIG/config.json"; rmdir "$DOCKER_CONFIG"' EXIT
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          bash infra/deploy/release-images.sh publish "$RUNNER_TEMP/release-manifest.json"
+      - name: Upload only the release manifest
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-manifest-${{ github.sha }}
+          path: ${{ runner.temp }}/release-manifest.json
+          if-no-files-found: error
+          retention-days: 14

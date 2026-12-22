@@ -3,6 +3,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import LocationPicker from "./LocationPicker";
 import { normalizePromisedDeliveryAt } from "./shipment-date";
 import { Icon } from "./ui";
+import { externalProviderMode } from "./external-providers";
+import { isCoordinates } from "./delivery-route";
 type Props = {
   token: string;
   role: "CUSTOMER" | "DISPATCHER";
@@ -24,6 +26,11 @@ const initial = {
 };
 
 type FieldName = keyof typeof initial;
+type Point = "pickup" | "dropoff";
+function mapPosition(form: typeof initial, point: Point): [number, number] {
+  return [Number(form[`${point}Lat`] || "NaN"), Number(form[`${point}Lng`] || "NaN")];
+}
+const initialMapPositions = { pickup: mapPosition(initial, "pickup"), dropoff: mapPosition(initial, "dropoff") };
 type Errors = Partial<
   Record<FieldName | "promisedDeliveryAt" | "customerId", string>
 >;
@@ -37,6 +44,8 @@ export function CreateShipmentForm({
 }: Props) {
   const apiFetch = useSessionFetch();
   const [form, setForm] = useState(initial);
+  const azureMaps = externalProviderMode() === "azure";
+  const [mapPositions, setMapPositions] = useState(initialMapPositions);
   const [customerId, setCustomerId] = useState("");
   const [activePoint, setActivePoint] = useState<"pickup" | "dropoff">(
     "pickup",
@@ -61,6 +70,15 @@ export function CreateShipmentForm({
   } | null>(null);
   const [promisedDeliveryAt, setPromisedDeliveryAt] = useState("");
   const [touched, setTouched] = useState(false);
+  const otherPoint = activePoint === "pickup" ? "dropoff" : "pickup";
+  const [mapLat, mapLng] = azureMaps ? mapPositions[activePoint] : mapPosition(form, activePoint);
+
+  function commitMapPosition(point: Point, position: [number, number]) {
+    const [latitude, longitude] = position;
+    if (!azureMaps || !isCoordinates({ latitude, longitude })) return;
+    setMapPositions(previous => previous[point][0] === latitude && previous[point][1] === longitude
+      ? previous : { ...previous, [point]: position });
+  }
   const dirty =
     touched &&
     (customerId !== "" ||
@@ -99,11 +117,14 @@ export function CreateShipmentForm({
     const lngField = point === "pickup" ? "pickupLng" : "dropoffLng";
     const addressField =
       point === "pickup" ? "pickupAddress" : "dropoffAddress";
+    const lat = latitude.toFixed(6);
+    const lng = longitude.toFixed(6);
+    commitMapPosition(point, [Number(lat), Number(lng)]);
 
     setForm((f) => ({
       ...f,
-      [latField]: latitude.toFixed(6),
-      [lngField]: longitude.toFixed(6),
+      [latField]: lat,
+      [lngField]: lng,
       [addressField]: "",
     }));
 
@@ -314,6 +335,7 @@ export function CreateShipmentForm({
         text: `Đã tạo vận đơn ${data.trackingCode ?? ""}`,
       });
       setForm(initial);
+      setMapPositions(initialMapPositions);
       setCustomerId("");
       setTouched(false);
       setPromisedDeliveryAt("");
@@ -345,6 +367,7 @@ export function CreateShipmentForm({
       maxLength?: number;
       inputMode?: "numeric" | "decimal" | "tel";
       readOnly?: boolean;
+      onBlur?: () => void;
     } = {},
   ) => (
     <label className="form-field">
@@ -373,6 +396,7 @@ export function CreateShipmentForm({
     if (dirty && !window.confirm("Bạn muốn bỏ các thay đổi của vận đơn này?"))
       return;
     setForm(initial);
+    setMapPositions(initialMapPositions);
     setTouched(false);
     setCustomerId("");
     setPromisedDeliveryAt("");
@@ -502,18 +526,10 @@ export function CreateShipmentForm({
               </button>
             </div>
             <LocationPicker
-              latitude={Number(
-                (activePoint === "pickup" ? form.pickupLat : form.dropoffLat) || "NaN",
-              )}
-              longitude={Number(
-                (activePoint === "pickup" ? form.pickupLng : form.dropoffLng) || "NaN",
-              )}
+              latitude={mapLat}
+              longitude={mapLng}
               point={activePoint}
-              otherPosition={
-                activePoint === "pickup"
-                  ? [Number(form.dropoffLat || "NaN"), Number(form.dropoffLng || "NaN")]
-                  : [Number(form.pickupLat || "NaN"), Number(form.pickupLng || "NaN")]
-              }
+              otherPosition={azureMaps ? mapPositions[otherPoint] : mapPosition(form, otherPoint)}
               onChange={(lat, lng) => updateCoordinates(activePoint, lat, lng)}
               onAddressChange={
                 activePoint === "pickup"
@@ -529,18 +545,22 @@ export function CreateShipmentForm({
               <p>Nhập vĩ độ (−90 đến 90), kinh độ (−180 đến 180) khi bản đồ không khả dụng. Kiểm tra tọa độ trước khi tạo đơn.</p>
               <div>
                 {field("Vĩ độ điểm lấy", "pickupLat", "number", {
+                  onBlur: () => commitMapPosition("pickup", mapPosition(form, "pickup")),
                   step: "any",
                   min: -90, max: 90,
                 })}
                 {field("Kinh độ điểm lấy", "pickupLng", "number", {
+                  onBlur: () => commitMapPosition("pickup", mapPosition(form, "pickup")),
                   step: "any",
                   min: -180, max: 180,
                 })}
                 {field("Vĩ độ điểm giao", "dropoffLat", "number", {
+                  onBlur: () => commitMapPosition("dropoff", mapPosition(form, "dropoff")),
                   step: "any",
                   min: -90, max: 90,
                 })}
                 {field("Kinh độ điểm giao", "dropoffLng", "number", {
+                  onBlur: () => commitMapPosition("dropoff", mapPosition(form, "dropoff")),
                   step: "any",
                   min: -180, max: 180,
                 })}

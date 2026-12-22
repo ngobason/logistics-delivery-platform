@@ -2,6 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import LocationPicker from "./LocationPicker";
+import { mountAzureMapLayer } from "./azure-map-layer";
+
+vi.mock("./azure-map-layer", () => ({
+  mountAzureMapLayer: vi.fn((_map: unknown, _fetch: unknown, _token: string, unavailable: (value: boolean) => void) => {
+    unavailable(true);
+    return () => {};
+  }),
+}));
 
 vi.mock("react-leaflet", async () => {
   const React = await import("react");
@@ -47,6 +55,7 @@ describe("LocationPicker", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("không cho kết quả geocoding cũ ghi đè địa chỉ mới", async () => {
@@ -175,6 +184,36 @@ describe("LocationPicker", () => {
     expect(screen.getByText(/Không tải được nền bản đồ/)).toBeVisible();
     await act(async () => vi.advanceTimersByTimeAsync(1000));
     expect(screen.getByText(/Không thể tự tìm địa chỉ/)).toBeVisible();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("skips tiles and reverse geocoding in the restricted build", async () => {
+    vi.stubEnv("VITE_EXTERNAL_PROVIDERS", "disabled");
+    const fetchMock = vi.fn();
+    const changed = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LocationPicker latitude={10} longitude={106} token="fixture" manualAddress={false}
+      onChange={vi.fn()} onAddressChange={changed} />);
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(screen.queryByRole("button", { name: "Fail tiles" })).toBeNull();
+    expect(screen.getByText(/nhập địa chỉ và tọa độ thủ công/)).toBeVisible();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("uses the Azure map layer with manual addresses and no reverse-geocoding request", async () => {
+    vi.stubEnv("VITE_EXTERNAL_PROVIDERS", "azure");
+    const fetchMock = vi.fn();
+    const changed = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LocationPicker latitude={10} longitude={106} token="fixture" manualAddress={false}
+      onChange={vi.fn()} onAddressChange={changed} />);
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(mountAzureMapLayer).toHaveBeenCalledWith(expect.anything(), expect.any(Function), "fixture", expect.any(Function));
+    expect(screen.queryByRole("button", { name: "Fail tiles" })).toBeNull();
+    expect(screen.getByText(/nhập địa chỉ và tọa độ thủ công/)).toBeVisible();
+    expect(screen.getByText("Đang dùng địa chỉ nhập thủ công.")).toBeVisible();
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(changed).not.toHaveBeenCalled();
   });
 

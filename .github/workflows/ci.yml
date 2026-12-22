@@ -1,7 +1,11 @@
 name: CI
 
 on:
+  workflow_call:
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   core-api:
@@ -18,9 +22,12 @@ jobs:
         working-directory: apps/core-api
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -70,9 +77,12 @@ jobs:
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -133,9 +143,12 @@ jobs:
         working-directory: apps/frontend
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
           cache: npm
@@ -148,3 +161,34 @@ jobs:
         run: npm test
       - name: Build
         run: npm run build
+
+  release-candidate:
+    name: Release candidate checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install the managed runtime Docker Compose version
+        shell: bash
+        run: |
+          compose_bin=$(mktemp)
+          trap 'rm -f "$compose_bin"' EXIT
+          curl --fail --silent --show-error --location --retry 3 --output "$compose_bin" \
+            https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64
+          printf '%s  %s\n' cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359 "$compose_bin" | sha256sum --check
+          plugin_dir="${DOCKER_CONFIG:-$HOME/.docker}/cli-plugins"
+          install -d "$plugin_dir"
+          install -m 0755 "$compose_bin" "$plugin_dir/docker-compose"
+          docker compose version
+          test "$(docker compose version --short)" = 5.8.1
+      - name: Validate cloud Compose and deployment recovery
+        run: |
+          python3 -B infra/deploy/release-checks.py
+          python3 -B -m unittest discover -s infra/deploy -v
+      - name: Build and smoke-test the candidate images
+        run: |
+          bash infra/deploy/release-images.sh build
+          bash infra/deploy/release-images.sh smoke

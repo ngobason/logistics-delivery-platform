@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { request } from "node:http";
 import test from "node:test";
 import express from "express";
 import jwt, { type JwtPayload } from "jsonwebtoken";
@@ -10,8 +11,32 @@ import { serveLogin } from "./helpers/login-http";
 const userId = "00000000-0000-4000-8000-000000000001";
 const secret = "fixture-only-session-secret-for-testing";
 
-for (const publicOrigin of [undefined, "https://logistics.example.invalid"]) {
-  test(`browser session restoration and logout (${publicOrigin ?? "loopback HTTP"})`, async t => {
+// Send the Host header exactly as the HTTPS ingress does. Fetch sets it from the socket URL.
+function post(url: string, headers: Record<string, string>, body?: string) {
+  return new Promise<Response>((resolve, reject) => {
+    const req = request(url, { method: "POST", headers }, res => {
+      const responseHeaders = new Headers();
+      for (const [name, values] of Object.entries(res.headers)) {
+        if (values === undefined) continue;
+        for (const value of Array.isArray(values) ? values : [values]) responseHeaders.append(name, value);
+      }
+      res.setEncoding("utf8");
+      let data = "";
+      res.on("data", chunk => { data += chunk; });
+      res.on("error", reject);
+      res.on("end", () => resolve(new Response(data || null, { status: res.statusCode, headers: responseHeaders })));
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+for (const { label, host, publicOrigin } of [
+  { label: "loopback HTTP" },
+  { label: "canonical Cloud HTTPS Host", host: "logistics.example.invalid" },
+  { label: "explicit HTTPS origin override", host: "internal.example.invalid", publicOrigin: "https://logistics.example.invalid" },
+]) {
+  test(`browser session restoration and logout (${label})`, async t => {
     let active = true, role = "CUSTOMER", unavailable = false;
     const records = new Map<string, string>();
     const db = { query: async () => ({ rows: active ? [{ id: userId, full_name: "Fixture", role,
@@ -27,12 +52,12 @@ for (const publicOrigin of [undefined, "https://logistics.example.invalid"]) {
       db, readSecret: () => secret, admit: async () => 0, verify: async () => true, browserSessions: sessions,
     }));
     const api = await serveLogin(t, router);
-    const headers = { Origin: publicOrigin ?? api.base, "X-Browser-Session": "1", "Sec-Fetch-Site": "same-origin" };
-    const login = () => api.post({ email: "fixture@example.invalid", password: "fixture-password" }, headers);
+    const headers = { Origin: publicOrigin ?? (host ? `https://${host}` : api.base),
+      ...(host ? { Host: host } : {}), "X-Browser-Session": "1", "Sec-Fetch-Site": "same-origin" };
+    const login = () => post(`${api.base}/api/v1/auth/login`, { ...headers, "Content-Type": "application/json" },
+      JSON.stringify({ email: "fixture@example.invalid", password: "fixture-password" }));
     const call = (action: "session" | "logout", cookie: string, override?: Record<string, string>) =>
-      fetch(`${api.base}/api/v1/auth/${action}`, {
-        method: "POST", headers: { ...headers, Cookie: cookie, ...override },
-      });
+      post(`${api.base}/api/v1/auth/${action}`, { ...headers, Cookie: cookie, ...override });
 
     const first = await login();
     assert.equal(first.status, 200);
@@ -40,18 +65,20 @@ for (const publicOrigin of [undefined, "https://logistics.example.invalid"]) {
     assert.match(setCookie, /HttpOnly/);
     assert.match(setCookie, /SameSite=Strict/);
     assert.match(setCookie, /Max-Age=\d+/);
-    if (publicOrigin) assert.match(setCookie, /^__Host-logistics_session=.*; Path=\/;.*Secure/);
+    if (host) assert.match(setCookie, /^__Host-logistics_session=.*; Path=\/;.*Secure/);
     else assert.match(setCookie, /^logistics_local_session=.*; Path=\/api\/v1\/auth;/);
-    assert.equal(setCookie.includes("; Secure"), Boolean(publicOrigin));
+    assert.equal(setCookie.includes("; Secure"), Boolean(host));
     assert.doesNotMatch(setCookie, /Domain=|fixture/);
     const cookie = setCookie.split(";")[0];
     const [key] = records.keys();
     assert.ok(!key.includes(cookie.split("=")[1]));
     assert.deepEqual(Object.keys(JSON.parse(records.get(key)!)).sort(), ["issuedAt", "userId"]);
-    const original = jwt.decode(first.body.accessToken) as JwtPayload;
+    const original = jwt.decode((await first.json()).accessToken) as JwtPayload;
     assert.equal(original.exp! - original.iat!, 1800);
 
-    const crossSite = await call("logout", cookie, { Origin: "https://other.example.invalid" });
+    const crossSite = await call("logout", cookie, {
+      Origin: "https://other.example.invalid", "X-Forwarded-Host": "other.example.invalid", "X-Forwarded-Proto": "https",
+    });
     assert.equal(crossSite.status, 403);
     assert.equal(crossSite.headers.get("cache-control"), "no-store");
     assert.equal((await call("session", cookie, { "Sec-Fetch-Site": "same-site" })).status, 403);

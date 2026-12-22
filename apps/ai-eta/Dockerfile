@@ -7,7 +7,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY requirements-inference.txt ./requirements-inference.txt
-RUN python -m pip install --no-cache-dir --requirement requirements-inference.txt \
+RUN python -m pip install --no-cache-dir --no-deps 'pip==26.3.1' \
+    && python -m pip install --no-cache-dir --requirement requirements-inference.txt \
     && adduser --system --uid 10001 --group app
 
 COPY inference/ ./inference/

@@ -5,7 +5,7 @@ info:
   description: >-
     REST API contract for Core Shipment, Dispatch, Status, History
     (UC01-UC03, UC06-UC07), GPS Ingestion / Live Tracking (UC04-UC05),
-    and optional reverse geocoding.
+    optional reverse geocoding, and authenticated Azure Maps rendering and reference routing.
 servers:
 - url: http://localhost:3000
   description: Local Core API development server
@@ -30,6 +30,8 @@ tags:
   description: Available driver listing and nearby driver lookup
 - name: Geocoding
   description: Optional address lookup for shipment entry
+- name: Maps
+  description: Optional same-origin Azure Maps presentation services
 paths:
   /api/v1/auth/login:
     post:
@@ -1156,10 +1158,167 @@ paths:
               examples:
                 GEOCODE_TIMEOUT:
                   value: {code: GEOCODE_TIMEOUT, message: Geocoding request timed out}
+  /api/v1/maps/tiles/{z}/{x}/{y}:
+    get:
+      tags: [Maps]
+      operationId: getMapTile
+      summary: Retrieve a 256-pixel road raster tile
+      description: >-
+        Requires a valid Bearer JWT and active CUSTOMER, DISPATCHER, DRIVER or ADMIN account.
+        Only the fixed Azure Maps road tileset is available. Tile indices are canonical
+        decimal integers; no leading zeroes except zero itself. No query parameters or request body
+        are accepted. x and y must each be in 0..(2^z-1). All responses are private, no-store.
+        The client must display current viewport attribution when displaying tiles.
+      parameters:
+      - name: z
+        in: path
+        required: true
+        schema: {type: integer, minimum: 0, maximum: 22}
+      - name: x
+        in: path
+        required: true
+        schema: {type: integer, minimum: 0, maximum: 4194303}
+      - name: y
+        in: path
+        required: true
+        schema: {type: integer, minimum: 0, maximum: 4194303}
+      responses:
+        '200':
+          description: PNG road tile
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            image/png:
+              schema: {type: string, format: binary}
+        '400': {$ref: '#/components/responses/MapsInvalidRequest'}
+        '401': {$ref: '#/components/responses/MapsUnauthorized'}
+        '403': {$ref: '#/components/responses/MapsForbidden'}
+        '429': {$ref: '#/components/responses/MapsRateLimited'}
+        '502': {$ref: '#/components/responses/MapsProviderError'}
+        '503': {$ref: '#/components/responses/MapsUnavailable'}
+        '504': {$ref: '#/components/responses/MapsTimeout'}
+  /api/v1/maps/attribution:
+    get:
+      tags: [Maps]
+      operationId: getMapAttribution
+      summary: Obtain road tile copyright attribution for the visible viewport
+      description: >-
+        Requires an active CUSTOMER, DISPATCHER, DRIVER or ADMIN with Bearer JWT.
+        Supply every query parameter exactly once, with no additional parameters or request body.
+        Bounds are WGS84 decimal values (up to eight fractional digits) in west, south, east, north
+        order and must have positive extent.
+        An antimeridian-spanning viewport uses the full longitude range.
+        Treat returned attribution entries as display data; render their copyright text
+        without executing supplied markup. All responses are private, no-store.
+      parameters:
+      - name: zoom
+        in: query
+        required: true
+        schema: {type: integer, minimum: 0, maximum: 22}
+      - name: west
+        in: query
+        required: true
+        schema: {type: number, minimum: -180, maximum: 180}
+      - name: south
+        in: query
+        required: true
+        schema: {type: number, minimum: -90, maximum: 90}
+      - name: east
+        in: query
+        required: true
+        schema: {type: number, minimum: -180, maximum: 180}
+      - name: north
+        in: query
+        required: true
+        schema: {type: number, minimum: -90, maximum: 90}
+      responses:
+        '200':
+          description: Required copyright attribution entries
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [copyrights]
+                additionalProperties: false
+                properties:
+                  copyrights:
+                    type: array
+                    minItems: 1
+                    maxItems: 32
+                    items: {type: string, minLength: 1, maxLength: 1024}
+        '400': {$ref: '#/components/responses/MapsInvalidRequest'}
+        '401': {$ref: '#/components/responses/MapsUnauthorized'}
+        '403': {$ref: '#/components/responses/MapsForbidden'}
+        '429': {$ref: '#/components/responses/MapsRateLimited'}
+        '502': {$ref: '#/components/responses/MapsProviderError'}
+        '503': {$ref: '#/components/responses/MapsUnavailable'}
+        '504': {$ref: '#/components/responses/MapsTimeout'}
+  /api/v1/maps/route:
+    post:
+      tags: [Maps]
+      operationId: getReferenceRoute
+      summary: Calculate a reference driving route between two coordinates
+      description: >-
+        Requires an active CUSTOMER, DISPATCHER, DRIVER or ADMIN with Bearer JWT.
+        Only the two supplied coordinates are accepted (JSON body up to 4 KiB), with no query parameters.
+        This presentation-only operation receives no shipment ID and reads no shipment data.
+        It uses one driving route without live traffic and has no effect on shipment ETA or GPS history.
+        All responses are private, no-store.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [origin, destination]
+              additionalProperties: false
+              properties:
+                origin: {$ref: '#/components/schemas/MapsCoordinates'}
+                destination: {$ref: '#/components/schemas/MapsCoordinates'}
+      responses:
+        '200':
+          description: Reference route in Leaflet latitude-longitude order
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [positions, distanceMeters, durationSeconds]
+                properties:
+                  positions:
+                    type: array
+                    minItems: 2
+                    maxItems: 20000
+                    items:
+                      type: array
+                      minItems: 2
+                      maxItems: 2
+                      items: {type: number}
+                      description: Latitude then longitude, constrained to WGS84.
+                  distanceMeters: {type: number, minimum: 0}
+                  durationSeconds: {type: number, minimum: 0}
+        '400': {$ref: '#/components/responses/MapsInvalidRequest'}
+        '401': {$ref: '#/components/responses/MapsUnauthorized'}
+        '403': {$ref: '#/components/responses/MapsForbidden'}
+        '404':
+          description: No reference route available (MAPS_ROUTE_NOT_FOUND).
+          headers:
+            Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+        '429': {$ref: '#/components/responses/MapsRateLimited'}
+        '502': {$ref: '#/components/responses/MapsProviderError'}
+        '503': {$ref: '#/components/responses/MapsUnavailable'}
+        '504': {$ref: '#/components/responses/MapsTimeout'}
 components:
   headers:
     GeocodingNoStore:
-      description: Cache policy for every delivered geocoding response
+      description: Cache policy for every delivered geocoding or Maps response
       required: true
       schema: {type: string, enum: ['private, no-store']}
     GeocodingRetryAfter:
@@ -1200,6 +1359,58 @@ components:
         minLength: 1
         maxLength: 128
   responses:
+    MapsInvalidRequest:
+      description: Invalid Maps path, query or JSON body (INVALID_REQUEST).
+      headers:
+        Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    MapsUnauthorized:
+      description: Missing or invalid application authentication or inactive account (UNAUTHORIZED).
+      headers:
+        Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    MapsForbidden:
+      description: Account role is outside the four authorized application roles (FORBIDDEN).
+      headers:
+        Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    MapsRateLimited:
+      description: Actor rate limit or UTC monthly upstream budget exhausted (RATE_LIMITED).
+      headers:
+        Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+        Retry-After:
+          required: true
+          schema: {type: integer, minimum: 1}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    MapsProviderError:
+      description: Upstream failure, including authentication, unexpected status or malformed response (MAPS_PROVIDER_ERROR).
+      headers:
+        Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    MapsUnavailable:
+      description: Provider disabled, invalid configuration, overloaded, stopping or dependency unavailable (MAPS_UNAVAILABLE).
+      headers:
+        Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+    MapsTimeout:
+      description: Request or upstream deadline expired (MAPS_TIMEOUT).
+      headers:
+        Cache-Control: {$ref: '#/components/headers/GeocodingNoStore'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
     BrowserSessionUnavailable:
       description: Authentication dependencies temporarily unavailable
       content:
@@ -1334,6 +1545,13 @@ components:
             code: SERVICE_UNAVAILABLE
             message: Tracking dependency unavailable; retry with the same event IDs
   schemas:
+    MapsCoordinates:
+      type: object
+      required: [latitude, longitude]
+      additionalProperties: false
+      properties:
+        latitude: {type: number, minimum: -90, maximum: 90}
+        longitude: {type: number, minimum: -180, maximum: 180}
     SessionAccess:
       type: object
       required: [accessToken, tokenType, expiresIn, user]

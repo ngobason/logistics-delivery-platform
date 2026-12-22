@@ -14,9 +14,10 @@ type SnapshotEta = { estimatedDeliveryAt: string; etaSource: "rule" | "ai"; etaO
 type Snapshot = Partial<SnapshotEta> & { currentStatus: string; version: number; complete: boolean; location: typeof location };
 type TrackingWindow = Window & { pushTracking: (change: Partial<Snapshot>) => void };
 
-async function openTracking(page: Page, options: { fail?: boolean; missingDestination?: boolean; journeyPaging?: boolean; initialEta?: SnapshotEta } = {}) {
+async function openTracking(page: Page, options: { fail?: boolean; missingDestination?: boolean; journeyPaging?: boolean; initialEta?: SnapshotEta; azure?: boolean; mapFail?: boolean } = {}) {
   await page.clock.install({ time: new Date(location.recordedAt) });
   const requests: string[] = [];
+  const mapsRequests: string[] = [];
   const journeyRequests: { limit: string | null; cursor: string | null }[] = [];
   const errors: string[] = [];
   const detail = { ...shipment, ...options.initialEta,
@@ -37,6 +38,25 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
     const path = url.pathname;
     const offset = Number(url.searchParams.get("offset") ?? 0);
 
+    if (path.startsWith("/api/v1/maps/") && options.azure) {
+      mapsRequests.push(url.pathname + url.search);
+      if (route.request().headers().authorization !== "Bearer mock.route.token") return route.fulfill({ status: 401 });
+      if (path === "/api/v1/maps/route") {
+        requests.push(path);
+        if (options.fail) return route.fulfill({ status: 503 });
+        const { origin, destination } = route.request().postDataJSON();
+        return route.fulfill({ json: {
+          positions: [[origin.latitude, origin.longitude], [origin.latitude, destination.longitude],
+            [destination.latitude, destination.longitude]], distanceMeters: 4500, durationSeconds: 720,
+        } });
+      }
+      if (options.mapFail) return route.fulfill({ status: 503 });
+      if (path === "/api/v1/maps/attribution") {
+        return route.fulfill({ json: { copyrights: [`<a>&copy; Maps fixture Z${url.searchParams.get("zoom")}</a>`] } });
+      }
+      return route.fulfill({ contentType: "image/png", body: Buffer.from(
+        "iVBORw0KGgoAAAANSUhEUgAAAQAAAAEACAAAAAB5Gfe6AAAAVElEQVR42u3BAQEAAACAkP6v7ggKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAGAEPAAEccgnDAAAAAElFTkSuQmCC", "base64") });
+    }
     if (path === "/api/v1/auth/session") return route.fulfill({ status: 401, json: {} });
     if (path === "/api/v1/notifications") return route.fulfill({ json: { data: [], unreadCount: 0 } });
     if (path === "/api/v1/auth/login") {
@@ -113,8 +133,70 @@ async function openTracking(page: Page, options: { fail?: boolean; missingDestin
   await page.getByRole("button", { name: "Đăng nhập", exact: true }).click();
   await page.getByRole("button", { name: "Xem", exact: true }).click();
   await expect(page.getByRole("button", { name: "Vị trí tài xế" })).toBeVisible();
-  return { requests, journeyRequests, errors, options, detail };
+  return { requests, mapsRequests, journeyRequests, errors, options, detail };
 }
+
+test("Azure Maps uses authenticated raster tiles and attribution in both Leaflet views", async ({ page }) => {
+  test.skip(process.env.MAPS_BROWSER_FIXTURE !== "1", "Run the isolated Azure Maps browser configuration");
+  const external: string[] = [];
+  const geocoding: string[] = [];
+  const consoleErrors: string[] = [];
+  page.on("console", message => {
+    if (message.type() === "error" && /TypeError|ReferenceError|Uncaught/.test(message.text())) consoleErrors.push(message.text());
+  });
+  page.on("request", request => {
+    if (request.url().startsWith("https://")) external.push(request.url());
+    if (request.url().includes("/api/v1/geocode/")) geocoding.push(request.url());
+  });
+  await page.route("https://**/*", route => route.abort());
+  const options = { azure: true, journeyPaging: true, mapFail: false };
+  const { mapsRequests, requests, errors } = await openTracking(page, options);
+  const trackingMap = page.locator(".tracking-map");
+  const attribution = trackingMap.locator(".leaflet-control-attribution");
+  await expect(trackingMap.locator("img.leaflet-tile-loaded[src^='blob:']").first()).toBeVisible();
+  await expect(attribution).toContainText("© Maps fixture Z");
+  await expect(page.locator(".planned-route")).toBeVisible();
+  expect(requests).toEqual(["/api/v1/maps/route"]);
+  await page.getByRole("button", { name: "Tải thêm điểm" }).click();
+  await expect(page.locator(".gps-journey-line")).toBeVisible();
+  const oldAttribution = await attribution.textContent();
+  await trackingMap.locator(".leaflet-control-zoom-in").click();
+  await expect.poll(() => attribution.textContent()).not.toBe(oldAttribution);
+  await expect(trackingMap.locator("img.leaflet-tile-loaded[src^='blob:']").first()).toBeVisible();
+  expect(mapsRequests.filter(path => path.startsWith("/api/v1/maps/attribution?")).length).toBeGreaterThan(1);
+
+  options.mapFail = true;
+  await trackingMap.locator(".leaflet-control-zoom-out").click();
+  await expect(page.getByText(/Không tải được nền bản đồ/)).toBeVisible();
+  await expect(page.locator(".gps-journey-line")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Vị trí tài xế" })).toBeVisible();
+  await expect(page.locator(".planned-route")).toBeVisible();
+
+  options.mapFail = false;
+  await page.getByRole("link", { name: "Tạo vận đơn" }).click();
+  const picker = page.locator(".location-picker-map");
+  await expect(picker.locator("img.leaflet-tile-loaded[src^='blob:']").first()).toBeVisible();
+  await expect(picker.locator(".leaflet-control-attribution")).toContainText("© Maps fixture Z");
+  const latitude = page.getByLabel(/Vĩ độ điểm lấy/);
+  const startLatitude = await latitude.inputValue();
+  await picker.click({ position: { x: 80, y: 90 } });
+  await expect.poll(() => latitude.inputValue()).not.toBe(startLatitude);
+  const clickedLatitude = await latitude.inputValue();
+  const marker = picker.locator("[title='Điểm lấy hàng']");
+  const box = await marker.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box!.x + box!.width / 2 + 30, box!.y + box!.height / 2 + 35, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(() => latitude.inputValue()).not.toBe(clickedLatitude);
+  await page.getByLabel(/Địa chỉ lấy hàng/).fill("Địa chỉ nhập thủ công");
+  await expect(page.getByLabel(/Địa chỉ lấy hàng/)).toHaveValue("Địa chỉ nhập thủ công");
+  expect(geocoding).toEqual([]);
+  expect(external).toEqual([]);
+  expect(errors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
+});
 
 test("road geometry, destination pin and distance display; GPS reroutes are throttled and stop on completion", async ({ page }, testInfo) => {
   const { requests, errors } = await openTracking(page);

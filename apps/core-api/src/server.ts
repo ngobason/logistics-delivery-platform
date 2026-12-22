@@ -20,9 +20,11 @@ import { createLoginLimiter } from "./login-limiter";
 import { createAccountRouter } from "./account";
 import { createBrowserSessions, createRedisBrowserSessionStore } from "./browser-session";
 import { notificationInboxRouter } from "./notification-inbox-routes";
+import { createMapsRuntime } from "./maps-render";
 
 export const app = express();
 const geocoding = createGeocodingRuntime();
+const maps = createMapsRuntime();
 const aiEta = createAiEtaShadow();
 export const readAiEtaShadowDiagnostics = aiEta.diagnostics;
 const loginLimiter = createLoginLimiter(process.env.REDIS_URL);
@@ -41,6 +43,7 @@ app.use(createLoginRouter({ db: loginPool, admit: loginLimiter.admit, browserSes
 app.use(createAccountRouter({ db: loginPool, readSecret: () => process.env.JWT_SECRET,
   admitPassword: accountLimiter.admit, concurrency: process.env.LOGIN_HASH_CONCURRENCY,
   trustedProxy: process.env.LOGIN_TRUSTED_PROXY_IP }));
+app.use("/api/v1/maps", maps.router);
 app.use(express.json());
 app.use(notificationInboxRouter);
 app.use(shipmentsRouter);
@@ -72,8 +75,8 @@ app.get("/health/db", async (_req, res) => {
       service: "postgres",
       database: result.rows[0].database_name,
     });
-  } catch (error) {
-    console.error("Database connection failed:", error);
+  } catch {
+    console.error("Database connection failed");
 
     res.status(503).json({
       status: "error",
@@ -104,6 +107,7 @@ if (require.main === module) {
     if (shuttingDown) return;
     shuttingDown = true;
     void startCleanup("ai-eta-shadow", aiEta.close); // Stop admission before asynchronous HTTP/resource cleanup.
+    void startCleanup("maps-runtime", maps.close);
 
     const geocodingCleanup = startCleanup("geocoding-runtime", () => geocoding.close());
     void startCleanup("geocoding-observer", async () => {

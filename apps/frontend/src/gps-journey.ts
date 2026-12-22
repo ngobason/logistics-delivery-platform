@@ -1,5 +1,5 @@
-import type { LocationPoint } from "./tracking-stream";
-import type { ProtectedFetch } from "./auth-session";
+import type { LocationPoint } from "./tracking-stream.js";
+import type { ProtectedFetch } from "./protected-fetch.js";
 
 export type GpsJourneyPoint = LocationPoint & { heading?: number | null };
 export type GpsJourneyPage = {
@@ -22,7 +22,7 @@ export function gpsJourneyPositions(points: GpsJourneyPoint[]): [number, number]
   return points.map(point => [point.latitude, point.longitude]);
 }
 
-function isGpsJourneyPoint(value: unknown, shipmentId: string): value is GpsJourneyPoint {
+export function isGpsJourneyPoint(value: unknown, shipmentId: string): value is GpsJourneyPoint {
   if (!value || typeof value !== "object") return false;
   const point = value as Partial<GpsJourneyPoint>;
   const validTime = (time: unknown) => typeof time === "string" && Number.isFinite(Date.parse(time));

@@ -127,13 +127,21 @@ function Workspace({
   const [detailRevision, setDetailRevision] = useState(0);
   const [syncAttempt, setSyncAttempt] = useState(0);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const queue = useDispatchData(token, operations);
+  const reloadQueue = queue.reload;
+  const detailRequestRef = useRef<AbortController | null>(null);
+  const detailRefreshRef = useRef<AbortController | null>(null);
   const loseDetailAccess = useCallback((message: string) => {
+    detailRequestRef.current?.abort();
+    detailRefreshRef.current?.abort();
     setTrackingTarget(null);
     setSyncError(null);
     setDetail(null);
+    setDetailLoading(false);
     setDetailError(message);
-  }, [setDetail, setDetailError, setSyncError, setTrackingTarget]);
-  const queue = useDispatchData(token, operations);
+    refreshLists();
+    if (operations) reloadQueue();
+  }, [setDetail, setTrackingTarget, setSyncError, setDetailError, setDetailLoading, refreshLists, operations, reloadQueue]);
   const allQuery = `limit=${PAGE_SIZE}&offset=0`;
   const activeQuery = `limit=${PAGE_SIZE}&offset=${offset}${statusFilter === "ALL" ? "" : `&status=${statusFilter}`}${searchQuery ? `&q=${encodeURIComponent(searchQuery)}` : ""}${user.role === "DISPATCHER" ? "&sort=latest-status-event" : ""}`;
   const overview = useShipmentPage(allQuery, operations, revision);
@@ -204,6 +212,7 @@ function Workspace({
   useEffect(() => {
     if (!detailId) return;
     const request = new AbortController();
+    detailRequestRef.current = request;
     async function load() {
       await Promise.resolve();
       if (request.signal.aborted) return;
@@ -216,6 +225,11 @@ function Workspace({
         const response = await apiFetch(`/api/v1/shipments/${detailId}`, {
           signal: request.signal,
         });
+        if ([403, 404].includes(response.status)) {
+          const message = await getApiError(response);
+          if (!request.signal.aborted) loseDetailAccess(message);
+          return;
+        }
         if (!response.ok) throw new Error(await getApiError(response));
         const shipment = (await response.json()) as Shipment;
         if (!request.signal.aborted) setDetail(shipment);
@@ -230,12 +244,13 @@ function Workspace({
     }
     void load();
     return () => request.abort();
-  }, [apiFetch, detailId, detailRevision, setDetail]);
+  }, [apiFetch, detailId, detailRevision, setDetail, loseDetailAccess]);
   const etaRefresh = trackingTarget?.terminal ? 0 : trackingEtaRevision;
   useEffect(() => {
     if (!detailId || trackingTarget?.id !== detailId) return;
     const { version: targetVersion, terminal } = trackingTarget;
     const request = new AbortController();
+    detailRefreshRef.current = request;
     const retryDelays = [500, 1500];
     let retries = 0;
     let timer: ReturnType<typeof setTimeout>;

@@ -385,11 +385,8 @@ export async function runPublisher(
         const channel = await broker.connect();
         const count = await publishBatch(database, channel, config);
         await sleep(count ? 0 : config.pollIntervalMs);
-      } catch (error) {
-        console.error(
-          "Outbox publisher cycle failed:",
-          error instanceof Error ? error.message : String(error)
-        );
+      } catch {
+        console.error("Outbox publisher cycle failed");
         await broker.disconnect();
         if (!stopping) await sleep(config.pollIntervalMs);
       }
@@ -403,11 +400,8 @@ export async function runPublisher(
 }
 
 if (require.main === module) {
-  runPublisher().catch((error) => {
-    console.error(
-      "Outbox publisher stopped:",
-      error instanceof Error ? error.message : String(error)
-    );
+  runPublisher().catch(() => {
+    console.error("Outbox publisher stopped");
     process.exitCode = 1;
   });
 }

@@ -1,5 +1,5 @@
 import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { EtaDisplay } from "./EtaDisplay";
 import { readTrackingStream, reconcileTrackingSnapshot, type TrackingSnapshot } from "./tracking-stream";
 
@@ -15,7 +15,7 @@ it("SSE parsing and reconciliation replace source/ETA/observation atomically, in
   const view = render(<span />);
   for (const frame of [initial, { ...initial, etaSource: "rule" as const },
     { ...initial, estimatedDeliveryAt: null, etaSource: "unavailable" as const, etaObservedAt: null }]) {
-    const response = new Response(`event: snapshot\ndata: ${JSON.stringify(frame)}\n\n`);
+    const response = new Response(`event: snapshot\ndata: ${JSON.stringify(frame)}\n\n`, { headers: { "Content-Type": "text/event-stream" } });
     await readTrackingStream(response, (_event, data) => {
       current = reconcileTrackingSnapshot(current, data);
       view.rerender(<EtaDisplay {...current} now={at} />);
@@ -46,4 +46,31 @@ it("assignment/new-version transitions replace metadata; terminal state cannot b
     estimatedDeliveryAt: initial.estimatedDeliveryAt, etaSource: "ai" });
   expect(terminal.estimatedDeliveryAt).toBeNull(); expect(terminal.etaObservedAt).toBeNull();
   expect(reconcileTrackingSnapshot(terminal, initial)).toEqual(terminal);
+});
+
+it.each(["{", JSON.stringify({ ...initial, location: { ...initial.location, latitude: "wrong" } })])(
+  "rejects malformed SSE payload and cancels the reader (%s)", async payload => {
+    const cancel = vi.fn();
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const response = new Response(new ReadableStream({
+      start(controller) { stream = controller; controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${payload}\n\n`)); },
+      cancel,
+    }), { headers: { "Content-Type": "text/event-stream" } });
+    const receive = vi.fn(() => stream.close());
+    await expect(readTrackingStream(response, receive)).rejects.toThrow();
+    expect(receive).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+
+it("rejects a successful non-SSE response", async () => {
+  const receive = vi.fn();
+  await expect(readTrackingStream(Response.json(initial), receive)).rejects.toThrow();
+  expect(receive).not.toHaveBeenCalled();
+});
+
+it("rejects a complete event for an active shipment", async () => {
+  const receive = vi.fn();
+  await expect(readTrackingStream(new Response(`event: complete\ndata: ${JSON.stringify(initial)}\n\n`,
+    { headers: { "Content-Type": "text/event-stream" } }), receive)).rejects.toThrow();
+  expect(receive).not.toHaveBeenCalled();
 });

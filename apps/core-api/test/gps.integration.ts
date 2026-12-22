@@ -78,9 +78,9 @@ async function runGps(t: import("node:test").TestContext, probe?: Awaited<Return
   });
   let worker: ChildProcess | undefined;
   let workerOutput = "";
-  const startWorker = () => {
+  const startWorker = (overrides: NodeJS.ProcessEnv = {}) => {
     worker = spawn(process.execPath, ["--import", "tsx", "src/gps-worker.ts"], {
-      cwd: resolve(__dirname, ".."), env: process.env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+      cwd: resolve(__dirname, ".."), env: { ...process.env, ...overrides }, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
     });
     worker.stdout?.on("data", value => { workerOutput = (workerOutput + value).slice(-5000); });
     worker.stderr?.on("data", value => { workerOutput = (workerOutput + value).slice(-5000); });
@@ -180,6 +180,17 @@ async function runGps(t: import("node:test").TestContext, probe?: Awaited<Return
       assert.equal((await request(path + "/stream", customerId)).status, 401);
     } finally { await pool.query("UPDATE users SET is_active=TRUE WHERE id=$1", [customerId]); }
     assert.match((await request(path, customerId)).headers.get("cache-control")!, /private, no-store/);
+  });
+  await t.test("GPS worker startup database errors do not log synthetic connection details", async () => {
+    const invalidUser = "d4_synthetic_private_database_user";
+    startWorker({ POSTGRES_USER: invalidUser });
+    try {
+      await eventually(() => workerOutput.split(/\r?\n/).includes("GPS worker unavailable"));
+      assert.ok(!workerOutput.includes(invalidUser), "Unsafe GPS startup diagnostic");
+    } finally {
+      await stopWorker();
+      workerOutput = "";
+    }
   });
   await t.test("202 persists through broker with consumer offline; duplicate/out-of-order micro-batch stores history once", async () => {
     assert.equal((await request(submitPath, driverUserId, { events: [latest, old, latest] })).status, 202);
@@ -316,11 +327,21 @@ async function runGps(t: import("node:test").TestContext, probe?: Awaited<Return
     await eventually(async () => (await (await request(path, customerId)).json()).location?.eventId === unbound.eventId);
     latest = unbound;
   });
-  await t.test("mixed GPS batch isolates bad data, retries 2s/4s/8s across restart, then reaches DLQ", async () => {
+  await t.test("mixed GPS batch isolates bad data, retries 2s/4s/8s across restart, and logs no sensitive details", async st => {
     await stopWorker();
     const poison: GpsEvent = { eventId: randomUUID(), eventType: "DRIVER_LOCATION_RECORDED", schemaVersion: 1,
       driverId: randomUUID(), shipmentId, receivedAt: new Date().toISOString(),
       data: { latitude: 21, longitude: 105, sequenceNumber: 1, recordedAt: new Date().toISOString() } };
+    // Inject a data-class SQLSTATE with sensitive message and detail on this
+    // fixture only, so the existing splitting/retry/DLQ assertions still run.
+    await pool.query(`CREATE FUNCTION d4_gps_test_failure() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'd4_synthetic_private_gps_message' USING ERRCODE = '23503',
+        DETAIL = 'd4_synthetic_private_gps_detail'; END $$`);
+    st.after(async () => {
+      await pool.query("DROP TRIGGER IF EXISTS d4_gps_test_failure ON gps_processed_events; DROP FUNCTION d4_gps_test_failure()");
+    });
+    await pool.query(`CREATE TRIGGER d4_gps_test_failure BEFORE INSERT ON gps_processed_events
+      FOR EACH ROW WHEN (NEW.event_id = '${poison.eventId}'::uuid) EXECUTE FUNCTION d4_gps_test_failure()`);
     broker.channel.sendToQueue(GPS_QUEUE, Buffer.from(JSON.stringify(poison)), { persistent: true, messageId: poison.eventId });
     await broker.channel.waitForConfirms();
     // Queue healthy data beside the poison point before starting the consumer.
@@ -328,6 +349,8 @@ async function runGps(t: import("node:test").TestContext, probe?: Awaited<Return
     assert.equal((await request(submitPath, driverUserId, { events: [latest] })).status, 202);
     startWorker();
     await eventually(async () => (await broker.channel.checkQueue(`${GPS_QUEUE}.retry.1`)).messageCount > 0);
+    await eventually(() => workerOutput.split(/\r?\n/).includes("GPS processing failed; scheduling retry/DLQ"), 3000);
+    assert.ok(!workerOutput.includes("d4_synthetic_private_gps_"), "Unsafe GPS retry diagnostic");
     // Retry delays are broker-side; the worker remains free to process other points.
     await eventually(async () => (await (await request(path, customerId)).json()).location?.eventId === latest.eventId);
     await eventually(async () => (await broker.channel.checkQueue(`${GPS_QUEUE}.retry.2`)).messageCount > 0);
@@ -351,6 +374,7 @@ async function runGps(t: import("node:test").TestContext, probe?: Awaited<Return
       }
     }, 20_000);
     assert.ok(found);
+    assert.ok(!workerOutput.includes("d4_synthetic_private_gps_"), "Unsafe GPS dead-letter diagnostic");
     assert.equal((await pool.query("SELECT count(*)::int n FROM gps_processed_events WHERE event_id=$1", [poison.eventId])).rows[0].n, 0);
   });
   await t.test("DB commit followed by Redis failure is safely reprojected on redelivery", async () => {

@@ -1,0 +1,23 @@
+# Apply after compose.cloud.yaml. Add the Shadow release layer only in Shadow mode.
+x-core-release: &core-release
+  image: "${RELEASE_CORE_IMAGE:?Set RELEASE_CORE_IMAGE}"
+  pull_policy: never
+
+services:
+  # Keep resets on the service keys so older Compose loaders apply them.
+  core-api:
+    <<: *core-release
+    build: !reset null
+  gps-worker:
+    <<: *core-release
+    build: !reset null
+  outbox-publisher:
+    <<: *core-release
+    build: !reset null
+  notification-runner:
+    <<: *core-release
+    build: !reset null
+  frontend:
+    image: "${RELEASE_FRONTEND_IMAGE:?Set RELEASE_FRONTEND_IMAGE}"
+    build: !reset null
+    pull_policy: never

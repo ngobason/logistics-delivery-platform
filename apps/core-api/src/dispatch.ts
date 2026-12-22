@@ -129,8 +129,8 @@ dispatchRouter.get("/api/v1/drivers/available", async (req, res) => {
       limit,
       offset,
     });
-  } catch (error) {
-    console.error("List available drivers failed:", error);
+  } catch {
+    console.error("List available drivers failed");
 
     res.status(500).json({
       code: "INTERNAL_ERROR",
@@ -331,7 +331,7 @@ dispatchRouter.patch("/api/v1/shipments/:shipmentId/assignment", async (req, res
     res.status(200).json(updatedShipment);
   } catch (error) {
     if (transactionOpen) await client.query("ROLLBACK").catch(() => undefined);
-    console.error("Assign driver failed:", error);
+    console.error("Assign driver failed");
     if ((error as { code?: string }).code === "23505") {
       res.status(409).json({ code: "DRIVER_CONFLICT", message: "Driver already has an active shipment" });
     } else {
