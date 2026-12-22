@@ -41,6 +41,7 @@ jobs:
 
       - run: npm run typecheck:integration:core
       - run: docker compose -f test/compose.core.yaml up -d --wait
+      - run: npm run wait:integration:core-db
       - run: npm run test:integration:core
       - run: npm run test:integration:auth
       - if: always()

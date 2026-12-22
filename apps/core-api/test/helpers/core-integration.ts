@@ -147,11 +147,12 @@ export async function createCoreHarness(t: TestContext, options: CoreHarnessOpti
     assert.equal(identity.rows[0].db, "postgres");
     await admin.query(`CREATE DATABASE "${database}"`);
     created = true;
-  } catch {
+  } catch (error) {
     throw new Error(
       `BLOCKED: isolated PostgreSQL/PostGIS test server 127.0.0.1:${testServer.port} is unavailable ` +
       "or gps_test cannot create a disposable database. Start test/compose.core.yaml " +
-      "or reuse the GPS test PostgreSQL. No application database was used."
+      "or reuse the GPS test PostgreSQL. No application database was used.",
+      { cause: error }
     );
   }
 
