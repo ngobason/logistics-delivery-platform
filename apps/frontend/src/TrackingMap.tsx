@@ -1,7 +1,7 @@
 import { useSessionFetch } from "./auth-session";
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { divIcon } from "leaflet";
-import { CircleMarker, MapContainer, Marker, Polyline, Popup, TileLayer, useMap } from "react-leaflet";
+import { CircleMarker, MapContainer, Marker, Polyline, Popup, useMap } from "react-leaflet";
 import driverMarkerSvg from "./assets/driver-marker.svg?raw";
 import { readTrackingStream, reconcileTrackingSnapshot, type TrackingSnapshot } from "./tracking-stream";
 import { EtaDisplay } from "./EtaDisplay";
@@ -12,7 +12,8 @@ import { fetchGpsJourney, fetchGpsJourneyPage, gpsJourneyPositions, isEarlierJou
 import { GpsJourneyPanel } from "./GpsJourneyPanel";
 import "leaflet/dist/leaflet.css";
 import { MapResize } from "./MapResize";
-import { externalProvidersEnabled } from "./external-providers";
+import { externalProviderMode } from "./external-providers";
+import { ProviderTileLayer } from "./ProviderTileLayer";
 
 // Core emits a heartbeat every 15 seconds. Allow two intervals plus five seconds.
 const STREAM_SILENCE_MS = 35_000;
@@ -390,10 +391,11 @@ if (pending && !skipTailRefresh) {
   }, [apiFetch, shipmentId, token, journeyControllerKey]);
 
   const point = denied ? undefined : snapshot?.location;
-  const providersEnabled = externalProvidersEnabled();
+  const mode = externalProviderMode();
+  const providersEnabled = mode !== "disabled";
   const stale = !point || now - Date.parse(point.recordedAt) > 30_000;
   const destinationPoint = isCoordinates(destination.coordinates) ? destination.coordinates : undefined;
-  const planned = useDeliveryRoute(point, destinationPoint, snapshot?.complete ?? false);
+  const planned = useDeliveryRoute(point, destinationPoint, snapshot?.complete ?? false, token);
   const journeyPointIds = new Set(journeyPoints.map(item => item.eventId));
   const showLiveJourneyPoint = journeyLivePoint && !journeyHasMore && !journeyPointIds.has(journeyLivePoint.eventId) &&
     (!journeyPoints.length || !isEarlierJourneyPoint(journeyLivePoint, journeyPoints[journeyPoints.length - 1]));
@@ -426,9 +428,9 @@ if (pending && !skipTailRefresh) {
       onLoadMore={() => startJourneyAction({ type: "more" })} />
     {(!providersEnabled || tilesUnavailable) && <p className="session-notice" role="status">Không tải được nền bản đồ. Thông tin GPS, ETA và lịch sử vẫn được cập nhật.</p>}
     {point && <p className="tracking-coordinates">Tọa độ tài xế: {point.latitude.toFixed(6)}, {point.longitude.toFixed(6)}</p>}
-    {(point || displayedJourneyPoints.length > 0) && <MapContainer center={[point?.latitude ?? displayedJourneyPoints[0].latitude, point?.longitude ?? displayedJourneyPoints[0].longitude]} zoom={15} className="tracking-map" scrollWheelZoom={false}>
+    {(point || displayedJourneyPoints.length > 0) && <MapContainer center={[point?.latitude ?? displayedJourneyPoints[0].latitude, point?.longitude ?? displayedJourneyPoints[0].longitude]} zoom={15} {...(mode === "azure" ? { maxZoom: 18, zoomAnimation: false } : {})} className="tracking-map" scrollWheelZoom={false}>
       <MapResize/>
-      {providersEnabled && <TileLayer attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" eventHandlers={{ tileerror: () => setTilesUnavailable(true) }} />}
+      <ProviderTileLayer token={token} onUnavailable={setTilesUnavailable} />
       {planned.route && <>
         <Polyline positions={planned.route.positions} pathOptions={{ color: "#fff", weight: 9, opacity: 0.9 }} interactive={false} />
         {/* Leaflet reads className when creating the SVG path, before pathOptions applies. */}

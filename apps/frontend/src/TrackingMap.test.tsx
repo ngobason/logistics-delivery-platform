@@ -2,6 +2,14 @@ import { StrictMode, type ReactNode } from "react";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { TrackingMap } from "./TrackingMap";
+import { mountAzureMapLayer } from "./azure-map-layer";
+
+vi.mock("./azure-map-layer", () => ({
+  mountAzureMapLayer: vi.fn((_map: unknown, _fetch: unknown, _token: string, unavailable: (value: boolean) => void) => {
+    unavailable(true);
+    return () => {};
+  }),
+}));
 
 vi.mock("react-leaflet", () => ({
   MapContainer: ({ children }: { children: ReactNode }) => <div data-testid="map">{children}</div>,
@@ -112,7 +120,7 @@ it("freezes the terminal status and preserves the GPS journey without duplicatin
   expect(screen.getByText(/2 điểm hợp lệ đã tải/)).toBeVisible();
 });
 
-it.each(["enabled", "disabled"])("retains GPS, journey and Rule ETA with providers %s", async mode => {
+it.each(["enabled", "disabled", "azure"])("retains GPS, journey and Rule ETA with providers %s", async mode => {
   vi.stubEnv("VITE_EXTERNAL_PROVIDERS", mode);
   const live = { ...location, recordedAt: new Date().toISOString(), receivedAt: new Date().toISOString() };
   const update = { ...snapshot, location: live, etaSource: "rule", etaObservedAt: live.recordedAt,
@@ -122,6 +130,9 @@ it.each(["enabled", "disabled"])("retains GPS, journey and Rule ETA with provide
     if (path.includes("/stream")) return new Response(new ReadableStream({ start(controller) {
       controller.enqueue(new TextEncoder().encode(`event: snapshot\ndata: ${JSON.stringify(update)}\n\n`));
     } }), { headers: { "Content-Type": "text/event-stream" } });
+    if (path === "/api/v1/maps/route") return Response.json({
+      positions: [[10, 106], [11, 107]], distanceMeters: 1000, durationSeconds: 120,
+    });
     return Response.json({ code: "Ok", routes: [{ distance: 1000, duration: 120,
       geometry: { type: "LineString", coordinates: [[106, 10], [107, 11]] } }] });
   });
@@ -135,6 +146,13 @@ it.each(["enabled", "disabled"])("retains GPS, journey and Rule ETA with provide
     expect(screen.getByRole("button", { name: "Fail tiles" })).toBeVisible();
     await screen.findByText(/Đường đi dự kiến ·/);
     expect(fetchMock.mock.calls.some(([path]) => path.startsWith("https://router.project-osrm.org/"))).toBe(true);
+  } else if (mode === "azure") {
+    expect(mountAzureMapLayer).toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Fail tiles" })).toBeNull();
+    expect(screen.getByText(/Không tải được nền bản đồ/)).toBeVisible();
+    await screen.findByText(/Đường đi dự kiến ·/);
+    expect(fetchMock.mock.calls.some(([path]) => path === "/api/v1/maps/route")).toBe(true);
+    expect(fetchMock.mock.calls.every(([path]) => path.startsWith("/api/v1/"))).toBe(true);
   } else {
     expect(screen.queryByRole("button", { name: "Fail tiles" })).toBeNull();
     expect(screen.getByText(/Không tải được nền bản đồ/)).toBeVisible();

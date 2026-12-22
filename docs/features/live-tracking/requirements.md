@@ -153,3 +153,9 @@ Các mã `LT-TC-*` là test bổ sung theo spec; `TC-UC05-*`/`TC-SEC-*` tham chi
 - `LT-AC-INTEGRATION-03` (FR-UC05-03/06/07): Given an open SSE stream, when GPS refreshes overlap or shipment becomes terminal, then older refreshes cannot replace newer snapshots and terminal handling remains effective.
 
 The approved Journey/live ETA integration in design.md supersedes earlier statements restricting GPS to internal reads or Tracking ETA to stored values.
+
+## D2.5c.2 — Azure Maps presentation provider
+
+- `LT-AC-MAPS-01` (LT-REQ-11/13, FR-UC05-02): Given Cloud Azure mode and a valid session, when the tracking map opens or the viewport changes, then Leaflet displays the authenticated road tiles and matching attribution; the actual GPS line, driver marker and destination retain their existing positions.
+- `LT-AC-MAPS-02` (LT-REQ-01/02/13, FR-UC05-01/02): Given a valid route input, when the actor uses the reference route API, then the returned route remains presentation-only. Invalid authentication, unsupported parameters and exhausted quota result in bounded failure without upstream access.
+- `LT-AC-MAPS-03` (LT-REQ-10/11/13): Given unchanged GPS, provider outage or terminal shipment, when the map refreshes, then Azure routing avoids repeated unchanged-coordinate requests and stops on completion; tracking, actual journey, Rule ETA and status remain available. Local and disabled build modes keep their existing behavior.

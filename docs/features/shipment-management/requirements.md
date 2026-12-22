@@ -156,3 +156,7 @@ Theo yêu cầu người dùng cho phép bổ sung Backend hỗ trợ UI, giữ 
 ## D2.5b.4h.5 · F03
 
 `SM-AC-BUSINESS-SORT` (UC01/UC02, `FR-COM-02`). Khi Dispatcher mở danh sách chung, phân trang theo mốc tạo, phân công hoặc đổi trạng thái gần nhất. GPS và ETA không ảnh hưởng thứ tự. API mặc định theo ngày tạo.
+
+## D2.5c.2 — Azure Maps location selection
+
+`SM-AC-MAPS-01` (SM-REQ-03/11, FR-UC01-03/07): Given the Cloud Azure map build, when a Customer or Dispatcher selects a location by click/drag/zoom or enters coordinates manually, then the form retains the existing address and coordinate fields and uses viewport attribution with the authenticated basemap. Reverse geocoding stays disabled. Given a provider failure, the valid manual shipment request remains possible.

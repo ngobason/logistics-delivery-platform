@@ -68,7 +68,7 @@ Các kênh trong sơ đồ có vai trò khác nhau: RabbitMQ phân phối GPS in
 - **Dispatcher:** quản lý danh sách vận đơn, phân công tài xế và giám sát giao hàng.
 - **Administrator:** truy cập các chức năng quản trị và giám sát theo quyền được cấp.
 
-Nginx phân phối ứng dụng web và chuyển tiếp đường dẫn `/api/` đến Core API. Kết nối SSE sử dụng HTTP streaming và phải được cấu hình để không bị proxy buffering làm chậm cập nhật. Giao diện bản đồ sử dụng Leaflet; việc lấy bản đồ nền và thông tin tuyến đường có thể sử dụng OpenStreetMap/OSRM. Các dịch vụ bản đồ này không phải nguồn dữ liệu chuẩn của vận đơn hoặc GPS.
+Nginx phân phối ứng dụng web và chuyển tiếp đường dẫn `/api/` đến Core API. Kết nối SSE sử dụng HTTP streaming và phải được cấu hình để không bị proxy buffering làm chậm cập nhật. Giao diện bản đồ sử dụng Leaflet. Local dùng OpenStreetMap/OSRM; Cloud dùng Azure Maps qua Core API cùng origin. Các dịch vụ bản đồ chỉ cung cấp nền bản đồ và tuyến đường tham khảo, không phải nguồn dữ liệu chuẩn của vận đơn hoặc GPS.
 
 ### 3.2. Core API – Modular Monolith
 
@@ -310,6 +310,16 @@ Client disconnect hoặc hết hạn loại job chờ và phát abort cho upstre
 Mỗi nhánh xử lý lỗi đồng bộ, Promise rejection hoặc lỗi callback phù hợp. Diagnostic chỉ dùng nhãn tài nguyên. Lỗi thật đặt exit code 1 nếu chưa có mã khác 0. Node tự kết thúc khi các tài nguyên đã đóng. Observer Geocoding theo dõi tối đa 10 giây để phân biệt `complete`, `failed` và `incomplete`. Cleanup thật vẫn giữ ownership và được theo dõi sau mốc này. Rejection muộn vẫn được báo. `incomplete` tự nó không đổi exit code. Đây là deadline quan sát, không ép process kết thúc.
 
 Lifecycle harness kiểm chứng entry point với signal mô phỏng qua IPC trên Windows. Signal POSIX thật, Docker forwarding, drain HTTP/SSE và shutdown khi GPS, Redis hoặc RabbitMQ có tải cần bằng chứng riêng. Quota/cooldown phân tán và chính sách hard process termination nằm ngoài triển khai hiện tại.
+
+### 9.3. Azure Maps trong Core API (D2.5c.2)
+
+Core mount module Maps tại `/api/v1/maps` với ba operation theo [OpenAPI](../api/openapi.yaml): tile PNG, attribution theo viewport và tuyến đường ô tô tham khảo giữa hai tọa độ. JWT hiện hữu và tra cứu account active trong DB áp dụng cho cả bốn role đã có. Module không truy xuất dữ liệu vận đơn; object authorization của Tracking/Journey vẫn nằm ở các API hiện hữu.
+
+Browser dùng Bearer qua `useSessionFetch`, tải tile bằng fetch và object URL trong Leaflet; attribution phải có trước khi hiển thị tile và cập nhật khi viewport đổi. Core gọi duy nhất `atlas.microsoft.com` bằng subscription key runtime, qua Render `2024-04-01` (`microsoft.base.road`, 256 PNG) và POST Route `2025-01-01` (`fastestWithoutTraffic`). Không cần Azure Maps Web SDK, CORS mới hoặc thay CSP HTTPS hiện hữu.
+
+Module reuse bounded geocoding auth pool factory (tạo tài nguyên riêng khi cần), có tối đa 8 request đang xử lý, HTTP deadline 6 giây, upstream deadline 4 giây, không có queue server và không retry. Redis AOF hiện hữu giữ token bucket theo actor, counter UTC tháng được reserve atomically trước mỗi upstream attempt. Hủy request hoặc shutdown abort công việc và đóng tài nguyên Maps; trường hợp hủy sau reserve có thể tính thừa một attempt để bảo vệ ngân sách. Không lưu tile/route; response `private, no-store`. Upstream 401/403 không được trả thành lỗi authentication ứng dụng.
+
+Tuyến Azure được đổi từ GeoJSON longitude/latitude thành Leaflet latitude/longitude; frontend refresh khoảng 60 giây khi di chuyển từ 100 m, dừng ở terminal và bỏ kết quả đến muộn. Rule ETA, AI Shadow, SSE, GPS ingestion, hành trình lịch sử, Outbox và Notification không phụ thuộc module Maps. Cloud reverse geocoding tiếp tục tắt.
 
 ## 10. Quyết định kiến trúc và đánh đổi
 

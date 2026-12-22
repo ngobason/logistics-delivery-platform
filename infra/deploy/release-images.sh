@@ -18,15 +18,17 @@ case "${1:-}" in
     options=(--platform linux/amd64 --label "org.opencontainers.image.source=$source_url"
       --label "org.opencontainers.image.revision=$revision")
     docker build "${options[@]}" -f "$context/apps/core-api/Dockerfile" -t "$RELEASE_CORE_IMAGE" "$context"
-    docker build "${options[@]}" --build-arg VITE_EXTERNAL_PROVIDERS=disabled -f "$context/apps/frontend/Dockerfile" -t "$RELEASE_FRONTEND_IMAGE" "$context"
+    docker build "${options[@]}" --build-arg VITE_EXTERNAL_PROVIDERS=azure -f "$context/apps/frontend/Dockerfile" -t "$RELEASE_FRONTEND_IMAGE" "$context"
     docker build "${options[@]}" -f "$context/apps/ai-eta/Dockerfile" -t "$RELEASE_AI_ETA_IMAGE" "$context/apps/ai-eta"
     ;;
   smoke)
-    [[ "$(docker image inspect --format '{{index .Config.Labels "org.logistics-delivery.external-providers"}}' "$RELEASE_FRONTEND_IMAGE")" == disabled ]]
+    [[ "$(docker image inspect --format '{{index .Config.Labels "org.logistics-delivery.external-providers"}}' "$RELEASE_FRONTEND_IMAGE")" == azure ]]
     export COMPOSE_DISABLE_ENV_FILE=1 CLOUD_CORE_IMAGE_TAG=release-candidate
     export POSTGRES_USER=release_test POSTGRES_PASSWORD=fixture_only POSTGRES_DB=release_test
     export RABBITMQ_USER=release_test RABBITMQ_PASSWORD=fixture_only RABBITMQ_VHOST=/
     export JWT_SECRET=release-candidate-only-synthetic-credential
+    export MAPS_PROVIDER=disabled AZURE_MAPS_SUBSCRIPTION_KEY=
+    export AZURE_MAPS_TILE_MONTHLY_LIMIT=60000 AZURE_MAPS_ROUTE_MONTHLY_LIMIT=800 AZURE_MAPS_TILE_PER_MINUTE=120
     export NOTIFICATION_STORE_HMAC_KEY_B64=CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws=
     export NOTIFICATION_HANDOFF_HMAC_KEY_B64=DAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAw=
     stack=(docker compose -p release-candidate -f compose.yaml -f compose.gps.yaml
@@ -47,6 +49,8 @@ case "${1:-}" in
     "${stack[@]}" exec -T frontend wget -q -O /dev/null http://127.0.0.1/api/v1/health
     "${stack[@]}" exec -T core-api node -e \
       "fetch('http://127.0.0.1:3000/health/db',{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+    "${stack[@]}" exec -T core-api node -e \
+      "fetch('http://127.0.0.1:3000/api/v1/maps/tiles/0/0/0',{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.status===401?0:1)).catch(()=>process.exit(1))"
     "${stack[@]}" exec -T core-api node - < infra/deploy/smoke-customer-inbox.cjs
     for service in outbox-publisher notification-runner; do
       container=$("${stack[@]}" ps -q "$service")

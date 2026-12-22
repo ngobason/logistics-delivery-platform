@@ -241,3 +241,7 @@ Ranh giới hiệu năng: response và DOM có phân trang hữu hạn; tìm sub
 ## D2.5b.4h.5 · F03
 
 `sort=latest-status-event` dùng thời gian mới nhất của `SHIPMENT_CREATED`, `DRIVER_ASSIGNED`, `SHIPMENT_STATUS_CHANGED`. Dùng `created_at` khi thiếu mốc, thêm ID giảm dần khi trùng giờ. Rule và bước xác nhận trang AI-first dùng cùng biểu thức sắp xếp sau lọc và kiểm tra phạm vi.
+
+## D2.5c.2 — Azure Maps location selection
+
+`LocationPicker` dùng shared Leaflet provider layer theo [System Architecture §9.3](../../architecture/System-Architecture.md). Cloud `azure` mode gọi same-origin tile/attribution APIs bằng JWT, giữ click/drag/zoom và tọa độ nhập thủ công. Cặp latitude/longitude hợp lệ chỉ cập nhật bản đồ khi trường mất focus (blur); bản nháp không hợp lệ giữ nguyên trạng thái bản đồ hợp lệ gần nhất. Cloud không gọi reverse geocoding. Local `enabled` vẫn dùng reverse geocoding hiện có; `disabled` không tải provider. Hợp đồng POST Shipment, address/coordinate validation, RBAC, idempotency và transaction không phụ thuộc vào Maps.

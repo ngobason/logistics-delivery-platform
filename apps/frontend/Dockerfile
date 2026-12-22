@@ -6,7 +6,7 @@ RUN npm ci
 
 COPY apps/frontend/ ./
 ARG VITE_EXTERNAL_PROVIDERS=enabled
-RUN case "$VITE_EXTERNAL_PROVIDERS" in enabled|disabled) ;; *) exit 1 ;; esac && npm run build
+RUN case "$VITE_EXTERNAL_PROVIDERS" in enabled|disabled|azure) ;; *) exit 1 ;; esac && npm run build
 
 FROM nginx:1.30.9-alpine AS runtime
 ARG VITE_EXTERNAL_PROVIDERS=enabled

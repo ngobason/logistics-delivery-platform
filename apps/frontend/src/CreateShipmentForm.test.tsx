@@ -3,17 +3,25 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CreateShipmentForm } from "./CreateShipmentForm";
 import { normalizePromisedDeliveryAt } from "./shipment-date";
+import { mountAzureMapLayer } from "./azure-map-layer";
+
+const camera = vi.hoisted(() => ({ fitBounds: vi.fn(), setView: vi.fn() }));
+
+vi.mock("./azure-map-layer", () => ({
+  mountAzureMapLayer: vi.fn(() => () => {}),
+}));
 
 vi.mock("react-leaflet", async () => {
   const React = await import("react");
 
+  const map = { ...camera, invalidateSize() {}, getZoom: () => 15, getContainer: () => document.createElement("div") };
   return {
     MapContainer: ({ children }: { children?: React.ReactNode }) =>
       React.createElement("div", null, children),
     Marker: () => null,
     TileLayer: () => null,
     useMapEvents: () => null,
-    useMap: () => ({ invalidateSize() {}, fitBounds() {}, setView() {}, getZoom: () => 15, getContainer: () => document.createElement("div") }),
+    useMap: () => map,
   };
 });
 
@@ -352,7 +360,32 @@ const fetchMock = vi.fn((url: string, request?: RequestInit) => {
 
 afterEach(() => vi.unstubAllEnvs());
 
-it.each(["enabled", "disabled"])("accepts manual coordinates and addresses, rejects invalid coordinates (%s)", async mode => {
+it("commits valid Azure picker coordinates on blur without remounting the map or fitting when switching pins", () => {
+  vi.stubEnv("VITE_EXTERNAL_PROVIDERS", "azure");
+  render(<CreateShipmentForm token="fixture" role="CUSTOMER" onCreated={vi.fn()} />);
+  fireEvent.click(screen.getByText("Nhập hoặc xem tọa độ hai điểm"));
+  const pickup = screen.getByLabelText(/Vĩ độ điểm lấy/);
+  const dropoff = screen.getByLabelText(/Kinh độ điểm giao/);
+  expect(camera.fitBounds).toHaveBeenCalledTimes(1);
+  for (const value of ["", "1", "10", "10.7", "10.77"]) {
+    fireEvent.change(pickup, { target: { value } });
+  }
+  expect(camera.fitBounds).toHaveBeenCalledTimes(1);
+  expect(mountAzureMapLayer).toHaveBeenCalledTimes(1);
+  fireEvent.blur(pickup);
+  expect(camera.fitBounds).toHaveBeenCalledTimes(2);
+  fireEvent.change(dropoff, { target: { value: "181" } });
+  fireEvent.blur(dropoff);
+  expect(camera.fitBounds).toHaveBeenCalledTimes(2);
+  fireEvent.change(dropoff, { target: { value: "106.7" } });
+  fireEvent.blur(dropoff);
+  expect(camera.fitBounds).toHaveBeenCalledTimes(3);
+  fireEvent.click(screen.getByRole("button", { name: /Ghim điểm giao/ }));
+  expect(camera.fitBounds).toHaveBeenCalledTimes(3);
+  expect(mountAzureMapLayer).toHaveBeenCalledTimes(1);
+});
+
+it.each(["enabled", "disabled", "azure"])("accepts manual coordinates and addresses, rejects invalid coordinates (%s)", async mode => {
   vi.stubEnv("VITE_EXTERNAL_PROVIDERS", mode);
   const fetchMock = vi.fn().mockResolvedValue(Response.json({}));
   vi.stubGlobal("fetch", fetchMock);

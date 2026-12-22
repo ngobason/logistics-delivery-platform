@@ -14,10 +14,10 @@ from unittest.mock import patch
 
 from deploy import (
     CONTROLLER_DIR, INFRA, RELEASE_FILES, Deployment, compose_files,
-    deployment_lock, fingerprint, runtime_operation, save_state,
+    deployment_lock, fingerprint, runtime_operation, save_state, check_maps_environment, MAPS_IMAGE_LABEL,
 )
 from runtime import compare_projects, verify_container, verify_endpoints, verify_networks, verify_volumes
-from manifest import MODEL, REPOS, InvalidRelease, generate, read_json, validate
+from manifest import MODEL, REPOS, SOURCE, InvalidRelease, generate, read_json, validate
 
 A, B, C = (str(i) * 40 for i in range(1, 4))
 DIGESTS = ["sha256:" + str(i) * 64 for i in range(4, 7)]
@@ -88,6 +88,63 @@ class InboxSchemaTests(unittest.TestCase):
                 self.assertIn("customer_notification_inbox LIMIT 0", args[-1])
                 self.assertIn("idx_customer_notification_unread", args[-1])
                 self.assertEqual(options["timeout"], 10)
+
+
+class MapsPolicyTests(unittest.TestCase):
+    def fixture(self):
+        return {"core-api": {"environment": {
+            "MAPS_PROVIDER": "azure", "AZURE_MAPS_SUBSCRIPTION_KEY": "maps-fixture-only",
+            "AZURE_MAPS_TILE_MONTHLY_LIMIT": "60000", "AZURE_MAPS_ROUTE_MONTHLY_LIMIT": "800",
+            "AZURE_MAPS_TILE_PER_MINUTE": "120",
+        }}, "frontend": {"environment": {}}, "gps-worker": {"environment": {}}}
+
+    def test_maps_runtime_and_historical_configurations(self):
+        check_maps_environment(self.fixture())
+        check_maps_environment({"core-api": {"environment": {}}, "frontend": {"environment": {}}})
+        disabled = self.fixture()
+        disabled["core-api"]["environment"].update(MAPS_PROVIDER="disabled", AZURE_MAPS_SUBSCRIPTION_KEY="")
+        check_maps_environment(disabled)
+        for change in (
+            lambda c: c["core-api"]["environment"].update(MAPS_PROVIDER="nominatim"),
+            lambda c: c["core-api"]["environment"].update(AZURE_MAPS_SUBSCRIPTION_KEY=""),
+            lambda c: c["core-api"]["environment"].pop("AZURE_MAPS_ROUTE_MONTHLY_LIMIT"),
+            lambda c: c["core-api"]["environment"].update(AZURE_MAPS_TILE_MONTHLY_LIMIT="-1"),
+            lambda c: c["core-api"]["environment"].update(AZURE_MAPS_ENDPOINT="https://example.invalid"),
+            lambda c: c["frontend"]["environment"].update(AZURE_MAPS_SUBSCRIPTION_KEY="fixture"),
+            lambda c: c["gps-worker"]["environment"].update(MAPS_PROVIDER="azure"),
+            lambda c: c["frontend"]["environment"].update(VITE_EXTERNAL_PROVIDERS="azure"),
+        ):
+            config = self.fixture()
+            change(config)
+            with self.assertRaises(InvalidRelease):
+                check_maps_environment(config)
+
+    def test_maps_runtime_change_requires_new_baseline(self):
+        baseline = {"services": self.fixture()}
+        target = copy.deepcopy(baseline)
+        target["services"]["core-api"]["environment"]["AZURE_MAPS_SUBSCRIPTION_KEY"] = "new-fixture"
+        with self.assertRaisesRegex(InvalidRelease, "runtime configuration"):
+            compare_projects(baseline, target, {"core-api": "core", "frontend": "frontend"})
+        legacy = copy.deepcopy(baseline)
+        legacy["services"]["core-api"]["environment"] = {}
+        with self.assertRaisesRegex(InvalidRelease, "runtime configuration"):
+            compare_projects(legacy, baseline, {"core-api": "core", "frontend": "frontend"})
+
+    def test_frontend_provider_label_is_bound_to_approved_source(self):
+        deployment = Deployment(Path("/synthetic"), Path("/synthetic/runtime"), "rule", None, 0)
+        slot = {"legacy": None, "revision": B}
+        refs = {"frontend": RULE_REFS["frontend"]}
+        for mode in ("disabled", "azure"):
+            labels = {"org.opencontainers.image.revision": B, "org.opencontainers.image.source": SOURCE,
+                      MAPS_IMAGE_LABEL: mode}
+            source = {"compose.cloud.yaml": f"        VITE_EXTERNAL_PROVIDERS: {mode}\n".encode()}
+            def docker(*_args, **_kwargs):
+                return f'{json.dumps(DIGESTS[1])} linux amd64 {json.dumps(labels)}'
+            with patch.object(deployment, "checked_sources", return_value=source), patch.object(deployment, "docker", side_effect=docker):
+                self.assertEqual(deployment.image_ids(slot, refs), {"frontend": DIGESTS[1]})
+                labels[MAPS_IMAGE_LABEL] = "enabled"
+                with self.assertRaisesRegex(InvalidRelease, "provider metadata"):
+                    deployment.image_ids(slot, refs)
 
 
 class MockDeployment(Deployment):

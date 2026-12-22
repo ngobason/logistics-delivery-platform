@@ -35,6 +35,11 @@ services:
     stop_grace_period: 30s
     environment:
       GEOCODING_PROVIDER: disabled
+      MAPS_PROVIDER: ${MAPS_PROVIDER:-disabled}
+      AZURE_MAPS_SUBSCRIPTION_KEY: ${AZURE_MAPS_SUBSCRIPTION_KEY:-}
+      AZURE_MAPS_TILE_MONTHLY_LIMIT: ${AZURE_MAPS_TILE_MONTHLY_LIMIT:-60000}
+      AZURE_MAPS_ROUTE_MONTHLY_LIMIT: ${AZURE_MAPS_ROUTE_MONTHLY_LIMIT:-800}
+      AZURE_MAPS_TILE_PER_MINUTE: ${AZURE_MAPS_TILE_PER_MINUTE:-120}
       AI_ETA_ENABLED: "false"
     restart: unless-stopped
     logging: *cloud-logging
@@ -70,7 +75,7 @@ services:
   frontend:
     build:
       args:
-        VITE_EXTERNAL_PROVIDERS: disabled
+        VITE_EXTERNAL_PROVIDERS: azure
     ports: !override ["127.0.0.1:5173:80"]
     restart: unless-stopped
     logging: *cloud-logging

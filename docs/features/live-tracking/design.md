@@ -190,7 +190,7 @@ sequenceDiagram
 3. UI so `version` và `(recordedAt, sequenceNumber)` để không hiển thị snapshot/điểm cũ; đổi nhãn connection theo trạng thái nhận dữ liệu.
 4. Nếu stream gián đoạn, client thử kết nối lại theo backoff `min(15_000, 1000 * 2 ** attempts++)` ms, reset số lượt khi callback nhận event. HTTP `401`, `403`, `404` làm dừng vòng reconnect trong component hiện có; cần cung cấp token hợp lệ để mở một phiên mới. Parser không dùng chỉ dẫn `retry:` để đặt timer và không gửi `Last-Event-ID` khi reconnect.
 5. Nếu `complete`, frontend ngừng reconnect và ngừng vẽ tuyến đường đang di chuyển; bản đồ có thể giữ điểm cuối phù hợp.
-6. Bản đồ Leaflet hiển thị driver marker, trạng thái stale và điểm giao; tuyến tham khảo có thể lấy từ OSRM qua `fetchDeliveryRoute`. Đây là **đường đi tham khảo phía frontend**, không ghi hay thay đổi `shipments.estimated_delivery_at`.
+6. Bản đồ Leaflet hiển thị driver marker, trạng thái stale và điểm giao; tuyến tham khảo lấy từ OSRM ở local, hoặc Azure Maps qua Core API ở Cloud. Đây là **đường đi tham khảo phía frontend**, không ghi hay thay đổi `shipments.estimated_delivery_at`.
 
 ## 5. Ngoại lệ, bảo mật và khả năng phục hồi
 
@@ -217,7 +217,7 @@ sequenceDiagram
 | RabbitMQ subscriber | `apps/core-api/src/tracking-updates.ts` | Giữ topic exchange/routing key, queue riêng mỗi process, validation và ACK; không gộp ACK với xác nhận browser nhận SSE |
 | Data model/ordering | `apps/core-api/src/gps-contract.ts`, `gps-processor.ts` | Không đổi GPS event/DB schema ngoài phạm vi task |
 | Stream parser/frontend | `apps/frontend/src/tracking-stream.ts`, `TrackingMap.tsx` | Không đưa JWT vào query string; không thay SLA ETA |
-| Route reference | `apps/frontend/src/delivery-route.ts`, `use-delivery-route.ts` | Không coi OSRM ETA là ETA backend, không thay API ngoài phạm vi |
+| Route reference | `apps/frontend/src/delivery-route.ts`, `use-delivery-route.ts`, `apps/core-api/src/maps-render.ts` | OSRM/Azure chỉ cung cấp tuyến tham khảo; ETA backend dùng resolver nghiệp vụ |
 | Contracts | `docs/api/API-Documentation.md`, `docs/api/openapi.yaml`, `docs/api/event-contract.md` | Chỉ đề xuất sai lệch; sửa contract sau khi được duyệt |
 
 `docs/api/openapi.yaml` đặc tả các endpoint GPS/Tracking của UC04–UC05. Khi triển khai hoặc điều chỉnh API, cần đối chiếu hợp đồng với source code và tests trên nhánh làm việc. Mọi thay đổi API Contract, Database Schema hoặc Event Contract phải được phê duyệt theo `AGENTS.md`.
@@ -248,3 +248,11 @@ Journey reads all shipment-scoped GPS history after existing object authorizatio
 Tracking uses the existing `readLiveShipmentEtas()` helper after authorization for REST, initial SSE and five-second polls. Each accepted GPS point is pushed immediately with the last evaluated ETA. Active polls preserve newer positions for the same assignment. Terminal polls always send the frozen snapshot and complete event before closing. Errors close an opened SSE stream. Subscriber emit/ACK, expiry, heartbeat and completion remain under their existing lifecycle. No ETA or business data is persisted.
 
 Integration verification: `test/journey-tracking.integration.ts` for production HTTP routes, permissions, cursor/backfill and shared ETA; `test/gps.integration.ts` for real Worker deduplication, ordering and SSE lifecycle.
+
+## D2.5c.2 — Azure Maps presentation
+
+See [API contract](../../api/openapi.yaml) and [system architecture §9.3](../../architecture/System-Architecture.md). Both Leaflet views share the provider layer. Cloud image selects `azure` at build time; Core runtime may enable or disable its Azure connection. Local retains OSM/OSRM and disabled build mode suppresses provider requests.
+
+Azure route input consists of the two already available coordinates. Core validates the fixed request and adapts the road geometry to the existing `DeliveryRoute`. No new shipment access, database schema, history event or ETA calculation is involved. The Azure refresh interval is 60 seconds, with 100 m movement threshold, cancellation on destination/session/terminal changes and no unchanged-origin retry after a failed attempt. Actual journey continues to render the original GPS coordinates.
+
+Viewport attribution is refreshed on pan/zoom/resize; tiles stay hidden while attribution for the new viewport is unavailable. Tile work is bounded and abortable, and object URLs are released after decode or cancellation. The tile client honors same-origin `Retry-After` cooldowns and pauses queued and new tile requests until they expire. Provider errors map to UI fallback without clearing authorized GPS state.

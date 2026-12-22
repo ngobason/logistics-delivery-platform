@@ -327,3 +327,9 @@ Với từng task, yêu cầu AI: (1) chỉ ra các file/hành vi đã tồn t�
 ## D2.5b.4h.5 · F03
 
 Bổ sung tham số tùy chọn trong API và đường gọi từ `App.tsx`. Kiểm thử trang đầu và trang kế, bộ lọc, quyền, thứ tự mặc định và mốc ETA mới hơn.
+
+## D2.5c.2 — Azure Maps location selection
+
+Requirement/AC: SM-REQ-11, SM-AC-MAPS-01; depends on the shared Azure presentation module (LT-AC-MAPS-01). Files: `LocationPicker.tsx`, `ProviderTileLayer.tsx`, `azure-map-layer.ts`, `external-providers.ts`.
+
+Verify tile and attribution behavior, no reverse-geocoding requests in Cloud Azure mode, form manual entry for all three provider modes, and map interaction in the focused Chromium test. Reuse `LocationPicker.test.tsx`, `CreateShipmentForm.test.tsx` and the Maps tests. Completion requires manual valid shipment submission to remain available in the mocked failure scenario.

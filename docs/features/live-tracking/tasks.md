@@ -166,7 +166,7 @@ flowchart LR
 
 1. Hiển thị trạng thái shipment, điểm tài xế, timestamp, thông báo chưa có GPS hoặc GPS stale; không dùng trạng thái 'live' cho điểm quá 30 giây.
 2. Hiển thị điểm giao nếu có tọa độ; dùng Leaflet để theo dõi vị trí và hướng tới điểm giao.
-3. Giữ route tham khảo phía client; lỗi/timeout của OSRM không làm mất snapshot, marker hay status.
+3. Giữ route tham khảo phía client; lỗi/timeout của OSRM hoặc Azure Maps không làm mất snapshot, marker hay status.
 4. Khi `complete`, không tiếp tục tính/vẽ tuyến đang di chuyển.
 
 **Kiểm thử:** `LT-TC-UI-01`, `LT-TC-ROUTE-01`; `delivery-route.test.ts`, Playwright GPS nếu môi trường sẵn sàng.
@@ -257,3 +257,11 @@ Files: shipments-journey.ts, tracking-routes.ts, server.ts, journey-tracking.int
 Steps: register authorized cursor Journey route; use shared ETA for REST and SSE refresh; preserve GPS processing and subscriber semantics; exercise ordering, backfill, permissions, ETA and SSE regressions.
 Verification: npm run build; npm run typecheck:integration:core; npm test; npm run test:integration:core; npm run test:integration:gps. Use isolated test services.
 Done when corresponding HTTP/DB and SSE cases pass, contracts agree and actual results are reported separately.
+
+## D2.5c.2 — Azure Maps presentation
+
+Requirements/AC: LT-REQ-11/13, LT-AC-MAPS-01–03. Dependencies: approved Maps contracts, existing JWT, Redis and Leaflet; no additional application service.
+
+Files: `maps-render.ts`, `maps-provider.ts`, `maps-limits.ts`, `ProviderTileLayer.tsx`, `azure-map-layer.ts`, `TrackingMap.tsx`, `delivery-route.ts`, `use-delivery-route.ts`, Cloud Compose and release validation.
+
+Verify mocked HTTP authorization/response/error/deadline tests, isolated Redis quota tests, frontend provider modes and route/journey regression tests, and focused Chromium Maps test (`playwright.maps.config.ts`). Build/typecheck Core and frontend; lint frontend; validate Rule/Shadow + HTTPS Compose and release metadata. Completion requires reports of actual results and a separate operator-approved live Azure smoke before Cloud acceptance.

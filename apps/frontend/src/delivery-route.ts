@@ -1,3 +1,5 @@
+import type { ProtectedFetch } from "./auth-session.js";
+
 export type Coordinates = { latitude: number; longitude: number };
 export type DeliveryRoute = {
   positions: [number, number][];
@@ -47,4 +49,33 @@ export async function fetchDeliveryRoute(origin: Coordinates, destination: Coord
     distanceMeters: route.distance,
     durationSeconds: route.duration,
   };
+}
+
+export async function fetchAzureDeliveryRoute(origin: Coordinates, destination: Coordinates,
+  apiFetch: ProtectedFetch, token: string | undefined, signal: AbortSignal): Promise<DeliveryRoute> {
+  const fallback = "Không tải được đường đi dự kiến. GPS và ETA vẫn được cập nhật.";
+  const headers = new Headers({ "Content-Type": "application/json" });
+  if (token) headers.set("Authorization", `Bearer ${token.trim()}`);
+  const coordinates = ({ latitude, longitude }: Coordinates) => ({ latitude, longitude });
+  let response: Response;
+  try {
+    response = await apiFetch("/api/v1/maps/route", {
+      method: "POST", headers, signal, cache: "no-store", redirect: "error",
+      body: JSON.stringify({ origin: coordinates(origin), destination: coordinates(destination) }),
+    });
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new Error(fallback, { cause: error });
+  }
+  if (response.status === 404) throw new Error("Chưa tìm thấy đường đi phù hợp đến điểm giao.");
+  if (!response.ok) throw new Error(fallback);
+  const data = await response.json().catch(() => null) as Partial<DeliveryRoute> | null;
+  if (!data || !Array.isArray(data.positions) || data.positions.length < 2 || data.positions.length > 20_000 ||
+      !data.positions.every(point => Array.isArray(point) && point.length === 2 &&
+        isCoordinates({ latitude: point[0], longitude: point[1] })) ||
+      typeof data.distanceMeters !== "number" || !Number.isFinite(data.distanceMeters) || data.distanceMeters < 0 ||
+      typeof data.durationSeconds !== "number" || !Number.isFinite(data.durationSeconds) || data.durationSeconds < 0) {
+    throw new Error(fallback);
+  }
+  return { positions: data.positions, distanceMeters: data.distanceMeters, durationSeconds: data.durationSeconds };
 }

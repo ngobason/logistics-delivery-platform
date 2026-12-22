@@ -92,6 +92,34 @@ def release_env(images):
     return {f"RELEASE_{name.upper().replace('-', '_')}_IMAGE": ref for name, ref in images.items()}
 
 
+MAPS_ENV = {"MAPS_PROVIDER", "AZURE_MAPS_SUBSCRIPTION_KEY", "AZURE_MAPS_TILE_MONTHLY_LIMIT",
+            "AZURE_MAPS_ROUTE_MONTHLY_LIMIT", "AZURE_MAPS_TILE_PER_MINUTE"}
+MAPS_IMAGE_LABEL = "org.logistics-delivery.external-providers"
+
+
+def check_maps_environment(services):
+    for name, spec in services.items():
+        env = spec.get("environment") or {}
+        keys = {key for key in env if key == "MAPS_PROVIDER" or key.startswith("AZURE_MAPS_")}
+        require("VITE_EXTERNAL_PROVIDERS" not in env, "Cloud provider mode must be a build input.")
+        if name != "core-api":
+            require(not keys, "Maps runtime inputs must be isolated to Core API.")
+            continue
+        # Historical disabled-provider releases have none of the new inputs.
+        if not keys:
+            continue
+        require(keys == MAPS_ENV and env.get("MAPS_PROVIDER") in ("disabled", "azure"),
+                "Unexpected Maps runtime configuration.")
+        credential = env["AZURE_MAPS_SUBSCRIPTION_KEY"]
+        require(isinstance(credential, str) and
+                (not credential or re.fullmatch(r"[!-~]{1,256}", credential)) and
+                (env["MAPS_PROVIDER"] != "azure" or bool(credential)), "Invalid Maps runtime credential configuration.")
+        for key in MAPS_ENV - {"MAPS_PROVIDER", "AZURE_MAPS_SUBSCRIPTION_KEY"}:
+            value = env[key]
+            require(isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,6}", value)
+                    and int(value) <= 1_000_000, "Invalid Maps usage limit.")
+
+
 def check_rendered(config, mode, https, images):
     services = config["services"]
     selected = {service for service, name in APP_IMAGES.items() if name in images}
@@ -124,6 +152,7 @@ def check_rendered(config, mode, https, images):
     require(core.get("AI_ETA_ENABLED") == "false" and core.get("GEOCODING_PROVIDER") == "disabled"
             and core.get("AI_ETA_MODE") == ("shadow" if mode == "shadow" else None),
             "Cloud Rule authority or geocoding policy differs.")
+    check_maps_environment(services)
     notification = services["notification-runner"]
     require(notification["environment"]["NODE_ENV"] == "test" and notification["restart"] == "no"
             and notification["environment"]["RABBITMQ_VHOST"] == "/"
@@ -285,6 +314,12 @@ class Deployment:
 
     def image_ids(self, slot, refs):
         ids = {}
+        frontend_mode = None
+        if slot["legacy"] is None:
+            source = self.checked_sources(slot)["compose.cloud.yaml"]
+            modes = re.findall(rb"(?m)^[ \t]+VITE_EXTERNAL_PROVIDERS: (disabled|azure)[ \t]*\r?$", source)
+            require(len(modes) == 1, "Unexpected Cloud frontend provider build input.")
+            frontend_mode = modes[0].decode("ascii")
         for name, ref in refs.items():
             details = self.docker("image", "inspect", "--format",
                                   "{{json .Id}} {{.Os}} {{.Architecture}} {{json .Config.Labels}}",
@@ -298,6 +333,9 @@ class Deployment:
                 require(labels.get("org.opencontainers.image.revision") == slot["revision"]
                         and labels.get("org.opencontainers.image.source") == SOURCE,
                         "Image source metadata differs from the manifest.")
+                if name == "frontend":
+                    require(labels.get(MAPS_IMAGE_LABEL) == frontend_mode,
+                            "Frontend provider metadata differs from approved Cloud build input.")
             else:
                 require(image_id == slot["legacy"][name], "Retained baseline image ID differs.")
             ids[name] = image_id
