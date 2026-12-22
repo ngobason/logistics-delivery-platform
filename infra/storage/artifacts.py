@@ -1,6 +1,7 @@
 """Operator-mediated Blob transfers using an existing Azure CLI login."""
 
 import argparse
+from contextlib import contextmanager
 import datetime as dt
 import hashlib
 import os
@@ -12,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 
 
@@ -84,10 +86,87 @@ def verify(path, sha256, size):
         raise ArtifactError("Artifact SHA-256 differs from the approved identity.")
 
 
+def _remove_stage(stage):
+    operation = "rmtree"
+
+    def onerror(func, path, exc_info):
+        nonlocal operation
+        operation = func.__name__
+        error = exc_info[1]
+        if os.name == "nt" and operation == "unlink" and getattr(error, "winerror", None) == 5:
+            operation = "lstat"
+            info = os.lstat(path)
+            operation = "unlink"
+            # Changing attributes on a hard link would also change the published file.
+            if (stat.S_ISREG(info.st_mode) and not is_reparse(info) and info.st_nlink == 1
+                    and info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY):
+                operation = "chmod"
+                os.chmod(path, stat.S_IWRITE)
+                operation = "unlink"
+                func(path)
+                return
+        raise error
+
+    # A process may briefly retain a handle to a staging file or directory.
+    # Retry the traversal only for Windows sharing violations during removal.
+    for delay in (0.02, 0.05, 0.1, 0.2, 0.4, None):
+        operation = "rmtree"
+        try:
+            shutil.rmtree(stage, onerror=onerror)
+            return
+        except OSError as error:
+            winerror = getattr(error, "winerror", None)
+            if (delay is not None and os.name == "nt" and winerror == 32
+                    and operation in ("rmdir", "unlink")):
+                time.sleep(delay)
+                continue
+            detail = f"{operation}, WinError {winerror}" if type(winerror) is int else operation
+            raise ArtifactError(f"Protected temporary artifact cleanup failed ({detail}).") from None
+
+
+@contextmanager
+def protected_stage(workspace):
+    # CPython 3.12.4+ maps mode 0700 to a protected Windows DACL. That DACL
+    # can omit the workspace user's restricted-token SIDs and block Azure CLI
+    # I/O. Inherit the already protected workspace DACL on Windows instead.
+    mode = 0o700 if os.name == "posix" else 0o777
+    stage = None
+    for _ in range(tempfile.TMP_MAX):
+        candidate = workspace / f"transfer-{uuid.uuid4().hex}"
+        try:
+            candidate.mkdir(mode=mode)
+            stage = candidate
+            break
+        except FileExistsError:
+            continue
+        except OSError:
+            raise ArtifactError("Could not create a protected temporary workspace.") from None
+    if stage is None:
+        raise ArtifactError("Could not allocate a protected temporary workspace.")
+
+    try:
+        yield stage
+    finally:
+        _remove_stage(stage)
+
+
 def run_az(command, cwd):
     executable = shutil.which("az")
     if not executable:
         raise ArtifactError("Azure CLI is unavailable.")
+    if os.name == "nt" and Path(executable).suffix.lower() in (".cmd", ".bat"):
+        # Batch wrappers forward %* through cmd.exe. Keep user-controlled
+        # workspace names out of the command line, including % and !.
+        if cwd.drive.startswith("\\\\"):
+            raise ArtifactError("Use a local drive for the workspace with a Windows batch Azure CLI.")
+        file_index = command.index("--file") + 1
+        try:
+            relative = Path(command[file_index]).relative_to(cwd)
+        except ValueError:
+            raise ArtifactError("Invalid staged artifact path for the Azure CLI.") from None
+        if not re.fullmatch(r"transfer-[0-9a-f]{32}/(?:artifact|verified)", relative.as_posix()):
+            raise ArtifactError("Invalid staged artifact path for the Azure CLI.")
+        command = [*command[:file_index], str(relative), *command[file_index + 1:]]
     # Explicit login auth and clean storage overrides prevent accidental key/SAS use.
     env = {key: value for key, value in os.environ.items()
            if not key.upper().startswith("AZURE_STORAGE_")}
@@ -116,35 +195,62 @@ def transfer(operation, account, subscription, workspace, filename, kind,
     if not valid_subscription:
         raise ArtifactError("Provide the explicit subscription UUID.")
     container, blob, sha256, size = identity(kind, version, sha256, size)
-    workspace = protected_workspace(workspace)
+    try:
+        workspace = protected_workspace(workspace)
+    except OSError:
+        raise ArtifactError("Protected workspace I/O failed; check workspace access.") from None
     destination = local_artifact(workspace, filename, kind)
     if operation == "download" and os.path.lexists(destination):
         raise ArtifactError("Destination already exists.")
     if operation == "upload":
-        verify(destination, sha256, size)
+        try:
+            verify(destination, sha256, size)
+        except OSError:
+            raise ArtifactError("Artifact verification I/O failed; check source file access.") from None
 
-    # Only fixed, validated arguments reach az (also safe for the Windows az.cmd launcher).
+    # Use the stable workspace as cwd so CLI descendants cannot pin the stage by cwd.
     common = ["--account-name", account, "--subscription", subscription,
               "--container-name", container, "--name", blob, "--auth-mode", "login",
               "--only-show-errors", "--output", "none", "--no-progress"]
-    with tempfile.TemporaryDirectory(prefix="transfer-", dir=workspace) as temporary:
-        stage = Path(temporary)
+    with protected_stage(workspace) as stage:
         if operation == "upload":
             # Snapshot the verified bytes before handing them to the external CLI.
-            shutil.copyfile(destination, stage / "artifact")
-            verify(stage / "artifact", sha256, size)
-            runner(["storage", "blob", "upload", *common, "--file", "artifact",
-                    "--type", "block", "--overwrite", "false", "--if-none-match", "*"], stage)
+            snapshot = stage / "artifact"
+            try:
+                shutil.copyfile(destination, snapshot)
+            except OSError:
+                raise ArtifactError("Artifact transfer I/O failed while staging the upload.") from None
+            try:
+                verify(snapshot, sha256, size)
+            except OSError:
+                raise ArtifactError("Artifact verification I/O failed for the upload snapshot.") from None
+            try:
+                runner(["storage", "blob", "upload", *common, "--file", str(snapshot),
+                        "--type", "block", "--overwrite", "false", "--if-none-match", "*"], workspace)
+            except OSError:
+                raise ArtifactError("Artifact transfer I/O failed during upload.") from None
 
         # Read back even after upload; an acknowledged write alone is insufficient evidence.
-        runner(["storage", "blob", "download", *common, "--file", "verified"], stage)
         downloaded = stage / "verified"
-        verify(downloaded, sha256, size)
+        try:
+            runner(["storage", "blob", "download", *common, "--file", str(downloaded)], workspace)
+        except OSError:
+            raise ArtifactError("Artifact transfer I/O failed during readback.") from None
+        try:
+            verify(downloaded, sha256, size)
+        except OSError:
+            raise ArtifactError("Artifact verification I/O failed for the readback.") from None
         if operation == "download":
             if os.name == "posix":
-                downloaded.chmod(0o600)
+                try:
+                    downloaded.chmod(0o600)
+                except OSError:
+                    raise ArtifactError("Artifact publication failed while protecting destination permissions.") from None
             # Atomic publication fails if another process created the destination meanwhile.
-            os.link(downloaded, destination)
+            try:
+                os.link(downloaded, destination)
+            except OSError:
+                raise ArtifactError("Artifact publication failed; check destination access and existence.") from None
 
     return f"{container}/{blob}", sha256, size
 
