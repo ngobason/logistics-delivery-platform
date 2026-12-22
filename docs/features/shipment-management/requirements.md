@@ -138,3 +138,21 @@ Kết quả HTTP `200 OK` có dạng `{ data: Shipment[], total, limit, offset, 
 | `SM-AC-09` | Có vận đơn thuộc Customer và tài xế được phân công cụ thể | Từng vai trò gọi GET chi tiết theo `shipmentId` | Được quyền HTTP 200; không có quyền 403; ID sai 400; không tồn tại 404 | SM-REQ-09 | SM-TC-11 |
 | `SM-AC-10` | Có dữ liệu vận đơn với tọa độ và các mốc thời gian | Đọc kết quả create/list/detail | Cấu trúc `Shipment` thống nhất, thời điểm ISO 8601, tọa độ không đảo | SM-REQ-10 | SM-TC-12 |
 | `SM-AC-11` | Có tọa độ hợp lệ và mock provider. Kiểm tra thêm khi provider tắt hoặc lỗi | Tra cứu gợi ý rồi gửi POST tạo vận đơn với địa chỉ/tọa độ trực tiếp | Lookup trả kết quả hoặc lỗi theo hợp đồng. POST hợp lệ vẫn ghi vận đơn, lịch sử và Outbox | SM-REQ-11 | SM-TC-14, TC-UC01-11 |
+
+
+## Bổ sung được duyệt: tìm kiếm danh sách phục vụ UI/UX
+
+Theo yêu cầu người dùng cho phép bổ sung Backend hỗ trợ UI, giữ nguyên chức năng core. Truy vết: `SM-REQ-07/08 và quyền đọc danh sách trong FRD`; hợp đồng tại `docs/api/openapi.yaml`.
+
+- `SM-SEARCH-REQ-01`: Query `q` tùy chọn, tối đa 100 ký tự Unicode, trim; rỗng tương đương không lọc. Tìm chuỗi con trong mã vận đơn, tên hoặc số điện thoại người nhận, không phân biệt hoa/thường và dấu tiếng Việt; `%`, `_`, `\` được hiểu là ký tự thường. Query lặp, dạng mảng/object hoặc ký tự điều khiển bị từ chối 400.
+- `SM-SEARCH-REQ-02`: Lọc trong phạm vi quyền hiện hành trước đếm tổng và phân trang; giữ thứ tự cũ, response và các API ghi. Không đổi điều kiện khả dụng/phân công hoặc ETA.
+
+| AC | Given | When | Then |
+|---|---|---|---|
+| `SM-SEARCH-AC-01` | Có nhiều trang dữ liệu được phép đọc | Tìm tên không dấu hoặc định danh nằm ngoài trang đầu | Trả đúng trang kết quả và tổng số sau lọc, không yêu cầu tải toàn bộ danh sách |
+| `SM-SEARCH-AC-02` | Có dữ liệu ngoài quyền hoặc không đủ điều kiện | Tìm bằng query khớp dữ liệu đó | Không trả dữ liệu hoặc tổng số ngoài quyền/điều kiện; không ghi thay đổi nghiệp vụ |
+| `SM-SEARCH-AC-03` | Có query hợp lệ và sai định dạng | Gọi API với chuỗi rỗng, wildcard literal, q lặp/điều khiển/quá dài | Không lọc với chuỗi rỗng; không mở rộng wildcard; query sai trả 400 |
+
+## D2.5b.4h.5 · F03
+
+`SM-AC-BUSINESS-SORT` (UC01/UC02, `FR-COM-02`). Khi Dispatcher mở danh sách chung, phân trang theo mốc tạo, phân công hoặc đổi trạng thái gần nhất. GPS và ETA không ảnh hưởng thứ tự. API mặc định theo ngày tạo.

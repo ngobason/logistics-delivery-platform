@@ -1,7 +1,7 @@
 import type { ConsumeMessage, ConfirmChannel } from "amqplib";
 import { randomUUID } from "node:crypto";
 import type { Broker } from "./outbox-publisher";
-import { evaluateNotificationPolicy } from "./notification-policy";
+import { evaluateNotificationPolicy, type NotificationEvent } from "./notification-policy";
 import { prepareNotification, composeStoredNotification } from "./notification-composer";
 import type { RecipientDatabase } from "./notification-recipient";
 import type { NotificationProvider, ProviderResult } from "./notification-provider";
@@ -11,6 +11,7 @@ import { DEFAULT_RETRY_DELAYS, READY_QUEUE, validateRetryDelays } from "./notifi
 
 export type ConsumerStore = Pick<NotificationStore, "recoverExpired" | "createOrFind" | "claim" | "markCallStarted" | "heartbeat" | "saveOutcome">;
 export type ConsumerDependencies = { store: ConsumerStore; db: RecipientDatabase; provider: NotificationProvider;
+  projectInbox?: (event: NotificationEvent) => Promise<void>;
   handoff?: NotificationHandoffPublisher; retryDelays?: readonly number[];
   findDelivery?: NotificationStore["findDelivery"] };
 export type ProcessingResult = { action: "ACK" | "DEFER"; reason: string };
@@ -25,8 +26,20 @@ export async function processNotification(input: unknown, deps: ConsumerDependen
   try {
     const delays = deps.retryDelays ?? DEFAULT_RETRY_DELAYS; validateRetryDelays(delays);
     const decision = ready ? undefined : evaluateNotificationPolicy(input);
-    if (decision?.action === "SKIP") return { action: "ACK", reason: "SKIP" };
     if (decision?.action === "INVALID") return await reject("INVALID_EVENT");
+    if (decision?.action === "SKIP") {
+      await deps.projectInbox?.(decision.event);
+      return { action: "ACK", reason: "SKIP" };
+    }
+    const isNearDestination = decision?.action === "SEND" && decision.event.eventType === "NOTIFICATION_NEAR_DESTINATION";
+    if (isNearDestination) {
+      // The inbox validates against committed Outbox evidence independently of provider dedupe.
+      try {
+        await deps.projectInbox?.(decision.event);
+      } catch {
+        return defer("PROCESSING_FAILED");
+      }
+    }
     await deps.store.recoverExpired();
     // Consult durable identity first, including when the current recipient has
     // become inactive since a successful delivery. Never bypass event conflicts.
@@ -54,7 +67,16 @@ export async function processNotification(input: unknown, deps: ConsumerDependen
       prepared = () => composeStoredNotification({ eventId: stored.event_id, shipmentId: stored.shipment_id, milestone: stored.milestone }, deps.db);
     } else {
       if (decision?.action !== "SEND") return await reject("INVALID_EVENT");
-      delivery = await deps.store.createOrFind(decision.event);
+      try {
+        delivery = await deps.store.createOrFind(decision.event);
+      } catch (error) {
+        if (!isNearDestination && error instanceof NotificationStoreError && error.code === "RECIPIENT_ERROR") {
+          // A missing provider contact does not prevent delivery to an eligible in-app customer.
+          await deps.projectInbox?.(decision.event);
+        }
+        throw error;
+      }
+      if (!isNearDestination) await deps.projectInbox?.(decision.event);
       prepared = () => prepareNotification(decision.event, deps.db);
     }
     if (delivery.status === "SENT" || delivery.status === "SUPPRESSED") return { action: "ACK", reason: delivery.status };

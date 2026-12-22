@@ -29,13 +29,23 @@ def main():
                   if name != "ai-eta" or mode == "shadow"}
         for https in (False, True):
             args = ["docker", "compose", "-p", PROJECT]
-            for path in compose_files(mode, https) + (RELEASE_FILES if mode == "shadow" else RELEASE_FILES[:1]):
+            for path in compose_files(mode, https):
+                args.extend(["-f", path])
+            source = subprocess.run([*args, "config", "--format", "json"], env=env,
+                                    text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            require(source.returncode == 0, "Cloud source Compose validation failed.")
+            frontend = json.loads(source.stdout)["services"]["frontend"]
+            require(frontend["build"]["args"]["VITE_EXTERNAL_PROVIDERS"] == "disabled",
+                    "Cloud source build must disable external providers.")
+            for path in (RELEASE_FILES if mode == "shadow" else RELEASE_FILES[:1]):
                 args.extend(["-f", path])
             result = subprocess.run([*args, "config", "--format", "json"], env=env | release_env(images),
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
             require(result.returncode == 0, f"Compose validation failed for {mode}, HTTPS={https}.")
             config = json.loads(result.stdout)
             check_rendered(config, mode, https, images)
+            require("VITE_EXTERNAL_PROVIDERS" not in config["services"]["frontend"].get("environment", {}),
+                    "Cloud provider mode must be a build input.")
             if https:
                 api = config["services"]["core-api"]
                 require(api["networks"]["https-edge"]["ipv4_address"] == FIXTURE["CLOUD_HTTPS_CORE_IP"]

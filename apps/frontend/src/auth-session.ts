@@ -34,7 +34,7 @@ export async function login(email: string, password: string, signal: AbortSignal
   let response: Response;
   try {
     response = await fetch("/api/v1/auth/login", {
-      method: "POST", headers: { "Content-Type": "application/json" },
+      method: "POST", headers: { "Content-Type": "application/json", "X-Browser-Session": "1" },
       body: JSON.stringify({ email, password }), signal, redirect: "error", cache: "no-store",
     });
   } catch {
@@ -51,6 +51,30 @@ export async function login(email: string, password: string, signal: AbortSignal
   if (response.status === 400 || response.status === 413) throw new Error("Email hoặc mật khẩu không hợp lệ.");
   if (response.status !== 200) throw new Error("Dịch vụ đăng nhập tạm thời không khả dụng.");
 
+  return readSession(response, startedAt);
+}
+
+function browserSessionRequest(action: "session" | "logout", signal?: AbortSignal) {
+  return fetch(`/api/v1/auth/${action}`, {
+    method: "POST", headers: { "X-Browser-Session": "1" }, signal,
+    credentials: "same-origin", redirect: "error", cache: "no-store",
+  });
+}
+
+export async function restoreSession(signal: AbortSignal) {
+  const startedAt = Date.now();
+  const response = await browserSessionRequest("session", signal);
+  if (response.status === 401) return null;
+  if (!response.ok) throw new Error("Không thể khôi phục phiên đăng nhập.");
+  return readSession(response, startedAt);
+}
+
+export async function logoutBrowserSession() {
+  const response = await browserSessionRequest("logout", AbortSignal.timeout(5000));
+  if (response.status !== 204) throw new Error("Không thể đăng xuất.");
+}
+
+async function readSession(response: Response, startedAt: number): Promise<Session> {
   const body = await response.json().catch(() => null) as {
     accessToken?: unknown; tokenType?: unknown; expiresIn?: unknown; user?: Partial<SessionUser>;
   } | null;

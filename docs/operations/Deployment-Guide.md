@@ -102,18 +102,20 @@ Kết quả Redis hợp lệ là `PONG`; lệnh kiểm tra RabbitMQ phải kết
 
 ### 3.3. Áp dụng migration PostgreSQL
 
-Trên cơ sở dữ liệu mới, áp dụng các migration theo đúng thứ tự. Các lệnh dưới đây dùng tài khoản và tên database từ tệp `.env` mẫu ở mục 2.
+Trên cơ sở dữ liệu mới, khởi động riêng PostgreSQL rồi áp dụng migration `001`–`006` theo thứ tự trước khi khởi động ứng dụng. Các lệnh dưới đây dùng tài khoản và tên database từ tệp `.env` mẫu ở mục 2.
 
 ```powershell
-docker compose cp .\database\migrations\001_initial_schema.sql postgres:/tmp/001_initial_schema.sql
-docker compose exec postgres psql -v ON_ERROR_STOP=1 -U logistics_user -d logistics_db -f /tmp/001_initial_schema.sql
-```
-
-Đối với cấu hình có GPS/Tracking, tiếp tục:
-
-```powershell
-docker compose cp .\database\migrations\002_gps_tracking.sql postgres:/tmp/002_gps_tracking.sql
-docker compose exec postgres psql -v ON_ERROR_STOP=1 -U logistics_user -d logistics_db -f /tmp/002_gps_tracking.sql
+docker compose up -d --wait postgres
+if ($LASTEXITCODE -ne 0) { throw "PostgreSQL chưa sẵn sàng" }
+foreach ($migration in @(
+    "001_initial_schema.sql", "002_gps_tracking.sql", "003_notification_delivery.sql",
+    "004_notification_handoff.sql", "005_notification_triggers.sql", "006_customer_notification_inbox.sql"
+)) {
+    docker compose cp ".\database\migrations\$migration" "postgres:/tmp/$migration"
+    if ($LASTEXITCODE -ne 0) { throw "Không thể sao chép $migration" }
+    docker compose exec -T postgres psql -X -w -v ON_ERROR_STOP=1 -U logistics_user -d logistics_db -f "/tmp/$migration"
+    if ($LASTEXITCODE -ne 0) { throw "Không thể áp dụng $migration" }
+}
 ```
 
 Nếu thay đổi `POSTGRES_USER` hoặc `POSTGRES_DB` trong `.env`, thay các đối số `-U`, `-d` tương ứng. Migration `001` tạo PostGIS, các bảng nghiệp vụ, lịch sử GPS và Outbox; migration `002` bổ sung sổ chống trùng GPS và bảng vị trí mới nhất bền vững.
@@ -164,18 +166,15 @@ Compose khởi động Core API, Outbox Publisher, Frontend và các dịch vụ
 
 ### 4.2. Cấu hình có GPS Worker
 
-Áp dụng migration `001` đến `005` trước khi khởi động GPS Worker. Với database đã có `001` và `002`, áp dụng các migration Notification còn thiếu theo thứ tự:
+Áp dụng migration `001` đến `006` cho stack demo đầy đủ. Với database đã có migration, chỉ chạy các file còn thiếu theo thứ tự bằng lệnh ở mục 3.
 
-```powershell
-foreach ($migration in @("003_notification_delivery.sql", "004_notification_handoff.sql", "005_notification_triggers.sql")) {
-    docker compose cp ".\database\migrations\$migration" "postgres:/tmp/$migration"
-    if ($LASTEXITCODE -ne 0) { throw "Không thể sao chép $migration" }
-    docker compose exec postgres psql -v ON_ERROR_STOP=1 -U logistics_user -d logistics_db -f "/tmp/$migration"
-    if ($LASTEXITCODE -ne 0) { throw "Không thể áp dụng $migration" }
-}
-```
+GPS Worker kiểm tra index của migration `005` trước khi nhận GPS. Để demo inbox và Mock Provider, dùng thêm `-f compose.notification.yaml` cùng cấu hình Notification, hai HMAC key và RabbitMQ vhost `/`. Dùng Outbox Publisher và Notification Worker cùng phiên bản rồi gửi điểm GPS. Với browser E2E dùng container worker, chạy `npx tsx test/helpers/prepare-gps-schema.ts` từ `apps/core-api` sau khi PostgreSQL fixture sẵn sàng và trước khi khởi động container worker.
 
-GPS Worker kiểm tra index của migration `005` trước khi nhận GPS. Để demo tới Mock Provider, dùng thêm `-f compose.notification.yaml` cùng cấu hình Notification, hai HMAC key và RabbitMQ vhost `/`. Dùng Outbox Publisher và Notification Worker cùng phiên bản rồi gửi điểm GPS. Với browser E2E dùng container worker, chạy `npx tsx test/helpers/prepare-gps-schema.ts` từ `apps/core-api` sau khi PostgreSQL fixture sẵn sàng và trước khi khởi động container worker.
+Với Cloud đã ở `005`, làm theo quy trình nâng cấp và kiểm tra schema ở mục 10.6.
+
+Phiên trình duyệt yêu cầu frontend và đường dẫn `/api/` cùng origin. Local demo qua `http://127.0.0.1:5173` hoặc `http://localhost:5173` dùng chế độ loopback. Với Azure HTTPS managed, ingress chuyển Host công khai chuẩn đến Core để kiểm tra Origin. Với deployment cần override, thêm `-f compose.browser-session.yaml` vào cấu hình Compose và đặt `BROWSER_SESSION_ORIGIN` bằng origin HTTPS của frontend, không có dấu gạch chéo cuối. Override là thay đổi cấu hình runtime và cần quy trình riêng ngoài cutover chỉ đổi image. Cùng một phiên dùng chung Redis và JWT secret trên các instance Core. Khi kiểm tra staging, đăng nhập, tải lại trang chi tiết, kiểm tra cookie Secure/HttpOnly/SameSite và thử logout rồi tải lại.
+
+Migration `006` tạo inbox rỗng và không nạp lại sự kiện đã xử lý. Các sự kiện hợp lệ mới được Worker xử lý, kể cả sự kiện từ seed demo, có thể tạo thông báo. Khi kiểm thử demo, ghi lại số chưa đọc ban đầu và kiểm tra phần tăng sau các mốc mới, hoặc dùng thao tác đánh dấu tất cả đã đọc từ chuông Customer trước khi kích hoạt mốc kiểm thử.
 
 ```powershell
 docker compose -f compose.yaml -f compose.gps.yaml up -d --build --wait
@@ -422,12 +421,24 @@ cloud+=(-f compose.cloud.yaml)
 ```
 
 - **Rule:** Core chỉ dùng Rule ETA. **Shadow:** Lớp cloud riêng cho AI bổ sung chính sách restart/log, cố định `AI_ETA_MODE=shadow` và URL inference nội bộ. Rule ETA vẫn quyết định ETA trả về. Trước khi khởi động shadow, cung cấp `AI_ETA_MODEL_HOST_PATH` tuyệt đối đến artifact `v2-mae/hgb-b-mae` đã xác minh kích thước và SHA-256, cho UID `10001` quyền đọc. Compose mount file chỉ đọc và inference tiếp tục kiểm tra artifact khi khởi động. Xác nhận `/readyz` trong mạng nội bộ.
-- **Lần đầu hoặc nâng cấp:** Dùng `"${cloud[@]}" up -d --wait postgres redis rabbitmq` để chuẩn bị hạ tầng. Trước khi khởi động ứng dụng, áp dụng migration `001`–`005` theo thứ tự còn thiếu, xác minh schema và AMQP/vhost, rồi chuẩn bị tài khoản và dữ liệu demo tổng hợp theo mục 3. Probe hạ tầng chỉ kiểm tra khả dụng của service. Compose không thực thi migration hoặc tự cấp tài khoản.
+- **Database mới:** Dùng `"${cloud[@]}" up -d --wait postgres redis rabbitmq` để chuẩn bị hạ tầng. Từ gốc archive đã duyệt, áp dụng đủ migration `001`–`006` theo thứ tự bằng lệnh dưới đây, xác minh schema và AMQP/vhost, rồi chuẩn bị tài khoản và dữ liệu demo tổng hợp theo mục 3. Probe hạ tầng chỉ kiểm tra khả dụng của service. Với database đang sử dụng, làm theo quy trình nâng cấp ở mục 10.6. Compose không thực thi migration hoặc tự cấp tài khoản.
 - **Khởi động ứng dụng:** Trong quy trình build tại chỗ, dùng `"${cloud[@]}" build "${build_services[@]}"` rồi `"${cloud[@]}" up -d --no-build --remove-orphans`. Core là build duy nhất của image dùng chung cho API, Outbox, GPS và Notification. `--remove-orphans` dọn container AI nếu chuyển từ shadow về rule trong cùng project. Sau khi VM khởi động lại, chạy lại `up` với đúng cấu hình và image đã chuẩn bị, kiểm tra `ps`, login, GPS/SSE, tiến độ Outbox/Mock Notification và readiness AI nếu dùng shadow.
 - **Vận hành:** Notification giữ `NODE_ENV=test`, Mock Provider, 75 giây dừng và `restart: "no"`. Lệnh `up` toàn stack khởi động runner dưới sự kiểm soát của người vận hành sau khi schema và broker sẵn sàng. Kiểm tra lỗi startup trước khi khởi động lại runner. Các service còn lại dùng `unless-stopped`. Log `json-file` giới hạn `10m` mỗi file và tối đa `3` file cho từng container. Core giữ 30 giây dừng có kiểm soát.
 - **Dừng trước khi deallocate:** Dừng frontend và Core bằng `"${cloud[@]}" stop frontend core-api`, sau đó chạy `"${cloud[@]}" stop` để dừng các thành phần còn lại với thời gian shutdown đã cấu hình. Kiểm tra service đã dừng trước khi deallocate. Giữ named volumes, sao lưu ngoài VM và kiểm thử khôi phục trước khi nâng cấp.
 
-Reverse geocoding phía Core được cố định ở chế độ tắt. Bản đồ và routing trong trình duyệt có phụ thuộc bên ngoài hiện hữu. Khi kiểm thử riêng, dùng dữ liệu tổng hợp và chặn hoặc mock các request này. Trước phát hành công khai, cần phê duyệt các phụ thuộc trình duyệt hoặc áp dụng chính sách chặn phù hợp, hoàn tất quản lý secrets và image CI/CD, kiểm tra TLS, forwarded headers, SSE, rollback và phục hồi trên VM.
+Reverse geocoding phía Core được cố định ở chế độ tắt. Tạm thời, trước checkpoint Azure Maps, Frontend Cloud được build với `VITE_EXTERNAL_PROVIDERS=disabled` qua `compose.cloud.yaml` hoặc `infra/deploy/release-images.sh`. Trình duyệt không yêu cầu tile OpenStreetMap, routing OSRM hay reverse geocoding. Dùng địa chỉ và tọa độ nhập thủ công. Hành trình GPS, vị trí, trạng thái và ETA từ Core vẫn hiển thị, kể cả khi không có nền bản đồ. CSP hiện tại tiếp tục được áp dụng. Local Vite và Docker build thông thường mặc định `enabled` để giữ hành vi bản đồ demo. Chế độ là cấu hình lúc build, không thêm biến môi trường runtime vào release managed. Khi kiểm thử riêng, dùng dữ liệu tổng hợp và mock các provider.
+
+Bootstrap Ubuntu cho database mới, sau khi PostgreSQL đã healthy. Dừng khởi động ứng dụng nếu lệnh này lỗi.
+
+```bash
+(
+  set -e
+  for migration in database/migrations/{001,002,003,004,005,006}_*.sql; do
+    "${cloud[@]}" exec -T postgres sh -ec \
+      'exec psql -X -w -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$migration"
+  done
+)
+```
 
 ### 10.2. Kết quả nghiệm thu Cloud Runtime (D2.4)
 
@@ -1065,6 +1076,8 @@ Repository operator cần cấu hình các mục sau trong GitHub **trước khi
 
 Tham chiếu [GitHub Rulesets](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository), [GitHub Environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments), [Actions settings](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/enabling-features-for-your-repository/managing-github-actions-settings-for-a-repository) và [GHCR](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry).
 
+Frontend trong cả CI và Azure publication được build với `--build-arg VITE_EXTERNAL_PROVIDERS=disabled`. Smoke kiểm tra label `org.logistics-delivery.external-providers=disabled` của chính image ứng viên trước khi chạy stack. Workflow publish dùng image đã qua smoke và ghi digest vào manifest theo quy trình hiện có.
+
 #### Chuẩn bị release trên VM
 
 1. Security reviewer xử lý gate F06 cho đúng commit và dependencies của runtime theo mục 13. Bản vá lockfile Core đã commit; còn phải xác minh image theo digest được duyệt và ghi quyết định security trước publication/rollout. F05 về paired telemetry vẫn mở. Repository operator chỉ tạo tag và yêu cầu reviewer duyệt publication sau khi có phê duyệt phát hành riêng. Output CI và phê duyệt publication là đầu vào cho phê duyệt triển khai riêng của VM operator.
@@ -1072,6 +1085,26 @@ Tham chiếu [GitHub Rulesets](https://docs.github.com/en/repositories/configuri
 3. Duy trì `/etc/logistics-delivery/cloud.env` ở quyền chỉ root đọc và ghi. Ở lần chuyển đầu tiên, xác minh nội dung file này với bản baseline đã duyệt trong nơi lưu bí mật trước khi cho phép controller ghi nhận baseline. Với Shadow, kiểm tra file model theo mount đã duyệt, root-owned, nằm ngoài release archive, với UID `10001` đọc được. Giữ model, dữ liệu và runtime env ngoài archive, source, image và artifact. Quy trình chạy trong quyền Docker root hiện có và chỉ cần GHCR pull auth. Sau một lần phê duyệt cấp quyền riêng, dùng danh tính có quyền đọc ba package và token classic chỉ có `read:packages` theo GHCR. Dùng `docker login ghcr.io --password-stdin` với Docker credential store được bảo vệ, hoặc đăng xuất ngay sau khi pull và apply hoàn tất. Truyền giá trị từ nơi lưu bí mật. Tránh shell history, tham số dòng lệnh và log cho credential.
 4. Database owner xác nhận schema đang dùng tương thích với **cả hai** release, đặc biệt khi có migration. Xác minh backup và phương án khôi phục ngoài VM. Ký duyệt từng lần apply hoặc rollback trước khi dùng `--schema-compatible`. Quy trình image chỉ làm việc với schema hiện có.
 5. Trong cửa sổ rollout đã duyệt, dành đủ chỗ cho các image đích, image hiện tại và image quay lui. Giữ nguyên project, topology, TLS policy và NSG. Tạm dừng các thao tác Compose thủ công, chỉnh runtime env/model, restart VM và image prune trong cùng cửa sổ. Chạy controller qua phiên SSH ổn định. Script dùng lock chung trên VM và Docker socket cục bộ. Thay đổi có chủ đích đối với credentials, model, mạng, mount hoặc cấu hình runtime cần cửa sổ và quy trình phê duyệt riêng cùng phương án cập nhật baseline đã xác minh. Quy trình rollout image sẽ chặn khi phát hiện drift.
+
+#### Nâng schema Cloud từ 005 lên 006 (D2.5b.6.3c)
+
+Trước cutover, **chạy controller mới từ archive release đã duyệt trên VM**, gồm `infra/deploy/deploy.py` và `infra/deploy/check-inbox-schema.sql`. Controller cũ chỉ nhận xác nhận vận hành `--schema-compatible` và thiếu kiểm tra Inbox tự động. Không cần cài dịch vụ hoặc thay controller toàn hệ thống. Giữ baseline, journal và `cloud.env` đã duyệt. Nếu còn journal pending từ đợt deploy trước `006`, hoàn tất recovery bằng controller đã duyệt của đợt đó trước khi nâng schema.
+
+1. Database owner xác minh database đang chạy đúng project `logistics-delivery-cloud`, đã có đủ `001`–`005`, chưa có `006`, và tương thích với image hiện tại và image quay lui. Xác minh backup ngoài VM và phương án phục hồi trên database riêng. Dành cửa sổ thay đổi được phê duyệt, tạm dừng các rollout và thay đổi schema khác.
+2. Dùng mảng `cloud` của mục 10.1 trỏ vào project đang chạy, cùng topology hiện có, và nhập `revision` là SHA đầy đủ của release đã duyệt. Áp dụng đúng file `006` từ archive đã staging. Chỉ tiếp tục nếu pipeline trả về thành công. Nếu trạng thái chưa rõ, kiểm tra schema thực tế trước khi cân nhắc chạy lại.
+
+   ```bash
+   set -o pipefail
+   sudo cat "/var/lib/logistics-delivery/releases/$revision/database/migrations/006_customer_notification_inbox.sql" |
+     "${cloud[@]}" exec -T postgres sh -ec \
+       'exec psql -X -w -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+   ```
+
+3. Migration thêm bảng Inbox, ràng buộc và hai index trong một transaction. Dữ liệu vận đơn được giữ nguyên và inbox bắt đầu rỗng. Chạy `preflight` của controller mới để kiểm tra schema đã commit. Controller chạy SQL chỉ đọc với timeout trên container PostgreSQL đã xác minh, kiểm tra các cột Inbox, hai index hợp lệ và quyền ghi cần thiết của tài khoản ứng dụng dùng chung. `apply` kiểm tra trước pull và lặp lại ngay trước khi ghi journal cutover. `verify` và rollback thủ công cũng yêu cầu giữ schema `006`. Vẫn cần database owner duyệt `--schema-compatible` cho cả hai image. Lỗi schema dừng thao tác trước khi thay container. Việc áp dụng migration là thao tác riêng của database owner.
+
+Gate Inbox chấp nhận cấu trúc bảng bền vững sáu cột của migration `006`, gồm đúng năm ràng buộc và hai index thực thi khóa chính và khóa duy nhất. Gate chấp nhận đổi tên ràng buộc và index, cũng như thêm index thường. Ràng buộc bổ sung và index unique hoặc exclusion bổ sung có thể chặn thao tác ghi hoặc khiến `ON CONFLICT DO NOTHING` bỏ qua thông báo hợp lệ, nên gate từ chối các cấu trúc này. Biểu thức CHECK phải dùng dạng danh sách mốc mà PostgreSQL tạo từ migration. Thứ tự các mốc có thể thay đổi. Các dạng biểu thức khác, kể cả chuỗi điều kiện `OR` tương đương, nằm ngoài phạm vi tương thích.
+
+Tài khoản ứng dụng cần SELECT trên sáu cột Inbox, INSERT trên `event_id`, `shipment_id`, `customer_id`, `kind`, `occurred_at` và UPDATE trên `read_at`. Có thể cấp INSERT theo từng cột. SQL gate kiểm tra quyền trên bảng Inbox. Các truy vấn nghiệp vụ vẫn cần quyền hiện có trên các bảng liên quan.
 
 #### Preflight, apply, verify và rollback
 
@@ -1103,6 +1136,8 @@ Apply chỉ pull các digest ứng dụng trong mode đang chạy. Controller gh
 
 Sau apply hoặc rollback, kiểm tra riêng từ địa chỉ quản trị trong allowlist qua HTTPS và xác minh bên ngoài allowlist vẫn bị chặn theo mục 10.3. Khi chạy tunnel-only, kiểm tra qua tunnel hiện có. Dùng dữ liệu demo tổng hợp đã duyệt để kiểm tra login, GPS/SSE, Outbox và Mock Notification trong cửa sổ vận hành. Probe loopback trong controller xác minh đường đi TLS và Core qua Host Nginx, còn NSG cần kiểm tra từ các nguồn mạng tương ứng.
 
+Sau khi hội tụ vào release có Inbox, đăng nhập qua frontend bằng Customer tổng hợp đã duyệt và mở chuông. Xác minh `GET /api/v1/notifications` trả `200` với `data` và `unreadCount`, rồi dùng vận đơn tổng hợp để xác minh mục mới và trạng thái đã đọc. Health của Core không kiểm tra được đường dẫn này. Chỉ ghi kết quả và số đếm tổng hợp. Giữ mật khẩu, Bearer, cookie và nội dung phản hồi ngoài log, shell history, ảnh và artifact. Nếu probe thất bại, dừng nghiệm thu và dùng quy trình rollback đã duyệt khi cần.
+
 Khi readiness thất bại, controller thử tự quay về release đã được xác minh trước đó. Nếu phiên bị gián đoạn hoặc tự rollback thất bại, `state.json` giữ release đang xử lý và apply mới bị chặn. Sau khi lệnh Docker còn chạy đã kết thúc và có phê duyệt tương thích schema, dùng controller đã duyệt với cùng lựa chọn topology.
 
 ```bash
@@ -1112,11 +1147,13 @@ Khi readiness thất bại, controller thử tự quay về release đã đượ
 
 Rollback từ trạng thái pending khôi phục release đã xác minh gần nhất. Rollback thông thường chuyển về release trước và giữ cả hai để có thể chuyển lại khi được duyệt. Controller dùng các digest hoặc image ID đã ghi nhận và kiểm tra lại manifest, source Compose cùng fingerprint cấu hình hiệu lực của đích quay lui. Nếu manifest, Compose hoặc env bị thay thế, phục hồi đúng bản đã duyệt từ nơi lưu bảo vệ trước khi chạy lại rollback. Một lần build khác của cùng source SHA có digest khác cần revision mới để phát hành. Giữ source archive, manifest, journal, frozen model và các image được giữ lại cho hai release. Tránh `docker image prune -a` trong thời gian cần rollback. Giữ nguyên journal khi recovery thất bại để VM operator và database owner xử lý. Nếu thiếu image đã xác minh, cần khôi phục đúng digest hoặc image ID đã ghi nhận theo quy trình riêng được duyệt. Native rollback HTTPS qua reboot tiếp tục thuộc D5.
 
+Quay lui image với schema `006` đã commit và giữ nguyên volume PostgreSQL, các hàng thông báo và `read_at`. Khôi phục backup trước `006` hoặc xóa bảng sẽ làm mất những thay đổi này và nằm ngoài rollback image. Release cũ có thể chưa hiển thị Inbox. Các event mà Worker cũ đã ACK trong thời gian rollback không được tự phát lại vào Inbox khi nâng image lại.
+
 ## 11. Kiểm tra tự động qua CI
 
 [CI](../../.github/workflows/ci.yml) chạy build, unit test và integration Core, Auth, Notification, cùng lint/test/build Frontend. Workflow GPS giữ typecheck, integration và Playwright E2E ở cả chế độ test thông thường và production containers. Workflow AI ETA giữ inference tests và kiểm tra runtime image cô lập. Cả ba tái sử dụng qua `workflow_call` trên tag phát hành.
 
-Release candidate checks dùng Compose thật với digest tổng hợp khác nhau để kiểm tra preflight và apply cho cả lần chuyển đầu tiên và lần nâng cấp đã có journal. Ma trận bao phủ Rule và Shadow, mỗi mode có và không có HTTPS. Các test này mô phỏng thao tác Engine và kiểm tra drift, lỗi readiness, khôi phục và thay thế input. CI chạy thêm test lock thật trên Linux. Rule smoke chạy trên stack CI cô lập với schema và dữ liệu cấu hình tổng hợp. Image AI kiểm tra dependencies, import và từ chối khởi động khi thiếu model. Readiness với frozen model thật và allowlist HTTPS thuộc gate triển khai được phê duyệt riêng.
+Release candidate checks dùng Compose thật với digest tổng hợp khác nhau để kiểm tra preflight và apply cho cả lần chuyển đầu tiên và lần nâng cấp đã có journal. Ma trận bao phủ Rule và Shadow, mỗi mode có và không có HTTPS. Các test này mô phỏng thao tác Engine và kiểm tra drift, lỗi readiness, khôi phục và thay thế input. CI chạy thêm test lock thật trên Linux. Rule smoke dùng stack CI cô lập, áp dụng lần lượt `001`–`006`, xác nhận SQL gate thất bại ở `005` và đạt ở `006`. Sau khi khởi động, probe đăng nhập Customer tổng hợp và đọc Inbox qua frontend Nginx, với kết quả inbox rỗng ở database mới. Mật khẩu sinh trong tiến trình probe và Bearer giữ trong bộ nhớ. Image AI kiểm tra dependencies, import và từ chối khởi động khi thiếu model. Readiness với frozen model thật và allowlist HTTPS thuộc gate triển khai được phê duyệt riêng.
 
 ## 12. D3 – Single-VM monitoring and observability
 

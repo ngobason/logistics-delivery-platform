@@ -333,8 +333,10 @@ class Deployment:
             spec = config["services"][name]
             old = image_runtime(spec, defaults[old_ids[key]])
             new = image_runtime(spec, defaults[new_ids[key]])
+            ignored_metadata = version_metadata | ({"ACME_VERSION"} if name == "frontend" else set())
             for settings in (old, new):
-                settings["Env"] = {key: value for key, value in settings["Env"].items() if key not in version_metadata}
+                settings["Env"] = {key: value for key, value in settings["Env"].items()
+                                    if key not in ignored_metadata or key in (spec.get("environment") or {})}
             require(old == new, f"Release changes the image runtime defaults for {name}.")
 
     def inspect_running(self, ids, config, *, infrastructure_only=False, require_application_ready=True):
@@ -407,6 +409,16 @@ class Deployment:
         # Always re-resolve core-api after backend convergence, even if the frontend digest is unchanged.
         call(*options, "--force-recreate", "frontend", stage="Frontend upstream refresh", timeout=180)
         require(self.verify(call, config, ids) == infrastructure, "Infrastructure containers changed during deployment.")
+
+    def verify_inbox_schema(self, postgres):
+        sql = Path(__file__).with_name("check-inbox-schema.sql").read_text(encoding="utf-8")
+        result = self.docker(
+            "exec", postgres, "timeout", "-s", "KILL", "8s", "sh", "-ec",
+            'export PGCONNECT_TIMEOUT=2 PGOPTIONS="-c default_transaction_read_only=on -c statement_timeout=3000"; '
+            'exec psql -X -w -qAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"',
+            "--", sql, stage="Customer Inbox schema probe", timeout=10, check=False,
+        )
+        require(result == "t", "Customer Inbox schema check failed. Verify migration 006 on the managed database.")
 
     def prepare(self, slot):
         refs = self.images(slot)
@@ -488,6 +500,7 @@ class Deployment:
         old_ids = current["legacy"] if state["current"] is None else self.image_ids(current, old_refs)
         infrastructure = self.verify(old_call, old_config, old_ids)
         self.require_runtime(state)
+        self.verify_inbox_schema(infrastructure[0])
         if preflight:
             return
         for name, ref in refs.items():
@@ -506,6 +519,7 @@ class Deployment:
         self.require_runtime(state)
         self.checked_sources(current)
         self.checked_sources(target)
+        self.verify_inbox_schema(infrastructure[0])
         state["accepted"][revision] = target
         state.update(current=current, pending=target, runtime=fingerprint(self.runtime_input))
         save_state(self.state_path, state)
@@ -545,6 +559,7 @@ class Deployment:
                                                   require_application_ready=False)
         self.require_runtime(state)
         self.checked_sources(target)
+        self.verify_inbox_schema(infrastructure[0])
         if not recovering:
             state["pending"] = target
             save_state(self.state_path, state)
@@ -563,7 +578,8 @@ class Deployment:
         require(state["pending"] is None and state["current"] is not None, "No verified current release; check recovery state.")
         slot = state["current"]
         refs, call, config = self.prepare(slot)
-        self.verify(call, config, self.image_ids(slot, refs))
+        infrastructure = self.verify(call, config, self.image_ids(slot, refs))
+        self.verify_inbox_schema(infrastructure[0])
         self.require_runtime(state)
         self.checked_sources(slot)
 

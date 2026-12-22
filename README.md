@@ -79,11 +79,11 @@ docker compose down
 
 Các named volume hiện có (`postgres_data`, `redis_data`, `rabbitmq_data`) được
 giữ nguyên. Compose không tự chạy migration hoặc tạo dữ liệu mẫu; thực hiện
-`database/migrations/001_initial_schema.sql` thủ công khi dùng database mới.
+các migration `001`–`006` theo thứ tự khi dùng database mới.
 
 **4. Khởi tạo Database**
 
-Ở lần chạy đầu tiên trên Database mới, thực thi `database/migrations/001_initial_schema.sql` trên PostgreSQL của Docker Compose để tạo các bảng, ràng buộc và index. Migration tạo **cấu trúc**, không tự tạo tài khoản hay dữ liệu thử nghiệm.
+Ở lần chạy đầu tiên, áp dụng các migration trong `database/migrations/` theo [hướng dẫn triển khai](docs/operations/Deployment-Guide.md). Với stack đã áp dụng đến `005`, chỉ áp dụng `006_customer_notification_inbox.sql` trước khi chạy Core API và Notification Worker mới. Migration tạo inbox rỗng. Các sự kiện mới được xử lý, kể cả sự kiện hợp lệ từ seed demo, có thể tạo thông báo.
 
 > Hiện chưa có quy trình seed dữ liệu mẫu dùng chung. Để kiểm thử các Use Case cần Customer, Dispatcher và Driver, hãy chuẩn bị dữ liệu tương ứng trong Database local.
 

@@ -2,6 +2,7 @@ import type { ConfirmChannel } from "amqplib";
 import type { Pool, PoolConfig } from "pg";
 import { NotificationConsumer } from "./notification-worker";
 import { NotificationStore } from "./notification-store";
+import { projectNotificationInbox } from "./notification-inbox";
 import { NotificationHandoffStore } from "./notification-handoff-store";
 import { NotificationHandoffPublisher } from "./notification-handoff-publisher";
 import { MockNotificationProvider } from "./notification-provider";
@@ -150,6 +151,7 @@ export function assembleRunner(config: RunnerConfig, pool: Pool, brokerFactory: 
   const handoffStore = new NotificationHandoffStore(pool, config.handoffKey);
   const publisher = new NotificationHandoffPublisher(handoffStore, () => publishing.connect());
   const deps = { store, db: pool, provider: new MockNotificationProvider(), handoff: publisher,
+    projectInbox: (event: Parameters<typeof projectNotificationInbox>[1]) => projectNotificationInbox(pool, event),
     findDelivery: (id: string) => store.findDelivery(id) };
   const consumers = ([undefined, READY_QUEUE] as const).map(queue => new NotificationConsumer(deps, {
     enabled: true, environment: config.environment, queue, prefetch: config.prefetch,
@@ -162,6 +164,7 @@ export function assembleRunner(config: RunnerConfig, pool: Pool, brokerFactory: 
       // Read-only shape check: no migration execution or fixture writes.
       await pool.query("SELECT id, customer_id, current_status FROM shipments LIMIT 0");
       await pool.query("SELECT id, role, is_active, email FROM users LIMIT 0");
+      await pool.query("SELECT event_id, customer_id, shipment_id, kind, occurred_at, read_at FROM customer_notification_inbox LIMIT 0");
       await pool.query("SELECT id, event_id, shipment_id, customer_id, shipment_version, milestone, channel, template_version, event_digest, status, attempt_count, next_attempt_at, claim_token, lease_until, created_at, updated_at FROM notification_deliveries LIMIT 0");
       await pool.query("SELECT id, delivery_id, attempt_no, claim_token, phase, outcome, call_started_at, finished_at, error_code, claimed_at FROM notification_attempts LIMIT 0");
       await pool.query("SELECT id, delivery_id, attempt_id, event_id, generation, destination, status, claim_token, lease_until, publish_attempts, next_publish_at, rejection_digest, rejection_code, created_at, confirmed_at FROM notification_handoffs LIMIT 0");

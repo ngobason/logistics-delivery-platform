@@ -1,6 +1,7 @@
 import { useSessionFetch } from "./auth-session";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { SearchForm } from "./SearchForm";
 import { TrackingMap } from "./TrackingMap";
 import type { Coordinates } from "./delivery-route";
 import { statusLabels, type ShipmentStatus } from "./shipment-status";
@@ -91,6 +92,7 @@ function preferNewerShipmentVersions(
 export default function DriverDashboard({ token }: Props) {
   const apiFetch = useSessionFetch();
 const [shipments, setShipments] = useState<DriverShipment[]>([]);
+const [searchQuery, setSearchQuery] = useState("");
 const [shipmentTotal, setShipmentTotal] = useState(0);
 const [shipmentOffset, setShipmentOffset] = useState(0);
 
@@ -153,6 +155,7 @@ let fetchSucceeded = false;
   offset: String(shipmentOffset),
 });
 
+    if (searchQuery) params.set("q", searchQuery);
     const response = await apiFetch(`/api/v1/shipments?${params}`, {
       headers: {
         Authorization: `Bearer ${requestToken}`,
@@ -165,6 +168,7 @@ let fetchSucceeded = false;
 ) return;
 
     if (!response.ok) {
+      if ([401, 403, 404].includes(response.status)) { setShipments([]); setShipmentTotal(0); setExpandedId(null); }
       throw new Error(await getApiError(response));
     }
 
@@ -209,7 +213,7 @@ if (page.data.length === 0 && shipmentOffset > 0) {
 }
 
 return fetchSucceeded;
-}, [apiFetch, token, shipmentOffset]);
+}, [apiFetch, token, shipmentOffset, searchQuery]);
 
 
 useEffect(() => {
@@ -335,6 +339,12 @@ if (response.status === 409) {
 }
 
 if (!response.ok) {
+  if ([401, 403, 404].includes(response.status)) {
+    fetchRequestRef.current += 1;
+    setLoading(false);
+    setShipments(current => current.filter(item => item.id !== shipment.id));
+    setExpandedId(null);
+  }
   if (response.status < 500) {
     idempotencyKeysRef.current.delete(idempotencyKeyId);
   }
@@ -424,14 +434,7 @@ if (!fetchSucceeded) {
 
   return (
     <section className="driver-dashboard">
-      <div className="page-heading">
-        <p className="eyebrow">DRIVER WORKSPACE</p>
-        <h2>Khu vực tài xế</h2>
-        <p className="description">
-          Quản lý đơn hàng được phân công và cập nhật tiến trình giao hàng.
-        </p>
-      </div>
-
+      <p className="scope-note">Thống kê công việc trên trang hiện tại</p>
       <section className="summary-grid" aria-label="Thống kê công việc">
         <article className="summary-card">
           <p>Đơn đang thực hiện</p>
@@ -479,6 +482,7 @@ if (!fetchSucceeded) {
           </button>
         </div>
 
+        <SearchForm value={searchQuery} onSearch={query => { setSearchQuery(query); setShipmentOffset(0); }} />
         {error && (
           <p className="error-message" role="alert">
             {error}
@@ -493,10 +497,10 @@ if (!fetchSucceeded) {
 
         {loading && shipments.length === 0 ? (
           <p className="empty-state">Đang tải danh sách đơn hàng...</p>
-        ) : shipments.length === 0 ? (
+        ) : shipments.length === 0 && !error ? (
           <div className="empty-state">
-            <strong>Hiện chưa có đơn hàng đang thực hiện</strong>
-            <p>Các đơn được phân công sẽ xuất hiện tại đây.</p>
+            <strong>{searchQuery ? "Không tìm thấy vận đơn phù hợp" : "Hiện chưa có đơn hàng đang thực hiện"}</strong>
+            <p>{searchQuery ? "Thử tìm bằng mã vận đơn, tên hoặc số điện thoại khác." : "Các đơn được phân công sẽ xuất hiện tại đây."}</p>
           </div>
         ) : (
           <div className="driver-shipment-list">
@@ -512,7 +516,6 @@ if (!fetchSucceeded) {
                 <article className="driver-shipment-card" key={shipment.id}>
                   <div className="driver-shipment-heading">
                     <div>
-                      <p className="eyebrow">MÃ VẬN ĐƠN</p>
                       <h3>{shipment.trackingCode}</h3>
                     </div>
 
@@ -580,6 +583,7 @@ if (!fetchSucceeded) {
                       <button
                         type="button"
                         key={next.value}
+                        className={next.value === "FAILED_DELIVERY" ? "danger-button" : undefined}
                         disabled={isUpdating || updatingId !== null}
                         onClick={() => {
   if (next.value === "FAILED_DELIVERY") {
@@ -650,6 +654,13 @@ if (!fetchSucceeded) {
                         shipmentId={shipment.id}
                         token={token}
                         destination={shipment.dropoff}
+                        onAccessLost={() => {
+                          fetchRequestRef.current += 1;
+                          setLoading(false);
+                          setShipments(current => current.filter(item => item.id !== shipment.id));
+                          setExpandedId(null);
+                          setError("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại. Hãy làm mới danh sách.");
+                        }}
                         onVersionChange={(version) =>
                           handleTrackingVersion(shipment.id, version)
                         }

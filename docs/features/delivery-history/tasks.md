@@ -267,3 +267,9 @@ Files: shipments-journey.ts, tracking-routes.ts, server.ts, journey-tracking.int
 Steps: register authorized cursor Journey route; use shared ETA for REST and SSE refresh; preserve GPS processing and subscriber semantics; exercise ordering, backfill, permissions, ETA and SSE regressions.
 Verification: npm run build; npm run typecheck:integration:core; npm test; npm run test:integration:core; npm run test:integration:gps. Use isolated test services.
 Done when corresponding HTTP/DB and SSE cases pass, contracts agree and actual results are reported separately.
+
+## D2.5b.4h.5 · F02
+
+Kiểm tra phiên bản tăng, giữ trang và hủy yêu cầu cũ. Gửi frame GPS, trùng/cũ và Rule ETA để xác nhận số lần đọc lịch sử.
+
+Kiểm chứng R01 bằng SSE kết thúc với HTTP 500, phản hồi dưới phiên bản mục tiêu và phản hồi hợp lệ. Kiểm tra chi tiết, lịch sử và danh sách tự đồng bộ trong cùng workspace.

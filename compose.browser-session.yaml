@@ -1,0 +1,6 @@
+# Optional for a deployment that needs an explicit HTTPS browser origin.
+# Add after compose.yaml. Managed Cloud image-only releases omit this layer.
+services:
+  core-api:
+    environment:
+      BROWSER_SESSION_ORIGIN: ${BROWSER_SESSION_ORIGIN:?Set BROWSER_SESSION_ORIGIN to the frontend HTTPS origin}

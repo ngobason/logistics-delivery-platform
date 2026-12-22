@@ -303,3 +303,9 @@ npx tsx --test test/notifications.integration.ts
 3. Hai luồng bổ sung late-risk và dưới 1 km dùng contract được nhóm phê duyệt, không tự phát minh routing/event mới hoặc sửa GPS của nhóm phụ trách GPS/Tracking.
 4. Có đủ test nghiệp vụ, lỗi, recovery, GPS, logging và bảo mật; kết quả được ghi theo lệnh thực chạy, không suy diễn đã PASS từ tài liệu.
 5. Không thay đổi ngoài phạm vi các hợp đồng Core/API/Event/Database chưa được duyệt; tài liệu `requirements.md`, `design.md`, `tasks.md` phải được rà soát đồng bộ sau mọi quyết định tích hợp.
+
+## D2.5b.4h.5 · F05
+
+Áp dụng migration `006` trước khi chạy Core và Worker mới. Kiểm thử nâng cấp bảo toàn dữ liệu, chống trùng, provider lỗi, tổng chưa đọc vượt trang gần đây, đánh dấu đọc bền vững và phân quyền.
+
+Kiểm thử mốc gần điểm giao đã commit được Worker nhận sau khi giao hàng, Mock Provider bỏ qua lần gửi và replay giữ thời điểm đã đọc. Khi nghiệm thu demo, ghi nhận số chưa đọc ban đầu hoặc dùng thao tác đánh dấu tất cả đã đọc.

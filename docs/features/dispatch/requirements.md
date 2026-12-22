@@ -125,3 +125,36 @@ Người gọi phải cung cấp JWT Bearer hợp lệ. Backend xác minh token 
 | `DP-AC-09` | Khóa idempotency đã dùng cho một lệnh | Gửi lại cùng lệnh hoặc lệnh khác | Cùng lệnh không ghi event mới; khác lệnh HTTP 409 | DP-REQ-09 | TC-UC02-06 |
 | `DP-AC-10` | Payload, JWT hoặc dữ liệu DB không thỏa điều kiện | Gửi lệnh phân công | Lỗi theo hợp đồng; transaction không tạo dữ liệu một phần | DP-REQ-10 | TC-UC02-02, TC-UC02-05 |
 | `DP-AC-11` | Có tài xế khả dụng, bận, offline và tài khoản inactive | Gọi available với nhiều vai trò, trang và query sai | Đúng quyền, chỉ trả ứng viên hợp lệ. Page và total nhất quán. Query sai `400`. ID hồ sơ dùng được cho assignment | DP-REQ-11 | TC-UC02-09 |
+
+
+## Bổ sung được duyệt: tìm kiếm danh sách phục vụ UI/UX
+
+Theo yêu cầu người dùng cho phép bổ sung Backend hỗ trợ UI, giữ nguyên chức năng core. Truy vết: `FR-UC02-07`; hợp đồng tại `docs/api/openapi.yaml`.
+
+- `DP-SEARCH-REQ-01`: Query `q` tùy chọn, tối đa 100 ký tự Unicode, trim; rỗng tương đương không lọc. Tìm chuỗi con trong tên hoặc biển số tài xế, không phân biệt hoa/thường và dấu tiếng Việt; `%`, `_`, `\` được hiểu là ký tự thường. Query lặp, dạng mảng/object hoặc ký tự điều khiển bị từ chối 400.
+- `DP-SEARCH-REQ-02`: Lọc trong phạm vi quyền hiện hành trước đếm tổng và phân trang; giữ thứ tự cũ, response và các API ghi. Không đổi điều kiện khả dụng/phân công hoặc ETA.
+
+| AC | Given | When | Then |
+|---|---|---|---|
+| `DP-SEARCH-AC-01` | Có nhiều trang dữ liệu được phép đọc | Tìm tên không dấu hoặc định danh nằm ngoài trang đầu | Trả đúng trang kết quả và tổng số sau lọc, không yêu cầu tải toàn bộ danh sách |
+| `DP-SEARCH-AC-02` | Có dữ liệu ngoài quyền hoặc không đủ điều kiện | Tìm bằng query khớp dữ liệu đó | Không trả dữ liệu hoặc tổng số ngoài quyền/điều kiện; không ghi thay đổi nghiệp vụ |
+| `DP-SEARCH-AC-03` | Có query hợp lệ và sai định dạng | Gọi API với chuỗi rỗng, wildcard literal, q lặp/điều khiển/quá dài | Không lọc với chuỗi rỗng; không mở rộng wildcard; query sai trả 400 |
+
+`vehicleType` tùy chọn là bộ lọc đúng loại xe đã lưu, trim, 1–50 ký tự và không chứa ký tự điều khiển; không thêm enum loại xe mới. Kết hợp AND với `q`.
+
+## DP-DETAIL — Chi tiết phục vụ quyết định điều phối
+
+Phạm vi người dùng yêu cầu và xác nhận: xem dữ liệu thực tế để điều phối viên tự quyết định, giữ nguyên AVAILABLE. Hỗ trợ bước lựa chọn trong `FR-UC02-07`; không thêm đánh giá sao, duyệt tài xế hay quyền ghi mới.
+
+- `DP-DETAIL-REQ-01`: Dispatcher/Admin active đọc hồ sơ tài xế active có role DRIVER, trạng thái AVAILABLE/BUSY/OFFLINE, loại xe, biển số, thời điểm cập nhật hồ sơ, số vận đơn được gán hiện tại và tối đa 10 công việc đang xử lý mới nhất. Không trả thông tin tài khoản riêng hoặc GPS.
+- `DP-DETAIL-REQ-02`: Không diễn giải trạng thái hệ thống và kết quả vận đơn thành điểm chất lượng hoặc GPS online; giữ lệnh phân công gốc.
+
+| AC | Given | When | Then |
+|---|---|---|---|
+| `DP-DETAIL-AC-01` | Có vận đơn đang xử lý và kết thúc gán cho tài xế | Dispatcher/Admin xem chi tiết | Hồ sơ, đếm và danh sách đúng một snapshot; phân biệt dữ liệu vận hành với đánh giá; không ghi DB |
+| `DP-DETAIL-AC-02` | Người gọi sai quyền, inactive hoặc target không còn hợp lệ | Đọc chi tiết | 401/403/404 phù hợp; UI không giữ response cũ khi đổi hồ sơ/session hoặc retry bị từ chối |
+| `DP-DETAIL-AC-03` | Đang chọn tài xế cho một vận đơn | Mở/đóng chi tiết | Không tự chọn/phân công; giữ ngữ cảnh, focus và bước xác nhận gốc |
+
+## D2.5b.4h.5 · F04
+
+`DP-AC-ROSTER` (UC02, `FR-UC02-07`, `FR-COM-02`). Admin và Dispatcher xem roster tài xế có account active, tổng toàn roster và phân bố AVAILABLE, BUSY, OFFLINE. Có tìm tên, biển số, lọc loại xe, trạng thái và phân trang. Hiển thị công việc đang xử lý riêng với trạng thái nhận đơn. Chỉ Dispatcher được phân công.

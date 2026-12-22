@@ -71,6 +71,25 @@ class ManifestTests(unittest.TestCase):
                 deployment.check_model(model)
 
 
+class InboxSchemaTests(unittest.TestCase):
+    def test_schema_result_is_required_and_probe_is_read_only(self):
+        deployment = Deployment(Path("/synthetic"), Path("/synthetic/runtime"), "rule", None, 0)
+        for result in ("t", "f", "", None):
+            with self.subTest(result=result), patch.object(deployment, "docker", return_value=result) as docker:
+                if result == "t":
+                    deployment.verify_inbox_schema(INFRA_IDS[0])
+                else:
+                    with self.assertRaisesRegex(InvalidRelease, "Verify migration 006"):
+                        deployment.verify_inbox_schema(INFRA_IDS[0])
+                args, options = docker.call_args
+                self.assertEqual(args[:2], ("exec", INFRA_IDS[0]))
+                self.assertIn("default_transaction_read_only=on", args[-3])
+                self.assertIn("ON_ERROR_STOP=1", args[-3])
+                self.assertIn("customer_notification_inbox LIMIT 0", args[-1])
+                self.assertIn("idx_customer_notification_unread", args[-1])
+                self.assertEqual(options["timeout"], 10)
+
+
 class MockDeployment(Deployment):
     def __init__(self, store, mode="rule", https_host=None):
         super().__init__(store, store / "runtime.env", mode, https_host, 0)
@@ -116,6 +135,9 @@ class MockDeployment(Deployment):
 
     def inspect_running(self, ids, config, *, infrastructure_only=False, require_application_ready=True):
         return INFRA_IDS
+
+    def verify_inbox_schema(self, postgres):
+        pass
 
     def verify(self, call, config, ids):
         if self.converging:
@@ -244,6 +266,50 @@ class DeploymentTests(unittest.TestCase):
         self.deployment.apply(B, A, manifest_sha256=manifest_sha(B), preflight=True)
         self.assertFalse(self.deployment.state_path.exists())
         self.assertEqual(self.deployment.operations, [])
+
+    def test_migration_005_blocks_preflight_and_apply_before_any_mutation(self):
+        self.write_state(self.slot(A))
+        previous_state = self.deployment.state_path.read_bytes()
+        for preflight in (True, False):
+            with self.subTest(preflight=preflight), patch.object(self.deployment, "verify_inbox_schema",
+                    side_effect=InvalidRelease("Verify migration 006")) as schema:
+                with self.assertRaisesRegex(InvalidRelease, "Verify migration 006"):
+                    self.deployment.apply(B, None, manifest_sha256=manifest_sha(B), preflight=preflight)
+                schema.assert_called_once_with(INFRA_IDS[0])
+                self.assertEqual(self.deployment.operations, [])
+                self.assertEqual(self.deployment.state_path.read_bytes(), previous_state)
+
+    def test_schema_recheck_after_pull_blocks_journal_and_recreation(self):
+        self.write_state(self.slot(A))
+        previous_state = self.deployment.state_path.read_bytes()
+        with patch.object(self.deployment, "verify_inbox_schema",
+                          side_effect=[None, InvalidRelease("Verify migration 006")]) as schema:
+            with self.assertRaisesRegex(InvalidRelease, "Verify migration 006"):
+                self.deployment.apply(B, None, manifest_sha256=manifest_sha(B))
+        self.assertEqual([call.args for call in schema.call_args_list], [(INFRA_IDS[0],)] * 2)
+        self.assertTrue(any(args[0] == "pull" for _, args in self.deployment.operations))
+        self.assertEqual(self.ups(), [])
+        self.assertEqual(self.deployment.state_path.read_bytes(), previous_state)
+
+    def test_migration_006_allows_cutover_and_rollback_on_same_database(self):
+        with patch.object(self.deployment, "verify_inbox_schema") as schema:
+            self.deployment.apply(B, A, manifest_sha256=manifest_sha(B), preflight=True)
+            self.deployment.apply(B, A, manifest_sha256=manifest_sha(B))
+            self.deployment.rollback()
+            self.deployment.verify_current()
+        self.assertEqual([call.args for call in schema.call_args_list], [(INFRA_IDS[0],)] * 5)
+        self.assertEqual([revision for revision, _ in self.ups()], [B, B, A, A])
+        self.assertTrue(all(not set(INFRA) & set(command) for _, command in self.ups()))
+        self.assertEqual(self.deployment.load_state()["current"], self.slot(A, IDS))
+
+    def test_missing_schema_keeps_pending_rollback_record(self):
+        self.write_state(self.slot(A), pending=self.slot(B))
+        previous_state = self.deployment.state_path.read_bytes()
+        with patch.object(self.deployment, "verify_inbox_schema", side_effect=InvalidRelease("Verify migration 006")):
+            with self.assertRaisesRegex(InvalidRelease, "Verify migration 006"):
+                self.deployment.rollback()
+        self.assertEqual(self.deployment.operations, [])
+        self.assertEqual(self.deployment.state_path.read_bytes(), previous_state)
 
     def test_failed_pull_leaves_services_and_state_untouched(self):
         self.write_state(self.slot(A))
@@ -581,6 +647,7 @@ class ComposeRolloutTests(unittest.TestCase):
         self.assertNotEqual(new["x-core-release"]["image"], old["x-core-release"]["image"])
         self.assertNotEqual(frozen_new["services"]["core-api"]["image"], frozen_old["services"]["core-api"]["image"])
         self.assertEqual(frozen_new["services"]["core-api"]["environment"]["JWT_SECRET"], "synthetic-$$literal")
+        self.assertNotIn("BROWSER_SESSION_ORIGIN", frozen_new["services"]["core-api"]["environment"])
         if https:
             self.assertEqual(frozen_new["services"]["core-api"]["entrypoint"], new["services"]["core-api"]["entrypoint"])
         if preflight:
@@ -609,6 +676,7 @@ class ComposeRolloutTests(unittest.TestCase):
             ("volume", lambda c: c["volumes"]["postgres_data"].update(name="replacement")),
             ("port", lambda c: c["services"]["frontend"]["ports"][0].update(host_ip="0.0.0.0")),
             ("runtime", lambda c: c["services"]["core-api"]["environment"].update(AI_ETA_MODE="ai-first")),
+            ("empty origin", lambda c: c["services"]["core-api"]["environment"].update(BROWSER_SESSION_ORIGIN="")),
             ("environment extension prefix", lambda c: c["services"]["core-api"]["environment"].update({"x-extra": "1"})),
         ):
             with self.subTest(change=name):
@@ -755,10 +823,63 @@ class RunningConfigurationTests(unittest.TestCase):
         new_ids = {"core": DIGESTS[1]}
         old = {"Env": ["NODE_VERSION=22.1.0"]}
         newer_node = {"Env": ["NODE_VERSION=22.2.0"]}
-        altered_eta_mode = {"Env": ["NODE_VERSION=22.2.0", "AI_ETA_MODE=ai-first"]}
         with patch.object(controller, "image_config", side_effect={DIGESTS[0]: old, DIGESTS[1]: newer_node}.__getitem__):
             controller.compare_image_runtime(config, old_ids, new_ids)
-        with patch.object(controller, "image_config", side_effect={DIGESTS[0]: old, DIGESTS[1]: altered_eta_mode}.__getitem__):
+        previous_app_setting = {"Env": ["NODE_VERSION=22.1.0", "APP_FEATURE=enabled"]}
+        for new_env in (
+            ["NODE_VERSION=22.2.0", "APP_FEATURE=enabled", "APP_EXTRA=enabled"],
+            ["NODE_VERSION=22.2.0"],
+            ["NODE_VERSION=22.2.0", "APP_FEATURE=disabled"],
+        ):
+            with self.subTest(new_env=new_env):
+                changed = {"Env": new_env}
+                with patch.object(controller, "image_config", side_effect={DIGESTS[0]: previous_app_setting, DIGESTS[1]: changed}.__getitem__):
+                    with self.assertRaisesRegex(InvalidRelease, "changes the image runtime defaults"):
+                        controller.compare_image_runtime(config, old_ids, new_ids)
+
+    def test_frontend_accepts_acme_version_metadata_in_both_release_directions(self):
+        controller = Deployment(Path("/synthetic"), Path("/synthetic/runtime"), "rule", None, 0)
+        controller.apps = {"frontend": "frontend"}
+        config = {"services": {"frontend": {}}}
+        old_ids = {"frontend": DIGESTS[0]}
+        new_ids = {"frontend": DIGESTS[1]}
+        old = {"Env": ["NGINX_VERSION=1.27.5", "ACME_VERSION=2.9.0"]}
+        new = {"Env": ["NGINX_VERSION=1.30.9", "ACME_VERSION=2.10.0"]}
+        with patch.object(controller, "image_config", side_effect={DIGESTS[0]: old, DIGESTS[1]: new}.__getitem__):
+            controller.compare_image_runtime(config, old_ids, new_ids)
+            controller.compare_image_runtime(config, new_ids, old_ids)
+
+    def test_frontend_acme_metadata_exception_preserves_application_environment_checks(self):
+        controller = Deployment(Path("/synthetic"), Path("/synthetic/runtime"), "rule", None, 0)
+        controller.apps = {"frontend": "frontend"}
+        old_ids = {"frontend": DIGESTS[0]}
+        new_ids = {"frontend": DIGESTS[1]}
+        image = {"Env": ["ACME_VERSION=2.9.0"]}
+        for old_value, new_value in ((None, "enabled"), ("enabled", None), ("enabled", "disabled")):
+            old_config = {"services": {"frontend": {"environment": {}}}}
+            new_config = {"services": {"frontend": {"environment": {}}}}
+            if old_value is not None:
+                old_config["services"]["frontend"]["environment"]["APP_FEATURE"] = old_value
+            if new_value is not None:
+                new_config["services"]["frontend"]["environment"]["APP_FEATURE"] = new_value
+            with self.subTest(old_value=old_value, new_value=new_value):
+                with self.assertRaisesRegex(InvalidRelease, "changes frontend runtime configuration"):
+                    compare_projects(old_config, new_config, {"frontend"})
+
+        configured_acme = {"services": {"frontend": {"environment": {"ACME_VERSION": "application-value"}}}}
+        other_image = {"Env": ["ACME_VERSION=3.0.0"]}
+        with patch.object(controller, "image_config", side_effect={DIGESTS[0]: image, DIGESTS[1]: other_image}.__getitem__):
+            controller.compare_image_runtime(configured_acme, old_ids, new_ids)
+
+    def test_non_frontend_services_do_not_ignore_acme_version_metadata(self):
+        controller = Deployment(Path("/synthetic"), Path("/synthetic/runtime"), "rule", None, 0)
+        controller.apps = {"core-api": "core"}
+        config = {"services": {"core-api": {}}}
+        old_ids = {"core": DIGESTS[0]}
+        new_ids = {"core": DIGESTS[1]}
+        old = {"Env": ["ACME_VERSION=2.9.0"]}
+        new = {"Env": ["ACME_VERSION=2.10.0"]}
+        with patch.object(controller, "image_config", side_effect={DIGESTS[0]: old, DIGESTS[1]: new}.__getitem__):
             with self.assertRaisesRegex(InvalidRelease, "changes the image runtime defaults"):
                 controller.compare_image_runtime(config, old_ids, new_ids)
 

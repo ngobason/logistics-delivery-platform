@@ -116,11 +116,15 @@ test.afterAll(async () => {
 async function openTracking(page: Page) {
   const f = fixture!;
   await page.goto("/");
-  await expect(page.getByText("Backend Online", { exact: true })).toBeVisible();
+  const loginButton = page.getByRole("button", { name: "Đăng nhập", exact: true });
+  await expect(loginButton).toBeEnabled();
+  const health = await page.request.get(new URL("/api/v1/health", page.url()).toString());
+  expect(health.status()).toBe(200);
+  expect(await health.json()).toMatchObject({ status: "ok", service: "core-api" });
   await page.getByLabel("Email", { exact: true }).fill(`${f.users[0]}@gps-browser.test.invalid`);
   await page.getByLabel("Mật khẩu", { exact: true }).fill(f.customerPassword);
   const loginResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/auth/login" && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Đăng nhập", exact: true }).click();
+  await loginButton.click();
   expect((await loginResponse).status()).toBe(200);
   await page.getByRole("row").filter({ hasText: f.trackingCode }).getByRole("button", { name: "Xem", exact: true }).click();
   await expect(page.getByText("Đang nhận trực tiếp", { exact: true })).toBeVisible();
@@ -166,6 +170,12 @@ async function captureTracking(page: Page, path: string) {
 test("core lifecycle + offline/reversed/duplicate simulator reaches the actual React tracking map", async ({ page }, testInfo) => {
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   await openTracking(page);
+  const detailUrl = page.url();
+  const restored = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/auth/session");
+  await page.reload();
+  expect((await restored).status()).toBe(200);
+  await expect(page).toHaveURL(detailUrl);
+  await expect(page.getByText("Đang nhận trực tiếp", { exact: true })).toBeVisible();
   await sendPoint(10);
   await expect(page.getByRole("button", { name: "Vị trí tài xế" })).toBeVisible();
   await expect(page.locator(".planned-route")).toBeVisible();

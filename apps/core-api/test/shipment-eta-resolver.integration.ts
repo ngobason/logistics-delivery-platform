@@ -61,6 +61,13 @@ test("AI-first production entrypoint uses canonical PostGIS snapshots and preser
   const tracking = await h.request<Read>("GET", path + "/tracking", owner);
   assert.equal(list.body.data[0].etaSource, "ai"); assert.equal(tracking.body.etaSource, "ai");
   assert.equal(calls, 1, "cache is shared by real production routes");
+  const found = await h.request<{ data: Read[]; total: number }>("GET", `/api/v1/shipments?q=${encodeURIComponent(shipment.trackingCode)}`, owner);
+  assert.equal(found.body.total, 1); assert.equal(found.body.data[0]?.etaSource, "ai");
+  const absent = await h.request<{ data: Read[]; total: number }>("GET", "/api/v1/shipments?q=not-a-matching-code", owner);
+  assert.equal(absent.body.total, 0); assert.deepEqual(absent.body.data, []);
+  const unauthorizedSearch = await h.request<{ total: number }>("GET", `/api/v1/shipments?q=${encodeURIComponent(shipment.trackingCode)}`, outsider);
+  assert.equal(unauthorizedSearch.body.total, 0);
+
   assert.equal((await h.request("GET", path, outsider)).status, 403);
   assert.equal((await h.request("GET", path + "/tracking", null)).status, 401); assert.equal(calls, 1);
   assert.deepEqual(await h.state(shipment.id), before, "reads do not mutate business state or Outbox");
@@ -101,4 +108,18 @@ test("AI-first production entrypoint uses canonical PostGIS snapshots and preser
   const count = calls;
   const complete = await fetch(h.base + path + "/tracking/stream", { headers: { Authorization: `Bearer ${owner.token}` } });
   assert.match(await complete.text(), /event: complete/); assert.equal(calls, count);
+
+  const newer = await h.createShipment(outsider);
+  await h.db.query("UPDATE shipments SET created_at=now()-interval '1 day' WHERE id=$1", [shipment.id]);
+  await h.db.query(
+    "UPDATE shipment_events SET occurred_at=now()+interval '1 second' WHERE shipment_id=$1 AND event_type='SHIPMENT_STATUS_CHANGED'",
+    [shipment.id]);
+  const ordered = "/api/v1/shipments?limit=1&sort=latest-status-event";
+  const first = await h.request<{ data: Read[]; total: number }>("GET", ordered, dispatcher);
+  const second = await h.request<{ data: Read[]; total: number }>("GET", ordered + "&offset=1", dispatcher);
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(first.body.total, 2);
+  assert.equal(second.body.total, 2);
+  assert.deepEqual([first.body.data[0].id, second.body.data[0].id], [shipment.id, newer.id]);
 });

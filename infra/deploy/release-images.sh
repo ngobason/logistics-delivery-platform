@@ -18,10 +18,11 @@ case "${1:-}" in
     options=(--platform linux/amd64 --label "org.opencontainers.image.source=$source_url"
       --label "org.opencontainers.image.revision=$revision")
     docker build "${options[@]}" -f "$context/apps/core-api/Dockerfile" -t "$RELEASE_CORE_IMAGE" "$context"
-    docker build "${options[@]}" -f "$context/apps/frontend/Dockerfile" -t "$RELEASE_FRONTEND_IMAGE" "$context"
+    docker build "${options[@]}" --build-arg VITE_EXTERNAL_PROVIDERS=disabled -f "$context/apps/frontend/Dockerfile" -t "$RELEASE_FRONTEND_IMAGE" "$context"
     docker build "${options[@]}" -f "$context/apps/ai-eta/Dockerfile" -t "$RELEASE_AI_ETA_IMAGE" "$context/apps/ai-eta"
     ;;
   smoke)
+    [[ "$(docker image inspect --format '{{index .Config.Labels "org.logistics-delivery.external-providers"}}' "$RELEASE_FRONTEND_IMAGE")" == disabled ]]
     export COMPOSE_DISABLE_ENV_FILE=1 CLOUD_CORE_IMAGE_TAG=release-candidate
     export POSTGRES_USER=release_test POSTGRES_PASSWORD=fixture_only POSTGRES_DB=release_test
     export RABBITMQ_USER=release_test RABBITMQ_PASSWORD=fixture_only RABBITMQ_VHOST=/
@@ -32,15 +33,21 @@ case "${1:-}" in
       -f compose.notification.yaml -f compose.cloud.yaml -f compose.cloud.release.yaml)
     trap '"${stack[@]}" down --volumes' EXIT
     "${stack[@]}" up -d --wait --wait-timeout 120 postgres redis rabbitmq
+    postgres=("${stack[@]}" exec -T postgres psql -X -w -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB")
     for migration in database/migrations/*.sql; do
-      "${stack[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" < "$migration" >/dev/null
+      if [[ "$migration" == database/migrations/006_customer_notification_inbox.sql ]]; then
+        bash infra/deploy/test-inbox-schema.sh 005 "${postgres[@]}"
+      fi
+      "${postgres[@]}" < "$migration" >/dev/null
     done
+    bash infra/deploy/test-inbox-schema.sh 006 "${postgres[@]}"
     "${stack[@]}" up -d --no-deps --no-build --pull never --wait --wait-timeout 120 \
       core-api gps-worker outbox-publisher notification-runner frontend
     "${stack[@]}" exec -T frontend wget -q -O /dev/null http://127.0.0.1/
     "${stack[@]}" exec -T frontend wget -q -O /dev/null http://127.0.0.1/api/v1/health
     "${stack[@]}" exec -T core-api node -e \
       "fetch('http://127.0.0.1:3000/health/db',{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+    "${stack[@]}" exec -T core-api node - < infra/deploy/smoke-customer-inbox.cjs
     for service in outbox-publisher notification-runner; do
       container=$("${stack[@]}" ps -q "$service")
       [[ "$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$container")" == 'running 0' ]]

@@ -228,3 +228,16 @@ Kiểm thử tích hợp phải sử dụng PostgreSQL có PostGIS và migration
 | Chuẩn hóa đối tượng `Shipment` | `apps/core-api/src/shipments.ts` (`readShipment`) | Tọa độ latitude/longitude đúng; nullable và datetime nhất quán | `SM-REQ-10` |
 
 Kiểm thử HTTP có DB thật cần môi trường test độc lập. `npm test` tại `apps/core-api` hiện chỉ chạy các file `test/*.test.ts`, vì vậy không được dùng kết quả của lệnh này để suy ra các yêu cầu tạo/đọc vận đơn đã được kiểm thử tích hợp nếu chưa có test tương ứng. Các bài kiểm thử tích hợp có thể nằm ở `apps/core-api/test/shipments.integration.ts` và chạy riêng bằng `npx tsx --test test/shipments.integration.ts` khi đã tạo test và chuẩn bị test DB.
+
+
+## Thiết kế bổ sung: tìm kiếm danh sách được duyệt
+
+Áp dụng `SM-SEARCH-REQ-01/02` và AC tương ứng. Thêm query `q` cho API đọc danh sách hiện có; giữ nguyên response, auth, RBAC, object scope và tất cả lệnh ghi. Dùng `list-search.ts` để chuẩn hóa Unicode, bỏ dấu tiếng Việt và escape LIKE literal; SQL sử dụng parameter binding. Không thêm extension, schema hoặc migration. Count/page cùng áp dụng điều kiện tìm kiếm; Shipment List áp dụng lại `q` ở final read trong mode AI-first, không thay quy tắc tính/chọn ETA.
+
+UI tìm phía server, 10 tài xế hoặc trang vận đơn theo limit hiện hành. Không quét/tải toàn bộ các trang tài xế khi mở màn; debounce tìm tên/biển số 300ms, hủy và bỏ kết quả cũ, reset offset khi đổi query. Hộp chọn ghi rõ vận đơn, chọn ứng viên chỉ cập nhật lựa chọn của đúng đơn; lệnh phân công vẫn phải bấm xác nhận với body/key/version như cũ.
+
+Ranh giới hiệu năng: response và DOM có phân trang hữu hạn; tìm substring hiện quét các dòng đủ quyền bằng SQL, chưa thêm index tìm kiếm hoặc cam kết p95 ở quy mô chưa đo. Nếu cần index/extension sau đo tải, phải có quyết định dữ liệu riêng.
+
+## D2.5b.4h.5 · F03
+
+`sort=latest-status-event` dùng thời gian mới nhất của `SHIPMENT_CREATED`, `DRIVER_ASSIGNED`, `SHIPMENT_STATUS_CHANGED`. Dùng `created_at` khi thiếu mốc, thêm ID giảm dần khi trùng giờ. Rule và bước xác nhận trang AI-first dùng cùng biểu thức sắp xếp sau lọc và kiểm tra phạm vi.

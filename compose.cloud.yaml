@@ -68,6 +68,9 @@ services:
     logging: *cloud-logging
 
   frontend:
+    build:
+      args:
+        VITE_EXTERNAL_PROVIDERS: disabled
     ports: !override ["127.0.0.1:5173:80"]
     restart: unless-stopped
     logging: *cloud-logging

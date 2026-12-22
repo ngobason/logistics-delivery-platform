@@ -199,3 +199,9 @@ Thông báo chỉ được gửi tới đối tượng có quan hệ nghiệp v�
 | `NT-AC-16`–`NT-AC-18` | Scrub logs, invalid config, restart/timeout ambiguity | Unit/integration và fault injection dự kiến |
 
 Các bài `TC-UC08-*` trong `docs/testing/Test-Cases.md` là đặc tả kiểm thử; các test `test/notifications.integration.ts` và `test/notification-worker.test.ts` phải được bổ sung theo task, sau khi các contract thiết yếu được chốt. Kiểm thử Worker dùng môi trường RabbitMQ/PostgreSQL/Mock Provider tách biệt, không gửi tới địa chỉ thật.
+
+## D2.5b.4h.5 · F05
+
+Migration `006` tạo `customer_notification_inbox` rỗng. Worker dùng envelope đã validate và lưu mốc inbox trước khi gọi provider hoặc ACK. `IN_TRANSIT` chỉ ghi inbox. Mốc gần điểm giao đối chiếu envelope với Outbox row đã commit và có thể được ghi sau khi vận đơn đã giao. Mock Provider vẫn kiểm tra trạng thái `IN_TRANSIT` tại thời điểm gửi. Khóa event ID và shipment/mốc chống trùng và giữ `read_at` khi nhận lại. Khi ghi lỗi, Worker dùng cơ chế DEFER. Retry provider dùng định danh đã lưu.
+
+API yêu cầu role Customer, khớp recipient và quyền sở hữu vận đơn hiện tại. `read_at` giữ lần đọc đầu tiên. Chuông tải khi mở và làm mới mỗi 30 giây khi trang hiển thị.

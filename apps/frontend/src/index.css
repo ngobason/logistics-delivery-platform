@@ -1,8 +1,19 @@
-
 :root {
-  font-family: Inter, system-ui, Arial, sans-serif;
-  color: #0f172a;
-  background: #f8fafc;
+  --background: #f4f7fb;
+  --surface: #ffffff;
+  --text: #152640;
+  --muted: #536580;
+  --border: #dfe6ef;
+  --primary: #2158de;
+  --navy: #101f3d;
+  --border-color: var(--border);
+  --card-background: var(--surface);
+  font-family: Inter, system-ui, "Segoe UI", sans-serif;
+  color: var(--text);
+  background: var(--background);
+  font-size: 14px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
@@ -21,4 +32,102 @@ button,
 input,
 select {
   font: inherit;
+}
+
+button,
+a,
+input,
+select,
+summary,
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+:focus-visible {
+  outline: 3px solid #638cf1;
+  outline-offset: 3px;
+}
+button,
+a {
+  touch-action: manipulation;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+[hidden] {
+  display: none !important;
+}
+button,
+input,
+select {
+  min-height: 44px;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 10px 16px;
+  color: white;
+  background: var(--primary);
+  font-weight: 600;
+}
+button:hover:not(:disabled) {
+  filter: brightness(0.96);
+}
+input,
+select,
+textarea {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid #bdcadb;
+  border-radius: 8px;
+  background: white;
+  padding: 10px 12px;
+  color: var(--text);
+}
+input:disabled,
+select:disabled {
+  background: var(--background);
+}
+input[aria-invalid="true"] {
+  border-color: #bb3044;
+}
+h1,
+h2,
+h3,
+h4,
+p {
+  margin-top: 0;
+}
+h2 {
+  font-size: 28px;
+  line-height: 1.25;
+  letter-spacing: -0.7px;
+}
+h3 {
+  font-size: 17px;
+}
+small {
+  font-size: 12px;
+}
+.icon {
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }

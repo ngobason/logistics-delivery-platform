@@ -1,6 +1,5 @@
-
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import LocationPicker from "./LocationPicker";
 
@@ -11,8 +10,15 @@ vi.mock("react-leaflet", async () => {
     MapContainer: ({ children }: { children?: ReactNode }) =>
       React.createElement("div", null, children),
     Marker: () => null,
-    TileLayer: () => null,
+    TileLayer: ({ eventHandlers }: { eventHandlers: { tileerror: () => void } }) => React.createElement("button", { onClick: eventHandlers.tileerror }, "Fail tiles"),
     useMapEvents: () => null,
+    useMap: () => ({
+      invalidateSize() {},
+      fitBounds() {},
+      setView() {},
+      getZoom: () => 15,
+      getContainer: () => document.createElement("div"),
+    }),
   };
 });
 
@@ -41,6 +47,7 @@ describe("LocationPicker", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
   });
 
   it("không cho kết quả geocoding cũ ghi đè địa chỉ mới", async () => {
@@ -74,13 +81,7 @@ describe("LocationPicker", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    rerender(
-      <LocationPicker
-        {...props}
-        latitude={11}
-        longitude={107}
-      />,
-    );
+    rerender(<LocationPicker {...props} latitude={11} longitude={107} />);
 
     await act(async () => {
       vi.advanceTimersByTime(1000);
@@ -123,4 +124,73 @@ describe("LocationPicker", () => {
 
     expect(fetchMock).not.toHaveBeenCalled();
   });
+
+  it("hủy tra cứu của ghim cũ khi đổi nhanh sang điểm khác", async () => {
+    const first = deferred<Response>();
+    const second = deferred<Response>();
+    const fetchMock = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+    vi.stubGlobal("fetch", fetchMock);
+    const pickup = vi.fn();
+    const dropoff = vi.fn();
+    const props = {
+      token: "fixture-token",
+      manualAddress: false,
+      onChange: vi.fn(),
+    };
+    const view = render(
+      <LocationPicker
+        {...props}
+        latitude={10}
+        longitude={106}
+        point="pickup"
+        onAddressChange={pickup}
+      />,
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    view.rerender(
+      <LocationPicker
+        {...props}
+        latitude={11}
+        longitude={107}
+        point="dropoff"
+        onAddressChange={dropoff}
+      />,
+    );
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    await act(async () => {
+      second.resolve(mockResponse("Địa chỉ giao mới"));
+      first.resolve(mockResponse("Địa chỉ lấy cũ"));
+    });
+    expect(pickup).not.toHaveBeenCalled();
+    expect(dropoff).toHaveBeenCalledExactlyOnceWith("Địa chỉ giao mới");
+  });
+  it("reports blocked tiles and geocoding 503 without replacing a manual address", async () => {
+    const changed = vi.fn();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ code: "GEOCODE_UNAVAILABLE" }, { status: 503 })));
+    render(<LocationPicker latitude={10} longitude={106} token="fixture" manualAddress={false} onChange={vi.fn()} onAddressChange={changed} />);
+    fireEvent.click(screen.getByRole("button", { name: "Fail tiles" }));
+    expect(screen.getByText(/Không tải được nền bản đồ/)).toBeVisible();
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(screen.getByText(/Không thể tự tìm địa chỉ/)).toBeVisible();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
+  it("skips tiles and reverse geocoding in the restricted build", async () => {
+    vi.stubEnv("VITE_EXTERNAL_PROVIDERS", "disabled");
+    const fetchMock = vi.fn();
+    const changed = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<LocationPicker latitude={10} longitude={106} token="fixture" manualAddress={false}
+      onChange={vi.fn()} onAddressChange={changed} />);
+    await act(async () => vi.advanceTimersByTimeAsync(1500));
+    expect(screen.queryByRole("button", { name: "Fail tiles" })).toBeNull();
+    expect(screen.getByText(/nhập địa chỉ và tọa độ thủ công/)).toBeVisible();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(changed).not.toHaveBeenCalled();
+  });
+
 });
