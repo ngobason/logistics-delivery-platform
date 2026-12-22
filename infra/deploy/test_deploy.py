@@ -649,7 +649,7 @@ class RealComposeDeployment(MockDeployment):
             inherited = {key: os.environ[key] for key in ("PATH", "SystemRoot", "USERPROFILE", "HOME", "DOCKER_CONFIG")
                          if key in os.environ}
             result = subprocess.run([shutil.which("docker") or "docker", *args], cwd=CONTROLLER_DIR,
-                                    env=inherited | self.env | (env or {}),
+                                    env=self.env | inherited | (env or {}),
                                     text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=30)
             if result.returncode != 0:
                 raise InvalidRelease("Real Compose render failed.")
