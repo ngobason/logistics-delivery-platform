@@ -4,7 +4,7 @@ import DriverDashboard from "./DriverDashboard";
 import { statusLabels } from "./shipment-status";
 
 vi.mock("./TrackingMap", () => ({
-  TrackingMap: ({ shipmentId, onAccessLost }: { shipmentId: string; onAccessLost?: () => void }) => <div data-testid="tracking-map">{shipmentId}<button onClick={onAccessLost}>Revoke fixture</button></div>,
+  TrackingMap: ({ shipmentId, onAccessLost, onVersionChange }: { shipmentId: string; onAccessLost?: () => void; onVersionChange?: (version: number, terminal: boolean) => void }) => <div data-testid="tracking-map">{shipmentId}<button onClick={onAccessLost}>Revoke fixture</button><button onClick={() => onVersionChange?.(5, true)}>Terminal fixture</button></div>,
 }));
 
 const activeShipment = {
@@ -33,6 +33,20 @@ describe("DriverDashboard status mutation synchronization", () => {
     vi.stubGlobal("confirm", vi.fn(() => true));
     let keyCount = 0;
     vi.stubGlobal("crypto", { randomUUID: () => `status-test-key-${++keyCount}` });
+  });
+
+  it("shows simulated GPS only for assigned IN_TRANSIT cards and removes it on terminal tracking", async () => {
+    const fixtures = [activeShipment, { ...activeShipment, id: "picked-up", trackingCode: "PICKEDUP", currentStatus: "PICKED_UP" },
+      { ...activeShipment, id: "unassigned", trackingCode: "NOASSIGNMENT", driverId: null }];
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(shipmentPage(fixtures)));
+    render(<DriverDashboard token="fixture" />);
+    await screen.findByText("TEST001");
+    expect(screen.getAllByRole("button", { name: "Bắt đầu mô phỏng GPS" })).toHaveLength(1);
+    const card = within(cardFor("TEST001"));
+    expect(card.getByRole("button", { name: "Đã giao hàng" })).toBeEnabled();
+    fireEvent.click(card.getByRole("button", { name: "Xem bản đồ GPS" }));
+    fireEvent.click(card.getByRole("button", { name: "Terminal fixture" }));
+    expect(screen.queryByRole("button", { name: "Bắt đầu mô phỏng GPS" })).toBeNull();
   });
 
   it("never merges stored command ETA with live AI metadata when the read refresh fails", async () => {
