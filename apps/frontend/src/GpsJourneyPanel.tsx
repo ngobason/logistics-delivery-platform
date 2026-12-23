@@ -10,10 +10,10 @@ export function GpsJourneyPanel({ points, loadedCount, hasMore, loading, error, 
   onRefresh: () => void;
   onLoadMore: () => void;
 }) {
-  return <section className="gps-journey" aria-label="Hành trình GPS thực tế">
+  return <section className="gps-journey" aria-label="Lịch sử hành trình">
     <div className="gps-journey-heading">
-      <h4>Hành trình GPS thực tế</h4>
-      <span>{points.length.toLocaleString("vi-VN")} điểm hợp lệ đã tải · {loadedCount.toLocaleString("vi-VN")} điểm đã nhận</span>
+      <h4>Lịch sử hành trình</h4>
+      <span>{points.length.toLocaleString("vi-VN")} điểm hợp lệ · {loadedCount.toLocaleString("vi-VN")} điểm đã nhận</span>
     </div>
     {loading && <p role="status">Đang tải hành trình GPS…</p>}
     {error && <div className="gps-journey-error" role="alert">
@@ -28,10 +28,10 @@ export function GpsJourneyPanel({ points, loadedCount, hasMore, loading, error, 
       {hasMore && <button className="secondary-button" onClick={onLoadMore} disabled={loading}>Tải thêm điểm</button>}
     </div>
     <div className="gps-journey-legend" aria-label="Chú giải bản đồ">
-      <span><i className="journey-legend-actual" />Hành trình GPS thực tế</span>
-      <span><i className="journey-legend-planned" />Tuyến đường đề xuất</span>
-      <span><i className="journey-legend-current" />Vị trí GPS hiện tại</span>
-      <span><i className="journey-legend-destination" />Điểm giao hàng</span>
+      <span><i className="journey-legend-actual" />Đã đi</span>
+      <span><i className="journey-legend-planned" />Tuyến dự kiến</span>
+      <span><i className="journey-legend-current" />Tài xế</span>
+      <span><i className="journey-legend-destination" />Điểm giao</span>
     </div>
   </section>;
 }

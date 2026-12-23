@@ -28,7 +28,7 @@ export function EtaDisplay({
   }, [needsClock, eta.etaObservedAt]);
   const display = etaPresentation(eta, now ?? clock);
   if (display.label === "ETA chưa khả dụng")
-    return <span className="route-note">ETA chưa khả dụng</span>;
+    return <span className="route-note">Chưa có dự báo</span>;
   return (
     <span>
       <span>{display.text}</span>

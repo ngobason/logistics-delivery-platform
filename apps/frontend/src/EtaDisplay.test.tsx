@@ -32,7 +32,7 @@ describe("ETA presentation", () => {
         etaObservedAt={null}
       />,
     );
-    expect(screen.getByText("ETA chưa khả dụng")).toBeVisible();
+    expect(screen.getByText("Chưa có dự báo")).toBeVisible();
     expect(screen.queryByText("ETA theo quy tắc")).toBeNull();
   });
   it("keeps old-server ETA neutral and never attributes null/invalid timestamps to AI", () => {
@@ -40,14 +40,14 @@ describe("ETA presentation", () => {
       <EtaDisplay estimatedDeliveryAt={eta.estimatedDeliveryAt} />,
     );
     expect(
-      screen.queryByText(/ETA do AI|ETA theo quy tắc|ETA chưa khả dụng/),
+      screen.queryByText(/ETA do AI|ETA theo quy tắc|Chưa có dự báo/),
     ).toBeNull();
     for (const value of [null, "not-a-date"]) {
       view.rerender(
         <EtaDisplay {...eta} estimatedDeliveryAt={value} etaSource="ai" />,
       );
       expect(screen.queryByText("ETA do AI dự báo")).toBeNull();
-      expect(screen.getByText("ETA chưa khả dụng")).toBeVisible();
+      expect(screen.getByText("Chưa có dự báo")).toBeVisible();
       expect(screen.queryByText("Chưa có dữ liệu")).toBeNull();
     }
   });
@@ -57,7 +57,7 @@ describe("ETA presentation", () => {
       vi.advanceTimersByTime(30_001);
     });
     expect(screen.queryByText("ETA do AI dự báo")).toBeNull();
-    expect(screen.getByText("ETA chưa khả dụng")).toBeVisible();
+    expect(screen.getByText("Chưa có dự báo")).toBeVisible();
     view.rerender(
       <EtaDisplay {...eta} etaSource="ai" currentStatus="DELIVERED" />,
     );

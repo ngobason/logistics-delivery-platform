@@ -4,6 +4,7 @@ import jwt from "jsonwebtoken";
 import { z } from "zod";
 import { pool } from "./db";
 import { readShipment } from "./shipments";
+import { readDeliveryConfirmation } from "./delivery-confirmation";
 
 export const statusRouter = Router();
 
@@ -155,6 +156,15 @@ statusRouter.patch("/api/v1/shipments/:shipmentId/status", async (req, res) => {
     if (!allowedNextStatuses[current.current_status]?.includes(newStatus)) {
       await abortWith(409, "INVALID_TRANSITION", "Invalid shipment status transition");
       return;
+    }
+
+    if (actorRole === "DRIVER" && newStatus === "DELIVERED") {
+      const confirmation = current.driver_id
+        ? await readDeliveryConfirmation(client, shipmentId, current.driver_id) : null;
+      if (!confirmation || confirmation.distanceMetres > 100) {
+        await abortWith(409, "DELIVERY_LOCATION_NOT_ELIGIBLE", "Processed GPS location is not within 100 metres of dropoff");
+        return;
+      }
     }
 
     await client.query(

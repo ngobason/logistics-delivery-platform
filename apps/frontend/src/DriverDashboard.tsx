@@ -8,6 +8,8 @@ import { statusLabels, type ShipmentStatus } from "./shipment-status";
 import { ShipmentDeliveryAssessment } from "./ShipmentDeliveryAssessment";
 import { GpsSimulatorControls } from "./GpsSimulatorControls";
 import type { EtaMetadata } from "./eta-presentation";
+import { isDeliveryConfirmation, type DeliveryConfirmation } from "./tracking-stream";
+import type { ReplayState } from "./gps-simulation-replay";
 
 type DriverShipment = EtaMetadata & {
   id: string;
@@ -32,6 +34,7 @@ type DriverShipment = EtaMetadata & {
   estimatedDeliveryAt: string | null;
   lateRisk: boolean;
   isOverdue: boolean;
+  deliveryConfirmation?: DeliveryConfirmation | null;
 };
 
 type ShipmentPage = {
@@ -90,6 +93,20 @@ function preferNewerShipmentVersions(
   });
 }
 
+function deliveryEligible(point: DeliveryConfirmation | null | undefined, simulation: ReplayState | null | undefined) {
+  if (!point || point.distanceMetres > 100 || simulation?.status === "running" || (simulation?.pending ?? 0) > 0) return false;
+  const final = simulation?.lastGenerated;
+  return !final || Date.parse(point.recordedAt) > Date.parse(final.recordedAt) ||
+    (point.recordedAt === final.recordedAt && point.sequenceNumber >= final.sequenceNumber);
+}
+
+function confirmationFromSnapshot(snapshot: unknown, shipmentId: string, expectedVersion: number) {
+  if (!snapshot || typeof snapshot !== "object") return null;
+  const data = snapshot as { shipmentId?: unknown; version?: unknown; deliveryConfirmation?: unknown };
+  if (data.shipmentId !== shipmentId || !Number.isSafeInteger(data.version) || (data.version as number) < expectedVersion) return null;
+  return isDeliveryConfirmation(data.deliveryConfirmation) ? data.deliveryConfirmation : null;
+}
+
 export default function DriverDashboard({ token }: Props) {
   const apiFetch = useSessionFetch();
   const simulationLock = useRef<AbortController | null>(null);
@@ -117,6 +134,39 @@ const [failedDeliveryReason, setFailedDeliveryReason] = useState("");
   const [trackingVersions, setTrackingVersions] = useState<
     Record<string, number>
   >({});
+  const [confirmation, setConfirmation] = useState<Record<string, DeliveryConfirmation | null>>({});
+  const [simulations, setSimulations] = useState<Record<string, ReplayState | null>>({});
+  const confirmationGenerationRef = useRef<Record<string, number>>({});
+  const confirmationReadControllersRef = useRef(new Set<AbortController>());
+
+  const invalidateDeliveryConfirmation = useCallback((shipmentId: string) => {
+    confirmationGenerationRef.current[shipmentId] = (confirmationGenerationRef.current[shipmentId] ?? 0) + 1;
+    setConfirmation(current => ({ ...current, [shipmentId]: null }));
+  }, []);
+
+  const refreshDeliveryConfirmation = useCallback(async (shipmentId: string, expectedVersion: number,
+    requestToken: string, signal?: AbortSignal, requestSession = sessionRef.current) => {
+    const generation = (confirmationGenerationRef.current[shipmentId] ?? 0) + 1;
+    confirmationGenerationRef.current[shipmentId] = generation;
+    const ownedController = signal ? undefined : new AbortController();
+    const requestSignal = signal ?? ownedController?.signal;
+    if (ownedController) confirmationReadControllersRef.current.add(ownedController);
+    try {
+      const response = await apiFetch(`/api/v1/shipments/${shipmentId}/tracking`, {
+        headers: { Authorization: `Bearer ${requestToken}` }, ...(requestSignal ? { signal: requestSignal } : {}),
+      });
+      if (!response.ok) throw new Error("tracking unavailable");
+      const snapshot: unknown = await response.json();
+      if (requestSignal?.aborted || requestSession !== sessionRef.current || confirmationGenerationRef.current[shipmentId] !== generation) return;
+      setConfirmation(current => ({ ...current, [shipmentId]: confirmationFromSnapshot(snapshot, shipmentId, expectedVersion) }));
+    } catch {
+      if (!requestSignal?.aborted && requestSession === sessionRef.current && confirmationGenerationRef.current[shipmentId] === generation) {
+        setConfirmation(current => ({ ...current, [shipmentId]: null }));
+      }
+    } finally {
+      if (ownedController) confirmationReadControllersRef.current.delete(ownedController);
+    }
+  }, [apiFetch]);
 
 useEffect(() => {
   const nextToken = token.trim();
@@ -135,6 +185,7 @@ useEffect(() => {
   setFailedDeliveryReason("");
   setTrackingVersions({});
   setTerminalShipments({});
+  setConfirmation({}); setSimulations({});
   setError("");
   setMessage("");
 }, [token]);
@@ -239,13 +290,43 @@ useEffect(() => {
 }, [fetchShipments]);
 
 useEffect(() => {
+  const controller = new AbortController();
+  const confirmationReadControllers = confirmationReadControllersRef.current;
+  let cancelled = false;
+  let refreshing = false;
+  const requestToken = token.trim();
+  const refresh = async () => {
+    if (cancelled || controller.signal.aborted || refreshing || !requestToken) return;
+    refreshing = true;
+    const requestSession = sessionRef.current;
+    try {
+      for (const shipment of shipments.filter(item => item.currentStatus === "IN_TRANSIT" && item.driverId)) {
+        if (cancelled || controller.signal.aborted) return;
+        await refreshDeliveryConfirmation(shipment.id, shipment.version, requestToken, controller.signal, requestSession);
+      }
+    } finally {
+      refreshing = false;
+    }
+  };
+  void refresh();
+  const timer = window.setInterval(() => { void refresh(); }, 3000);
+  return () => {
+    cancelled = true;
+    controller.abort();
+    for (const request of confirmationReadControllers) request.abort();
+    confirmationReadControllers.clear();
+    window.clearInterval(timer);
+  };
+}, [token, shipments, refreshDeliveryConfirmation]);
+
+useEffect(() => {
   return () => {
     sessionRef.current += 1;
   };
 }, []);
 
 
-  
+
 
 
 async function updateStatus(
@@ -257,6 +338,9 @@ async function updateStatus(
   const requestSession = sessionRef.current;
 
   if (!requestToken) return;
+  if (newStatus === "DELIVERED") {
+    if (!deliveryEligible(confirmation[shipment.id], simulations[shipment.id])) return;
+  }
 
   const confirmMessage: Record<string, string> = {
     PICKED_UP: "Xác nhận bạn đã lấy hàng?",
@@ -323,7 +407,15 @@ const idempotencyKeyId = JSON.stringify([
     if (requestSession !== sessionRef.current) return;
 
 if (response.status === 409) {
+  const errorBody = await response.json().catch(() => ({})) as { code?: string };
   idempotencyKeysRef.current.delete(idempotencyKeyId);
+
+  if (errorBody.code === "DELIVERY_LOCATION_NOT_ELIGIBLE") {
+    invalidateDeliveryConfirmation(shipment.id);
+    setError("Đang xác nhận vị trí. Vui lòng chờ cập nhật rồi thử lại.");
+    void refreshDeliveryConfirmation(shipment.id, shipment.version, requestToken, undefined, requestSession);
+    return;
+  }
 
   const fetchSucceeded = await fetchShipments();
 
@@ -588,7 +680,8 @@ if (!fetchSucceeded) {
                         type="button"
                         key={next.value}
                         className={next.value === "FAILED_DELIVERY" ? "danger-button" : undefined}
-                        disabled={isUpdating || updatingId !== null}
+                        disabled={isUpdating || updatingId !== null || (next.value === "DELIVERED" &&
+                          !deliveryEligible(confirmation[shipment.id], simulations[shipment.id]))}
                         onClick={() => {
   if (next.value === "FAILED_DELIVERY") {
     setFailedDeliveryShipmentId(shipment.id);
@@ -607,8 +700,15 @@ if (!fetchSucceeded) {
 
                   {shipment.currentStatus === "IN_TRANSIT" && shipment.driverId && !terminalShipments[shipment.id] && (
                     <GpsSimulatorControls key={`${shipment.id}:${token}`} shipmentId={shipment.id} token={token}
-                      enabled workspaceLock={simulationLock} />
+                      enabled workspaceLock={simulationLock} onReplayState={state => setSimulations(current => ({ ...current, [shipment.id]: state }))} />
                   )}
+                  {shipment.currentStatus === "IN_TRANSIT" && shipment.driverId && <p role="status">{!confirmation[shipment.id]
+                    ? "Chưa có vị trí tài xế."
+                    : confirmation[shipment.id]!.distanceMetres > 100 ? "Chưa đến điểm giao hàng."
+                    : simulations[shipment.id]?.status === "running" ? "Đang di chuyển."
+                    : (simulations[shipment.id]?.pending ?? 0) > 0 ? "Đang chờ đồng bộ vị trí."
+                    : deliveryEligible(confirmation[shipment.id], simulations[shipment.id]) ? "Đã đến điểm giao hàng."
+                    : "Đang xác nhận vị trí."}</p>}
 
 {failedDeliveryShipmentId === shipment.id && (
   <div className="driver-failed-delivery-form">
@@ -675,6 +775,7 @@ if (!fetchSucceeded) {
                           if (terminal) setTerminalShipments(current => current[shipment.id] ? current : { ...current, [shipment.id]: true });
                         }}
                         onEtaChange={() => { void fetchShipments(); }}
+                        onGpsUpdate={() => invalidateDeliveryConfirmation(shipment.id)}
                       />
                     </div>
                   )}

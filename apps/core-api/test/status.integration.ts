@@ -2,19 +2,77 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { createCoreHarness, expectError } from "./helpers/core-integration";
+import { ensureGpsSchema, seedDeliveryGps } from "./helpers/delivery-gps-fixture";
 
 // SS-TASK-08 / SS-AC-01..13. Failed delivery is the existing UC03 terminal edge;
 // this does not implement automatic late assessment or the UC06 history API.
 test("UC03 HTTP/DB integration", { timeout: 120_000 }, async t => {
   const h = await createCoreHarness(t);
+  await ensureGpsSchema(h.db);
   const customer = await h.actor("CUSTOMER");
   const dispatcher = await h.actor("DISPATCHER");
   const admin = await h.actor("ADMIN");
   const path = (id: string) => `/api/v1/shipments/${id}/status`;
 
+  await t.test("Driver delivery requires canonical processed GPS within 100 metres", async () => {
+    const driver = await h.driver();
+    const shipment = await h.inTransit(customer, driver, dispatcher);
+    const command = { newStatus: "DELIVERED", expectedVersion: shipment.version };
+    const before = await h.state(shipment.id);
+    const reject = async () => {
+      expectError(await h.request("PATCH", path(shipment.id), driver, command), 409,
+        "DELIVERY_LOCATION_NOT_ELIGIBLE");
+      assert.deepEqual(await h.state(shipment.id), before);
+    };
+    await reject(); // No committed GPS, including broker acceptance without Worker persistence.
+    const other = await h.driver();
+    await seedDeliveryGps(h.db, shipment.id, other.driverId);
+    await reject();
+    const wrongShipment = await h.createShipment(customer);
+    await seedDeliveryGps(h.db, wrongShipment.id, driver.driverId);
+    await reject();
+    await h.db.query("UPDATE driver_latest_locations SET shipment_id=NULL WHERE driver_id=$1", [driver.driverId]);
+    await reject();
+    await seedDeliveryGps(h.db, shipment.id, driver.driverId, 10,
+      new Date(Date.now() - 120_000).toISOString(), 1);
+    await seedDeliveryGps(h.db, shipment.id, driver.driverId, 101,
+      new Date().toISOString(), 2);
+    await reject();
+    await h.db.query("UPDATE driver_latest_locations SET payload=jsonb_set(payload,'{latitude}','null'::jsonb) WHERE driver_id=$1", [driver.driverId]);
+    await reject();
+    const old = new Date(Date.now() - 3_600_000).toISOString();
+    await seedDeliveryGps(h.db, shipment.id, driver.driverId, 99, old, 2);
+    const key = randomUUID();
+    const success = await h.request("PATCH", path(shipment.id), driver, command, key);
+    assert.equal(success.status, 200);
+    await h.db.query("DELETE FROM driver_latest_locations WHERE driver_id=$1", [driver.driverId]);
+    assert.equal((await h.request("PATCH", path(shipment.id), driver, command, key)).status, 200);
+    const after = await h.state(shipment.id);
+    assert.equal(after.events.length, before.events.length + 1);
+    assert.equal(after.outbox.length, before.outbox.length + 1);
+    expectError(await h.request("PATCH", path(shipment.id), driver,
+      { ...command, reason: "different" }, key), 409, "IDEMPOTENCY_CONFLICT");
+  });
+
+  await t.test("PostGIS boundary and Admin delivery", async () => {
+    const driver = await h.driver();
+    const atBoundary = await h.inTransit(customer, driver, dispatcher);
+    await seedDeliveryGps(h.db, atBoundary.id, driver.driverId, 100);
+    const { readDeliveryConfirmation } = require("../src/delivery-confirmation") as typeof import("../src/delivery-confirmation");
+    const measured = await readDeliveryConfirmation(h.db, atBoundary.id, driver.driverId);
+    assert.ok(measured && Math.abs(measured.distanceMetres - 100) < 0.000001);
+    assert.equal((await h.request("PATCH", path(atBoundary.id), driver,
+      { newStatus: "DELIVERED", expectedVersion: atBoundary.version })).status, 200);
+    const another = await h.driver();
+    const withoutGps = await h.inTransit(customer, another, dispatcher);
+    assert.equal((await h.request("PATCH", path(withoutGps.id), admin,
+      { newStatus: "DELIVERED", expectedVersion: withoutGps.version })).status, 200);
+  });
+
   await t.test("SS-AC-01/02/03/13: pickup -> transit -> delivery commits each version, history and Outbox", async () => {
     const candidate = await h.driver();
     let shipment = await h.assign(await h.createShipment(customer), candidate, dispatcher);
+    await seedDeliveryGps(h.db, shipment.id, candidate.driverId);
     for (const newStatus of ["PICKED_UP", "IN_TRANSIT", "DELIVERED"]) {
       const from = shipment.currentStatus;
       const version = shipment.version;
@@ -123,6 +181,7 @@ test("UC03 HTTP/DB integration", { timeout: 120_000 }, async t => {
     assert.deepEqual(await h.state(shipment.id), before);
     assert.equal((await h.request("PATCH", path(shipment.id), candidate,
       { newStatus: "IN_TRANSIT", expectedVersion: 2 })).status, 200);
+    await seedDeliveryGps(h.db, shipment.id, candidate.driverId);
     assert.equal((await h.request("PATCH", path(shipment.id), candidate,
       { newStatus: "DELIVERED", expectedVersion: 3 })).status, 200);
     before = await h.state(shipment.id);
@@ -210,6 +269,7 @@ test("UC03 HTTP/DB integration", { timeout: 120_000 }, async t => {
   await t.test("SS-AC-08: competing terminal commands on one version cannot both commit", async () => {
     const candidate = await h.driver();
     const shipment = await h.inTransit(customer, candidate, dispatcher);
+    await seedDeliveryGps(h.db, shipment.id, candidate.driverId);
     const before = await h.counts();
     const results = await h.concurrent("SELECT id FROM shipments WHERE id=$1 FOR UPDATE", [shipment.id], [
       () => h.request("PATCH", path(shipment.id), candidate, { newStatus: "DELIVERED", expectedVersion: 3 }),
@@ -246,6 +306,7 @@ test("UC03 HTTP/DB integration", { timeout: 120_000 }, async t => {
   await t.test("SS-AC-11 / DE-F03: terminal Outbox failure rolls back all writes and logs a fixed diagnostic", async st => {
     const candidate = await h.driver();
     const shipment = await h.inTransit(customer, candidate, dispatcher);
+    await seedDeliveryGps(h.db, shipment.id, candidate.driverId);
     const key = randomUUID();
     const body = { newStatus: "DELIVERED", expectedVersion: 3 };
     const before = await h.state(shipment.id);
@@ -269,6 +330,7 @@ test("UC03 HTTP/DB integration", { timeout: 120_000 }, async t => {
     for (const newStatus of ["DELIVERED", "FAILED_DELIVERY"]) {
       const candidate = await h.driver();
       const shipment = await h.inTransit(customer, candidate, dispatcher);
+      if (newStatus === "DELIVERED") await seedDeliveryGps(h.db, shipment.id, candidate.driverId);
       await h.db.query("UPDATE drivers SET availability_status='OFFLINE' WHERE id=$1", [candidate.driverId]);
       const result = await h.request("PATCH", path(shipment.id), candidate,
         { newStatus, expectedVersion: 3, ...(newStatus === "FAILED_DELIVERY" ? { reason: "Test reason" } : {}) });

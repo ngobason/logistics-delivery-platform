@@ -12,6 +12,7 @@ import type { AiEtaShadow } from "./ai-eta-shadow";
 import type { ShipmentEtaResolver, ShipmentEtaReason } from "./shipment-eta-resolver";
 import type { EtaReadType } from "./ai-eta-observability";
 import { ETA_MAX_LOCATION_AGE_MS } from "./eta-estimation";
+import { readDeliveryConfirmation } from "./delivery-confirmation";
 
 // Internal provenance survives object spreads but is never serialized into the public SSE/REST contract.
 const etaObservation = Symbol("eta-observation-event");
@@ -73,6 +74,8 @@ async function readTrackingSnapshot(actor: Actor, shipmentId: string, collect: b
   }
   if (Date.now() >= actor.expiresAt) throw new ApiError(401, "UNAUTHORIZED", "Token expired");
   now = new Date();
+  const deliveryConfirmation = s.driver_id && !terminal && s.current_status === "IN_TRANSIT"
+    ? await readDeliveryConfirmation(pool, shipmentId, s.driver_id) : null;
   const selected = resolver?.select(input, resolved?.prediction, now);
   const snapshot = {
     shipmentId, trackingCode: s.tracking_code, currentStatus: s.current_status,
@@ -81,7 +84,7 @@ async function readTrackingSnapshot(actor: Actor, shipmentId: string, collect: b
     [etaAccounting]: accounting ?? { reason: selected?.reason === "rule" ? resolved?.reason : selected?.reason },
     ...(selected ? etaResponseFields(selected) : { etaSource: etas.has(shipmentId) ? "rule" as const : "unavailable" as const,
       etaObservedAt: observations[0]?.recordedAt.toISOString() ?? null }),
-    location, stale: !location || now.getTime() - Date.parse(location.recordedAt) > ETA_MAX_LOCATION_AGE_MS,
+    location, deliveryConfirmation, stale: !location || now.getTime() - Date.parse(location.recordedAt) > ETA_MAX_LOCATION_AGE_MS,
     complete: terminal,
   };
   return { snapshot, observations: collect ? observations : [] };
@@ -165,7 +168,7 @@ streamAndNearbyRoutes.get("/api/v1/shipments/:shipmentId/tracking/stream", async
       if (point.shipmentId !== id || point.driverId !== snapshot.driverId || (snapshot.location && !isNewer(point, snapshot.location))) return;
       generation++;
       // GPS pushes keep the last scheduled ETA and never wait for a database read.
-      snapshot = { ...snapshot, location: point };
+      snapshot = { ...snapshot, location: point, deliveryConfirmation: null };
       send("snapshot", "sse-push");
     };
     updates.on(id, onPoint);

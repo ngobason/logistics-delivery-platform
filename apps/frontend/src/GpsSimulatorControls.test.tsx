@@ -4,6 +4,7 @@ import { GpsSimulatorControls } from "./GpsSimulatorControls";
 import { SessionFetch, createSessionFetch, type Session, type ProtectedFetch } from "./auth-session";
 import { fetchAzureDeliveryRoute } from "./delivery-route";
 import type { SimulationEvent } from "./gps-simulation";
+import type { ReplayState } from "./gps-simulation-replay";
 
 vi.mock("./delivery-route", async importOriginal => ({
   ...await importOriginal<typeof import("./delivery-route")>(), fetchAzureDeliveryRoute: vi.fn(),
@@ -43,7 +44,7 @@ function mount(overrides: Partial<Parameters<typeof GpsSimulatorControls>[0]> = 
   return { ...view, props };
 }
 async function start() {
-  fireEvent.click(screen.getByRole("button", { name: "Bắt đầu mô phỏng GPS" }));
+  fireEvent.click(screen.getByRole("button", { name: "Xem vị trí" }));
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 }
 
@@ -52,7 +53,10 @@ it("uses current shipment coordinates, completes at the route endpoint, and neve
   expect(fetchAzureDeliveryRoute).toHaveBeenCalledExactlyOnceWith(detail.pickup.coordinates, detail.dropoff.coordinates,
     requests, "driver-token", expect.any(AbortSignal));
   await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
-  expect(screen.getByText(/Đã đến điểm giao hàng/)).toBeInTheDocument();
+  expect(screen.getByText(/Đã đến cuối tuyến đường/)).toBeInTheDocument();
+  expect(screen.getByRole("progressbar", { name: "Tiến độ hành trình" })).toHaveValue(100);
+  expect(screen.getByText(/Đã gửi: \d+ · Chờ đồng bộ: 0/)).toBeInTheDocument();
+  expect(screen.queryByText("Không tải lại hoặc rời trang khi chưa đồng bộ.")).toBeNull();
   const points = batches.flat();
   expect(points.map(p => [p.latitude, p.longitude])).toContainEqual([10.00002, 106]);
   expect(points.at(-1)).toMatchObject({ latitude: 10.00002, longitude: 106.00002 });
@@ -91,13 +95,17 @@ it("keeps buffering after three transient failures and synchronizes automaticall
   expect(batches).toHaveLength(3);
   expect(batches[1]).toEqual(batches[0]); expect(batches[2]).toEqual(batches[0]);
   await act(async () => { await vi.advanceTimersByTimeAsync(17_000); });
-  expect(screen.getByText(/Đang mô phỏng GPS · 10%/)).toBeInTheDocument();
+  expect(screen.getByText(/Đang di chuyển · 10%/)).toBeInTheDocument();
+  expect(screen.getByRole("progressbar", { name: "Tiến độ hành trình" })).toHaveValue(10);
   expect(screen.getByText(/Mất kết nối/)).toBeInTheDocument();
   expect(screen.getByText(/Chờ đồng bộ: 7/)).toBeInTheDocument();
+  expect(screen.getByText(/Đã gửi: 0 · Chờ đồng bộ: 7/)).toBeInTheDocument();
+  expect(screen.getByText("Không tải lại hoặc rời trang khi chưa đồng bộ.")).toBeInTheDocument();
   ingestion = async events => Response.json({ accepted: events.length, eventIds: events.map(e => e.eventId) }, { status: 202 });
   await act(async () => { window.dispatchEvent(new Event("online")); await vi.advanceTimersByTimeAsync(0); });
-  expect(screen.getByText("Đồng bộ thành công")).toBeInTheDocument();
-  expect(screen.getByText(/Chờ đồng bộ: 0/)).toBeInTheDocument();
+  expect(screen.getByText("Đã đồng bộ")).toBeInTheDocument();
+  expect(screen.getByText(/Đã gửi: 7 · Chờ đồng bộ: 0/)).toBeInTheDocument();
+  expect(screen.queryByText("Không tải lại hoặc rời trang khi chưa đồng bộ.")).toBeNull();
   expect(fetchAzureDeliveryRoute).toHaveBeenCalledTimes(1);
 });
 
@@ -115,20 +123,20 @@ it("shows pending destination state, warns before discarding RAM events, and com
   ingestion = async () => { throw new TypeError("network unavailable"); };
   const view = mount(); await start();
   await act(async () => { await vi.advanceTimersByTimeAsync(20_000); });
-  expect(screen.getByText(/Đã đến điểm giao hàng – Chờ đồng bộ GPS/)).toBeInTheDocument();
-  expect(screen.getByText(/Đã được API xác nhận: 0/)).toBeInTheDocument();
+  expect(screen.getByText(/Đã đến cuối tuyến đường – Chờ đồng bộ/)).toBeInTheDocument();
+  expect(screen.getByText(/Đã gửi: 0/)).toBeInTheDocument();
   expect(view.props.workspaceLock.current).not.toBeNull();
   const leaving = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(leaving); expect(leaving.defaultPrevented).toBe(true);
   vi.mocked(window.confirm).mockReturnValue(false);
-  fireEvent.click(screen.getByRole("button", { name: "Dừng mô phỏng GPS" }));
+  fireEvent.click(screen.getByRole("button", { name: "Dừng cập nhật vị trí" }));
   expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("chưa đồng bộ"));
   expect(view.props.workspaceLock.current).not.toBeNull();
   ingestion = async events => Response.json({ accepted: events.length, eventIds: events.map(e => e.eventId) }, { status: 202 });
   await act(async () => { window.dispatchEvent(new Event("online")); await vi.advanceTimersByTimeAsync(0); });
   expect(screen.queryByText(/Chờ đồng bộ GPS/)).toBeNull();
-  expect(screen.getByText(/Đã đến điểm giao hàng · 100%/)).toBeInTheDocument();
-  expect(screen.getByText("Đồng bộ thành công")).toBeInTheDocument();
+  expect(screen.getByText(/Đã đến cuối tuyến đường · 100%/)).toBeInTheDocument();
+  expect(screen.getByText("Đã đồng bộ")).toBeInTheDocument();
   expect(view.props.workspaceLock.current).toBeNull();
 });
 
@@ -136,7 +144,7 @@ it("discards unsynchronized events only after confirmed stop and removes recover
   ingestion = async () => { throw new TypeError("network unavailable"); };
   const view = mount(); await start();
   await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
-  fireEvent.click(screen.getByRole("button", { name: "Dừng mô phỏng GPS" }));
+  fireEvent.click(screen.getByRole("button", { name: "Dừng cập nhật vị trí" }));
   expect(window.confirm).toHaveBeenCalledWith(expect.stringContaining("chưa đồng bộ"));
   const calls = batches.length;
   await act(async () => { window.dispatchEvent(new Event("online")); await vi.advanceTimersByTimeAsync(30_000); });
@@ -144,6 +152,26 @@ it("discards unsynchronized events only after confirmed stop and removes recover
   expect(view.props.workspaceLock.current).toBeNull();
   const leaving = new Event("beforeunload", { cancelable: true });
   window.dispatchEvent(leaving); expect(leaving.defaultPrevented).toBe(false);
+});
+
+it("reports a safe replay state after manual stop so discarded events do not block delivery forever", async () => {
+  const states: (ReplayState | null)[] = [];
+  ingestion = async () => { throw new TypeError("network unavailable"); };
+  mount({ onReplayState: state => states.push(state) });
+  await start();
+  expect(states.at(-1)?.pending).toBeGreaterThan(0);
+  fireEvent.click(screen.getByRole("button", { name: "Dừng cập nhật vị trí" }));
+  expect(states.at(-1)).toMatchObject({ status: "failed", pending: 0, lastGenerated: null, syncing: false });
+});
+
+it("keeps the last acknowledged event as the worker-processing watermark after manual stop", async () => {
+  const states: (ReplayState | null)[] = [];
+  mount({ onReplayState: state => states.push(state) });
+  await start();
+  const activeState = states.at(-1);
+  expect(activeState?.lastAcknowledged).not.toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Dừng cập nhật vị trí" }));
+  expect(states.at(-1)).toMatchObject({ status: "failed", pending: 0, lastGenerated: activeState?.lastAcknowledged });
 });
 
 it("prevents duplicate starts across cards and allows a new start after manual stop", async () => {
@@ -157,7 +185,7 @@ it("prevents duplicate starts across cards and allows a new start after manual s
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
   expect(fetchAzureDeliveryRoute).toHaveBeenCalledTimes(1);
   expect(second.getByRole("alert")).toHaveTextContent(/vận đơn khác/);
-  fireEvent.click(first.getByRole("button", { name: "Dừng mô phỏng GPS" }));
+  fireEvent.click(first.getByRole("button", { name: "Dừng cập nhật vị trí" }));
   const count = batches.length;
   await act(async () => { await vi.advanceTimersByTimeAsync(9000); });
   expect(batches).toHaveLength(count); expect(lock.current).toBeNull();
@@ -208,7 +236,7 @@ it("ignores a late route response after cancellation", async () => {
   let resolve!: (value: typeof route) => void;
   vi.mocked(fetchAzureDeliveryRoute).mockReturnValue(new Promise(r => { resolve = r; }));
   const view = mount(); await start();
-  fireEvent.click(screen.getByRole("button", { name: "Dừng mô phỏng GPS" }));
+  fireEvent.click(screen.getByRole("button", { name: "Dừng cập nhật vị trí" }));
   await act(async () => { resolve(route); await vi.advanceTimersByTimeAsync(6000); });
   expect(batches).toHaveLength(0); expect(view.props.workspaceLock.current).toBeNull();
 });
@@ -221,14 +249,14 @@ it("serializes uploads and ignores acknowledgement arriving after manual stop", 
   await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
   expect(batches).toHaveLength(1);
   const post = requests.mock.calls.find(([path]) => path.endsWith("/locations"))!;
-  fireEvent.click(screen.getByRole("button", { name: "Dừng mô phỏng GPS" }));
+  fireEvent.click(screen.getByRole("button", { name: "Dừng cập nhật vị trí" }));
   expect(post[1]?.signal?.aborted).toBe(true);
   await act(async () => {
     acknowledge(Response.json({ accepted: batches[0].length, eventIds: batches[0].map(e => e.eventId) }, { status: 202 }));
     await vi.advanceTimersByTimeAsync(9000);
   });
   expect(batches).toHaveLength(1); expect(view.props.workspaceLock.current).toBeNull();
-  expect(screen.queryByText(/Đã đến điểm giao hàng/)).toBeNull();
+  expect(screen.queryByText(/Đã đến cuối tuyến đường/)).toBeNull();
 });
 
 it("cancels route acquisition on unmount and ignores its late response", async () => {

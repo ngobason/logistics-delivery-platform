@@ -20,7 +20,7 @@ it("SSE parsing and reconciliation replace source/ETA/observation atomically, in
       current = reconcileTrackingSnapshot(current, data);
       view.rerender(<EtaDisplay {...current} now={at} />);
     });
-    expect(screen.getByText(frame.etaSource === "ai" ? "ETA do AI dự báo" : frame.etaSource === "rule" ? "ETA theo quy tắc" : "ETA chưa khả dụng")).toBeVisible();
+    expect(screen.getByText(frame.etaSource === "ai" ? "ETA do AI dự báo" : frame.etaSource === "rule" ? "ETA theo quy tắc" : "Chưa có dự báo")).toBeVisible();
   }
 });
 
@@ -35,7 +35,7 @@ it("new GPS pushes retain original ETA provenance; an older reconnect cannot rel
   expect(reconnected.location?.eventId).toBe("new-event"); expect(reconnected.etaSource).toBe("ai");
   expect(reconnected.etaObservedAt).toBe(newerEta.etaObservedAt); expect(reconnected.estimatedDeliveryAt).toBe(newerEta.estimatedDeliveryAt);
   const view = render(<EtaDisplay {...next} now={at + 30_001} />);
-  expect(screen.queryByText("ETA do AI dự báo")).toBeNull(); expect(screen.getByText("ETA chưa khả dụng")).toBeVisible(); view.unmount();
+  expect(screen.queryByText("ETA do AI dự báo")).toBeNull(); expect(screen.getByText("Chưa có dự báo")).toBeVisible(); view.unmount();
 });
 
 it("assignment/new-version transitions replace metadata; terminal state cannot be resurrected by late frames", () => {

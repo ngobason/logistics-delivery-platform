@@ -138,7 +138,7 @@ test("C2.2 trigger eligibility, durable deduplication and Notification delivery"
   assert.ok(nearId && lateId);
 
   const delayed = await h.inTransit(customer, otherDriver, dispatcher);
-  await persistGpsBatch([await point(delayed.id, otherDriver.driverId, 800)], h.db);
+  await persistGpsBatch([await point(delayed.id, otherDriver.driverId, 80)], h.db);
   const suppressedId = (await triggers(delayed.id)).rows[0]?.event_id;
   assert.ok(suppressedId);
   const delivered = await h.request("PATCH", `/api/v1/shipments/${delayed.id}/status`, otherDriver,

@@ -369,7 +369,7 @@ describe("App authentication", () => {
     await waitFor(() => expect(reads().length).toBeGreaterThanOrEqual(4));
     await act(async () => tracking.close());
     await waitFor(() => expect(screen.queryByText("Private recipient")).toBeNull(), { timeout: 2500 });
-    expect(reads().slice(1).every(([,init]) => init?.signal?.aborted)).toBe(true);
+    await waitFor(() => expect(reads().slice(1).every(([,init]) => init?.signal?.aborted)).toBe(true));
     await act(async () => {
       lateDetail.resolve(json({ ...shipment, recipientName: "Revoked recipient" }));
       lateHistory.resolve(json({ events: [], total: 1 }));
@@ -377,7 +377,7 @@ describe("App authentication", () => {
     });
     expect(screen.queryByText("Revoked recipient")).toBeNull();
     expect(screen.queryByRole("region", { name: "Chi tiết vận đơn" })).toBeNull();
-    expect(screen.queryByRole("region", { name: "Hành trình GPS thực tế" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Lịch sử hành trình" })).toBeNull();
   });
 
   it("discards an in-flight list response started before tracking denied access", async () => {

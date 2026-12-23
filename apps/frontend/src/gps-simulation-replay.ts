@@ -7,6 +7,8 @@ export type ReplayState = {
   progress: number; pending: number; acknowledged: number; atDestination: boolean;
   offline: boolean; syncing: boolean; recovered: boolean; error: string; syncError: string;
   status: "running" | "complete" | "failed";
+  lastGenerated: { eventId: string; recordedAt: string; sequenceNumber: number } | null;
+  lastAcknowledged?: { eventId: string; recordedAt: string; sequenceNumber: number } | null;
 };
 type ReplayOptions = {
   route: SimulationRoute; shipmentId: string; signal: AbortSignal; apiFetch: ProtectedFetch;
@@ -29,7 +31,7 @@ export class GpsSimulationReplay {
   private sequence = 0;
   private failures = 0;
   private state: ReplayState = { progress: 0, pending: 0, acknowledged: 0, atDestination: false,
-    offline: false, syncing: false, recovered: false, error: "", syncError: "", status: "running" };
+    offline: false, syncing: false, recovered: false, error: "", syncError: "", status: "running", lastGenerated: null };
 
   constructor(options: ReplayOptions) { this.options = options; }
 
@@ -89,9 +91,11 @@ export class GpsSimulationReplay {
       const room = (this.options.capacity ?? GPS_BUFFER_CAPACITY) - this.queue.length;
       const accepted = samples.slice(0, room);
       for (const sample of accepted) {
-        this.queue.push({ eventId: crypto.randomUUID(), shipmentId, latitude: sample.latitude, longitude: sample.longitude,
+        const event = { eventId: crypto.randomUUID(), shipmentId, latitude: sample.latitude, longitude: sample.longitude,
           heading: sample.heading, speedKmh: route.speedKmh, sequenceNumber: this.sequence++,
-          recordedAt: new Date(Math.min(now, Math.floor(this.startedAt + sample.distance / route.distance * route.durationMs))).toISOString() });
+          recordedAt: new Date(Math.min(now, Math.floor(this.startedAt + sample.distance / route.distance * route.durationMs))).toISOString() };
+        this.queue.push(event);
+        this.state.lastGenerated = { eventId: event.eventId, recordedAt: event.recordedAt, sequenceNumber: event.sequenceNumber };
       }
       if (accepted.length) this.previous = accepted.at(-1)!.distance;
       const atDestination = this.previous >= route.distance;
@@ -135,7 +139,10 @@ export class GpsSimulationReplay {
         this.retryBatch = null;
         const recovered = this.state.recovered || this.state.offline || this.failures > 0;
         this.failures = 0;
-        this.publish({ acknowledged: this.state.acknowledged + events.length, offline: false, recovered, syncError: "" });
+        const lastAcknowledged = events.at(-1)!;
+        this.publish({ acknowledged: this.state.acknowledged + events.length, offline: false, recovered, syncError: "",
+          lastAcknowledged: { eventId: lastAcknowledged.eventId, recordedAt: lastAcknowledged.recordedAt,
+            sequenceNumber: lastAcknowledged.sequenceNumber } });
       }
       if (!this.active()) return;
       if (this.capacityReached) this.fail(this.state.error);

@@ -54,6 +54,8 @@ Body chỉ chấp nhận ba trường `newStatus`, `expectedVersion`, `reason`; 
 | `SS-REQ-11` | Lỗi xác thực, dữ liệu, quyền, trạng thái, phiên bản hoặc giao dịch phải trả lỗi có mã rõ ràng; mọi lỗi trước commit không được để lại thay đổi một phần. | `FR-UC03-01` đến `FR-UC03-07` |
 | `SS-REQ-12` | Việc thực thi HTTP không được phụ thuộc vào thành công tức thời của RabbitMQ hoặc Notification Worker; Outbox là ranh giới giữa commit nghiệp vụ và phát sự kiện. | `FR-UC03-05` |
 
+Điều kiện bổ sung được phê duyệt cho lệnh mới của `DRIVER` chuyển `IN_TRANSIT → DELIVERED`: vị trí GPS bền vững mới nhất đã được Worker xử lý phải gắn đúng Driver đang được phân công và vận đơn, có khoảng cách PostGIS geography đến điểm giao không quá 100 m (bao gồm 100 m). Không áp dụng giới hạn tuổi GPS cho xác nhận giao hàng. Thiếu hoặc không hợp lệ trả `409 DELIVERY_LOCATION_NOT_ELIGIBLE` trước mọi thay đổi dữ liệu. Retry thành công với cùng `Idempotency-Key` vẫn trả kết quả thành công. Quyền `ADMIN` và `FAILED_DELIVERY` giữ nguyên.
+
 ## 5. Quy tắc nghiệp vụ và bất biến
 
 1. State Machine chỉ có các cạnh `ASSIGNED → PICKED_UP → IN_TRANSIT → {DELIVERED | FAILED_DELIVERY}` trong phạm vi API này. Chuyển `CREATED → ASSIGNED` là trách nhiệm Dispatch, không thuộc Shipment Status.

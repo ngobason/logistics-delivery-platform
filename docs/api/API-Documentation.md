@@ -463,7 +463,7 @@ Ví dụ phản hồi:
 }
 ```
 
-`202 Accepted` thể hiện các sự kiện đã được RabbitMQ xác nhận nhận để xử lý bất đồng bộ; **không đồng nghĩa** chúng đã được GPS Worker ghi thành công vào PostgreSQL và Redis.
+`202 Accepted` thể hiện các sự kiện đã được RabbitMQ xác nhận nhận để xử lý bất đồng bộ; **không đồng nghĩa** chúng đã được GPS Worker ghi thành công vào PostgreSQL và Redis. Driver chỉ có thể xác nhận `DELIVERED` sau khi vị trí GPS đã được xử lý, gắn đúng Driver/vận đơn và cách điểm giao không quá 100 m.
 
 Nếu `shipmentId` được cung cấp, dữ liệu chỉ được gửi cho vận đơn đang phân công cho tài xế, có `recordedAt` nằm trong vòng đời vận đơn. Dữ liệu nằm ngoài vòng đời vận đơn kết thúc có thể nhận `409 SHIPMENT_CLOSED`. Thiếu quyền phân công nhận `403 FORBIDDEN`.
 
@@ -503,6 +503,7 @@ Client đồng bộ bù sau mất mạng bằng cách gửi các điểm GPS cũ
 | `location` | Vị trí mới nhất hợp lệ của tài xế đối với vận đơn, hoặc `null` |
 | `stale` | `true` nếu không có vị trí hoặc vị trí cũ hơn 30 giây |
 | `complete` | `true` nếu vận đơn đã `DELIVERED` hoặc `FAILED_DELIVERY` |
+| `deliveryConfirmation` | `null` nếu chưa có vị trí GPS đã xử lý hợp lệ cho Driver/vận đơn hiện tại hoặc vận đơn đã kết thúc; ngược lại gồm `gpsEventId`, `distanceMetres` (PostGIS geography), `recordedAt`, `sequenceNumber`. Trường này không áp dụng giới hạn 30 giây. Chỉ `distanceMetres <= 100` đủ điều kiện vị trí cho Driver xác nhận giao thành công. |
 
 Vị trí được ưu tiên đọc từ Redis; khi không có dữ liệu phù hợp, API tra cứu lịch sử GPS bền vững trong PostgreSQL. Với vận đơn kết thúc, snapshot lấy điểm lịch sử thích hợp và không hiển thị tọa độ hiện tại của tài xế cho phiên giao hàng đã kết thúc.
 
