@@ -13,6 +13,7 @@ Object.assign(process.env, gpsTestEnv);
 const { pool } = require("../../src/db") as typeof import("../../src/db");
 const { redis, connectRedis, closeTrackingCache } = require("../../src/tracking-cache") as typeof import("../../src/tracking-cache");
 const apiBase = "http://127.0.0.1:3101";
+const deliveryCoordinates = { latitude: 21.0338, longitude: 105.8142 };
 type Fixture = { users: string[]; driverId: string; shipmentId: string; trackingCode: string;
   customerPassword: string;
   customerToken: string; driverToken: string; dispatcherToken: string; otherToken: string };
@@ -79,7 +80,7 @@ test.beforeEach(async ({ page }) => {
   const shipment = await api("/api/v1/shipments", fixture.customerToken, "POST", {
     recipientName: "GPS Browser Recipient", recipientPhone: "0900000000", weightKg: 1,
     pickup: { address: "Điểm lấy hàng E2E", coordinates: { latitude: 21.0285, longitude: 105.8542 } },
-    dropoff: { address: "Điểm giao hàng E2E", coordinates: { latitude: 21.0338, longitude: 105.8142 } },
+    dropoff: { address: "Điểm giao hàng E2E", coordinates: deliveryCoordinates },
   });
   fixture.shipmentId = shipment.id; fixture.trackingCode = shipment.trackingCode;
   const path = `/api/v1/shipments/${shipment.id}`;
@@ -127,18 +128,27 @@ async function openTracking(page: Page) {
   await loginButton.click();
   expect((await loginResponse).status()).toBe(200);
   await page.getByRole("row").filter({ hasText: f.trackingCode }).getByRole("button", { name: "Xem", exact: true }).click();
-  await expect(page.getByText("Đang nhận trực tiếp", { exact: true })).toBeVisible();
+  await expect(page.getByText("Đang cập nhật", { exact: true })).toBeVisible();
   await expect(page.locator(".tracking-panel .status-tag")).toHaveText("Đang vận chuyển");
   await expect(page.locator(".tracking-panel .status-tag")).toHaveClass(/status-in_transit/);
 }
 
-async function sendPoint(speedKmh: number, assigned = true) {
+async function sendPoint(speedKmh: number, assigned = true,
+  coordinates = { latitude: 21.03, longitude: 105.83 }) {
   const f = fixture!;
   const event = { eventId: randomUUID(), shipmentId: assigned ? f.shipmentId : null,
-    latitude: 21.03, longitude: 105.83, speedKmh, heading: 278,
+    ...coordinates, speedKmh, heading: 278,
     sequenceNumber: Date.now(), recordedAt: new Date().toISOString() };
   await api("/api/v1/drivers/me/locations", f.driverToken, "POST", { events: [event] });
   await expect.poll(async () => (await pool.query("SELECT count(*)::int n FROM gps_processed_events WHERE event_id=$1", [event.eventId])).rows[0].n).toBe(1);
+  if (assigned) await expect.poll(async () => (await pool.query(`
+    SELECT count(*)::int n
+    FROM driver_latest_locations gps
+    JOIN driver_location_history history ON history.gps_event_id=gps.event_id
+      AND history.driver_id=gps.driver_id AND history.shipment_id=gps.shipment_id
+      AND history.recorded_at=gps.recorded_at AND history.sequence_number=gps.sequence_number
+    WHERE gps.driver_id=$1 AND gps.shipment_id=$2 AND gps.event_id=$3`,
+    [f.driverId, f.shipmentId, event.eventId])).rows[0].n).toBe(1);
   return event;
 }
 
@@ -175,7 +185,7 @@ test("core lifecycle + offline/reversed/duplicate simulator reaches the actual R
   await page.reload();
   expect((await restored).status()).toBe(200);
   await expect(page).toHaveURL(detailUrl);
-  await expect(page.getByText("Đang nhận trực tiếp", { exact: true })).toBeVisible();
+  await expect(page.getByText("Đang cập nhật", { exact: true })).toBeVisible();
   await sendPoint(10);
   await expect(page.getByRole("button", { name: "Vị trí tài xế" })).toBeVisible();
   await expect(page.locator(".planned-route")).toBeVisible();
@@ -252,12 +262,25 @@ for (const terminal of ["DELIVERED", "FAILED_DELIVERY"] as const) {
     await page.getByRole("button", { name: "Vị trí tài xế" }).click();
     await expect(page.getByText(/Tài xế · 12 km\/h/)).toBeVisible();
     await context.setOffline(true);
-    const newer = await sendPoint(37);
+    const newer = await sendPoint(37, true, terminal === "DELIVERED" ? deliveryCoordinates : undefined);
     await context.setOffline(false);
-    await expect(page.getByText("Đang nhận trực tiếp", { exact: true })).toBeVisible();
+    await expect(page.getByText("Đang cập nhật", { exact: true })).toBeVisible();
     await expect(page.getByText(/Tài xế · 37 km\/h/)).toBeVisible();
     await captureTracking(page, testInfo.outputPath("gps-reconnected.png"));
     const f = fixture!; const path = `/api/v1/shipments/${f.shipmentId}`;
+    if (terminal === "DELIVERED") {
+      const { rows: [confirmation] } = await pool.query<{ distance_metres: number }>(`
+        SELECT ST_Distance(history.location, s.dropoff_geom) AS distance_metres
+        FROM shipments s
+        JOIN driver_latest_locations gps ON gps.driver_id=s.driver_id AND gps.shipment_id=s.id
+        JOIN driver_location_history history ON history.gps_event_id=gps.event_id
+          AND history.driver_id=gps.driver_id AND history.shipment_id=gps.shipment_id
+          AND history.recorded_at=gps.recorded_at AND history.sequence_number=gps.sequence_number
+        WHERE s.id=$1 AND gps.event_id=$2 AND s.driver_id=$3 AND s.current_status='IN_TRANSIT'`,
+        [f.shipmentId, newer.eventId, f.driverId]);
+      expect(confirmation).toBeDefined();
+      expect(confirmation!.distance_metres).toBeLessThanOrEqual(100);
+    }
     await api(path + "/status", f.driverToken, "PATCH", { newStatus: terminal, expectedVersion: 3,
       ...(terminal === "FAILED_DELIVERY" ? { reason: "GPS E2E: recipient unavailable" } : {}) });
     await expect(page.getByText("Đã kết thúc giao hàng", { exact: true })).toBeVisible();
