@@ -88,6 +88,7 @@ type TrackingMapProps = {
   shipmentId: string; token: string; destination: { address: string; coordinates: Coordinates };
   onVersionChange: (version: number, terminal: boolean) => void;
   onEtaChange?: () => void;
+  onGpsUpdate?: () => void;
   onAccessLost?: () => void;
 };
 
@@ -95,10 +96,11 @@ export function TrackingMap(props: TrackingMapProps) {
   return <TrackingSession key={`${props.shipmentId}\u0000${props.token}`} {...props} />;
 }
 
-function TrackingSession({ shipmentId, token, destination, onVersionChange, onEtaChange, onAccessLost }: {
+function TrackingSession({ shipmentId, token, destination, onVersionChange, onEtaChange, onGpsUpdate, onAccessLost }: {
   shipmentId: string; token: string; destination: { address: string; coordinates: Coordinates };
   onVersionChange: (version: number, terminal: boolean) => void;
   onEtaChange?: () => void;
+  onGpsUpdate?: () => void;
   onAccessLost?: () => void;
 }) {
   const sessionFetch = useSessionFetch();
@@ -186,6 +188,7 @@ function TrackingSession({ shipmentId, token, destination, onVersionChange, onEt
     if (!journeyHasMoreRef.current) startJourneyAction({ type: "refresh-tail" });
   });
   const notifyVersionChange = useEffectEvent((version: number, terminal: boolean) => onVersionChange(version, terminal));
+  const notifyGpsUpdate = useEffectEvent(() => onGpsUpdate?.());
   const version = snapshot?.version;
   const terminal = snapshot?.complete === true || snapshot?.currentStatus === "DELIVERED" ||
     snapshot?.currentStatus === "FAILED_DELIVERY";
@@ -227,8 +230,11 @@ function TrackingSession({ shipmentId, token, destination, onVersionChange, onEt
           const next = reconcileTrackingSnapshot(previous, data);
           attempts = 0;
           setError("");
-          setConnection(next.complete ? "Đã kết thúc giao hàng" : "Đang nhận trực tiếp");
-          if (next.location?.eventId !== previous?.location?.eventId) onJourneyLive(next.location);
+          setConnection(next.complete ? "Đã kết thúc giao hàng" : "Đang cập nhật");
+          if (next.location?.eventId !== previous?.location?.eventId) {
+            onJourneyLive(next.location);
+            notifyGpsUpdate();
+          }
           snapshotRef.current = next;
           setSnapshot(next);
         }, { shipmentId, signal, onActivity: resetSilenceTimer });
@@ -400,10 +406,10 @@ if (pending && !skipTailRefresh) {
   const showLiveJourneyPoint = journeyLivePoint && !journeyHasMore && !journeyPointIds.has(journeyLivePoint.eventId) &&
     (!journeyPoints.length || !isEarlierJourneyPoint(journeyLivePoint, journeyPoints[journeyPoints.length - 1]));
   const displayedJourneyPoints = showLiveJourneyPoint ? [...journeyPoints, journeyLivePoint] : journeyPoints;
-  if (denied) return <section className="tracking-panel" aria-label="Theo dõi vị trí tài xế"><p className="error-message" role="alert">Bạn không còn quyền theo dõi vận đơn này hoặc vận đơn không còn tồn tại.</p></section>;
-  return <section className="tracking-panel" aria-label="Theo dõi vị trí tài xế">
+  if (denied) return <section className="tracking-panel" aria-label="Theo dõi hành trình"><p className="error-message" role="alert">Bạn không còn quyền theo dõi vận đơn này hoặc vận đơn không còn tồn tại.</p></section>;
+  return <section className="tracking-panel" aria-label="Theo dõi hành trình">
     <div className="panel-heading panel-heading-flex">
-      <div><h3>Theo dõi tài xế</h3><p aria-live="polite">{connection}</p></div>
+      <div><h3>Theo dõi hành trình</h3><p aria-live="polite">{connection}</p></div>
       <span className={`status-tag${snapshot ? ` status-${snapshot.currentStatus.toLowerCase()}` : ""}`}>
         {snapshot ? statusLabels[snapshot.currentStatus] : "Đang tải"}
       </span>
@@ -416,7 +422,7 @@ if (pending && !skipTailRefresh) {
         etaObservedAt={snapshot.etaObservedAt} currentStatus={snapshot.currentStatus} now={now} showObservation /></p>}
       {point && !snapshot?.complete && <div className="route-info" role="status">
         {planned.loading && <p>Đang tìm đường đến điểm giao…</p>}
-        {planned.route && <p><span className="route-line-key" aria-hidden="true" />Đường đi dự kiến · {(planned.route.distanceMeters / 1000).toLocaleString("vi-VN", { maximumFractionDigits: 1 })} km · khoảng {Math.max(1, Math.ceil(planned.route.durationSeconds / 60))} phút</p>}
+        {planned.route && <p><span className="route-line-key" aria-hidden="true" />Tuyến dự kiến: {(planned.route.distanceMeters / 1000).toLocaleString("vi-VN", { maximumFractionDigits: 1 })} km · {Math.max(1, Math.ceil(planned.route.durationSeconds / 60))} phút</p>}
         {planned.route && <p className="route-note">Tuyến tham khảo theo đường ô tô, chưa tính giao thông trực tiếp.</p>}
         {planned.error && <p className="tracking-stale">{planned.error}</p>}
         {!destinationPoint && <p>Chưa có tọa độ điểm giao để tính đường đi.</p>}
@@ -427,7 +433,6 @@ if (pending && !skipTailRefresh) {
       onRefresh={() => startJourneyAction({ type: "refresh" })}
       onLoadMore={() => startJourneyAction({ type: "more" })} />
     {(!providersEnabled || tilesUnavailable) && <p className="session-notice" role="status">Không tải được nền bản đồ. Thông tin GPS, ETA và lịch sử vẫn được cập nhật.</p>}
-    {point && <p className="tracking-coordinates">Tọa độ tài xế: {point.latitude.toFixed(6)}, {point.longitude.toFixed(6)}</p>}
     {(point || displayedJourneyPoints.length > 0) && <MapContainer center={[point?.latitude ?? displayedJourneyPoints[0].latitude, point?.longitude ?? displayedJourneyPoints[0].longitude]} zoom={15} {...(mode === "azure" ? { maxZoom: 18, zoomAnimation: false } : {})} className="tracking-map" scrollWheelZoom={false}>
       <MapResize/>
       <ProviderTileLayer token={token} onUnavailable={setTilesUnavailable} />

@@ -11,7 +11,16 @@ export type TrackingSnapshot = EtaMetadata & {
   shipmentId: string; trackingCode: string; currentStatus: ShipmentStatus;
   version: number; driverId: string | null; estimatedDeliveryAt: string | null;
   location: LocationPoint | null; stale: boolean; complete: boolean;
+  deliveryConfirmation?: DeliveryConfirmation | null;
 };
+export type DeliveryConfirmation = { gpsEventId: string; distanceMetres: number; recordedAt: string; sequenceNumber: number };
+export function isDeliveryConfirmation(value: unknown): value is DeliveryConfirmation {
+  if (!value || typeof value !== "object") return false;
+  const point = value as Partial<DeliveryConfirmation>;
+  return typeof point.gpsEventId === "string" && Number.isFinite(point.distanceMetres) && point.distanceMetres! >= 0 &&
+    typeof point.recordedAt === "string" && Number.isFinite(Date.parse(point.recordedAt)) &&
+    Number.isSafeInteger(point.sequenceNumber) && point.sequenceNumber! >= 0;
+}
 
 /** Reconcile position independently, but always replace or retain the complete ETA provenance tuple. */
 export function reconcileTrackingSnapshot(previous: TrackingSnapshot | null, incoming: TrackingSnapshot): TrackingSnapshot {
@@ -37,6 +46,7 @@ function validSnapshot(value: unknown, shipmentId?: string): value is TrackingSn
   const data = value as Partial<TrackingSnapshot>;
   const timestamp = (value: unknown) => value === null || (typeof value === "string" && Number.isFinite(Date.parse(value)));
   return typeof data.shipmentId === "string" && (!shipmentId || data.shipmentId === shipmentId) &&
+    (data.deliveryConfirmation === undefined || data.deliveryConfirmation === null || isDeliveryConfirmation(data.deliveryConfirmation)) &&
     typeof data.trackingCode === "string" && statuses.includes(data.currentStatus as ShipmentStatus) &&
     Number.isSafeInteger(data.version) && data.version! >= 0 &&
     (data.driverId === null || typeof data.driverId === "string") &&

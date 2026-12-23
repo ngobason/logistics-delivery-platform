@@ -649,6 +649,12 @@ paths:
       operationId: updateShipmentStatus
       summary: Update a shipment status (UC03)
       description: >-
+        A new DRIVER transition from IN_TRANSIT to DELIVERED requires the assigned
+        driver's canonical processed GPS point for this shipment to be within 100 metres
+        of dropoff (inclusive). No GPS age limit applies. ADMIN and FAILED_DELIVERY
+        transitions retain their existing rules. Ineligible delivery returns 409
+        DELIVERY_LOCATION_NOT_ELIGIBLE. Successful idempotent replays remain valid.
+      description: >-
         Authorized DRIVER (assigned to shipment) or ADMIN.
         Valid transitions: ASSIGNED to PICKED_UP; PICKED_UP to IN_TRANSIT;
         IN_TRANSIT to DELIVERED or FAILED_DELIVERY. A failure reason is required
@@ -1937,6 +1943,19 @@ components:
           - type: object
             nullable: true
             enum: [null]
+        deliveryConfirmation:
+          description: >-
+            Canonical processed GPS observation for the currently assigned driver and
+            shipment, with PostGIS geography distance to dropoff. Null if unavailable
+            or the shipment is terminal. This field does not apply a GPS age limit.
+          nullable: true
+          type: object
+          required: [gpsEventId, distanceMetres, recordedAt, sequenceNumber]
+          properties:
+            gpsEventId: {type: string, format: uuid}
+            distanceMetres: {type: number, minimum: 0}
+            recordedAt: {type: string, format: date-time}
+            sequenceNumber: {type: integer, minimum: 0}
         stale: {type: boolean}
         complete: {type: boolean}
     NearbyDriver:

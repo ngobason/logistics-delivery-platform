@@ -20,7 +20,7 @@ describe("GpsJourneyPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Thử lại" }));
     expect(props.onRetry).toHaveBeenCalledOnce();
     expect(screen.getByRole("alert")).toHaveTextContent("Không được phép");
-    expect(screen.getByText("Tuyến đường đề xuất")).toBeInTheDocument();
+    expect(screen.getByText("Tuyến dự kiến")).toBeInTheDocument();
   });
 
   it("shows cursor page progress, refresh and load-more actions", () => {
@@ -35,7 +35,7 @@ describe("GpsJourneyPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Làm mới lịch sử" }));
     expect(props.onLoadMore).toHaveBeenCalledOnce();
     expect(props.onRefresh).toHaveBeenCalledOnce();
-    expect(screen.getByText("1 điểm hợp lệ đã tải · 100 điểm đã nhận")).toBeInTheDocument();
+    expect(screen.getByText("1 điểm hợp lệ · 100 điểm đã nhận")).toBeInTheDocument();
     expect(screen.getByText(/Điểm mới nhất đã tải/)).toBeInTheDocument();
   });
 

@@ -165,7 +165,7 @@ describe("AccountPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Mật khẩu hiện tại không đúng.",
     );
-    expect(screen.getByLabelText("Mật khẩu hiện tại *")).toHaveFocus();
+    await waitFor(() => expect(screen.getByLabelText("Mật khẩu hiện tại *")).toHaveFocus());
   });
   it.each([
     [403, "không có quyền"],

@@ -8,9 +8,11 @@ import { MockNotificationProvider } from "../src/notification-provider";
 import { NotificationStore } from "../src/notification-store";
 import { processNotification } from "../src/notification-worker";
 import { createCoreHarness } from "./helpers/core-integration";
+import { ensureGpsSchema, seedDeliveryGps } from "./helpers/delivery-gps-fixture";
 
 test("customer inbox migration, ownership, read state and provider-independent projection", async t => {
   const h = await createCoreHarness(t);
+  await ensureGpsSchema(h.db);
   const { notificationInboxRouter } = require("../src/notification-inbox-routes") as typeof import("../src/notification-inbox-routes");
   h.app.use(notificationInboxRouter);
   const owner = await h.actor("CUSTOMER"), outsider = await h.actor("CUSTOMER");
@@ -47,6 +49,7 @@ test("customer inbox migration, ownership, read state and provider-independent p
   await h.db.query(
     "INSERT INTO outbox_messages(shipment_id,event_type,routing_key,payload) VALUES ($1,$2,$3,$4)",
     [shipment.id, near.eventType, "notification.trigger.near_destination", near]);
+  await seedDeliveryGps(h.db, shipment.id, driver.driverId);
   const status = await h.request("PATCH", `/api/v1/shipments/${shipment.id}/status`, driver,
     { newStatus: "DELIVERED", expectedVersion: shipment.version });
   assert.equal(status.status, 200);

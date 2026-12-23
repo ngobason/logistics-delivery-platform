@@ -204,7 +204,7 @@ test("road geometry, destination pin and distance display; GPS reroutes are thro
   expect(requests).toHaveLength(1);
   expect(requests[0]).toContain("105.8542,21.0285;105.8142,21.0338");
   expect((await page.locator(".planned-route").getAttribute("d"))!.split("L").length).toBeGreaterThan(2);
-  await expect(page.getByText(/Đường đi dự kiến · 4,5 km · khoảng 12 phút/)).toBeVisible();
+  await expect(page.getByText(/Tuyến dự kiến: 4,5 km · 12 phút/)).toBeVisible();
   await page.getByRole("button", { name: "Điểm giao hàng" }).click();
   await expect(page.getByText("Điểm giao hàng · Cầu Giấy", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Close popup" }).click();
@@ -257,8 +257,8 @@ test("GPS journey uses cursor pages and refreshes the loaded tail from realtime 
   });
   await expect.poll(() => journeyRequests.length).toBe(3);
   expect(journeyRequests[2]).toEqual({ limit: "100", cursor: "opaque-page-cursor" });
-  const journey = page.getByRole("region", { name: "Hành trình GPS thực tế" });
-  await expect(journey.getByText("3 điểm hợp lệ đã tải · 3 điểm đã nhận", { exact: true })).toBeVisible();
+  const journey = page.getByRole("region", { name: "Lịch sử hành trình" });
+  await expect(journey.getByText("3 điểm hợp lệ · 3 điểm đã nhận", { exact: true })).toBeVisible();
   expect(errors).toEqual([]);
 });
 

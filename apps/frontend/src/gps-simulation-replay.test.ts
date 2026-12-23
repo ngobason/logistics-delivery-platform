@@ -40,6 +40,8 @@ it("generates through 20 seconds offline, then automatically replays FIFO withou
   await vi.advanceTimersByTimeAsync(5000);
   expect(run.latest()).toMatchObject({ pending: 0, offline: false, recovered: true });
   expect(run.accepted[0]).toEqual(original[0]);
+  expect(run.latest().lastAcknowledged).toMatchObject({ eventId: run.accepted.at(-1)!.eventId,
+    recordedAt: run.accepted.at(-1)!.recordedAt, sequenceNumber: run.accepted.at(-1)!.sequenceNumber });
   const samples = run.accepted;
   samples.forEach((p, i) => {
     expect(p.sequenceNumber).toBe(i);

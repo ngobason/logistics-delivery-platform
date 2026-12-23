@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import test from "node:test";
 import { createCoreHarness, expectError, shipmentBody, type ApiResponse, type Shipment, type ShipmentPage } from "./helpers/core-integration";
+import { seedDeliveryGps } from "./helpers/delivery-gps-fixture";
 
 type ShipmentRead = Shipment & {
   isOverdue: boolean;
@@ -242,6 +243,7 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
     const otherCreated = await h.createShipment(otherOwner);
 
     const inTransit = await h.inTransit(owner, firstDriver, dispatcher);
+    await seedDeliveryGps(h.db, inTransit.id, firstDriver.driverId);
     const delivered = await h.request("PATCH", `${path}/${inTransit.id}/status`, firstDriver,
       { newStatus: "DELIVERED", expectedVersion: inTransit.version });
     assert.equal(delivered.status, 200);
@@ -386,6 +388,7 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
       await h.db.query("UPDATE shipments SET estimated_delivery_at = $1, late_risk = $2 WHERE id = $3",
         [storedEta, !scenario.lateRisk, shipment.id]);
       if (status === "DELIVERED" || status === "FAILED_DELIVERY") {
+        if (status === "DELIVERED") await seedDeliveryGps(h.db, shipment.id, driver.driverId);
         const terminal = await h.request("PATCH", `${path}/${shipment.id}/status`, driver, {
           newStatus: status, expectedVersion: shipment.version,
           ...(status === "FAILED_DELIVERY" ? { reason: "Test reason" } : {}),
@@ -430,7 +433,13 @@ test("UC01 HTTP/DB integration", { timeout: 120_000 }, async t => {
            VALUES ($1, $2, $5::jsonb) RETURNING event_id, driver_id
          )
          INSERT INTO driver_latest_locations (driver_id, event_id, shipment_id, recorded_at, sequence_number, payload)
-         SELECT driver_id, event_id, $3, $4, 1, $6::jsonb FROM committed`,
+          SELECT driver_id, event_id, $3, $4, 1, $6::jsonb FROM committed
+          ON CONFLICT (driver_id) DO UPDATE SET
+            event_id = EXCLUDED.event_id,
+            shipment_id = EXCLUDED.shipment_id,
+            recorded_at = EXCLUDED.recorded_at,
+            sequence_number = EXCLUDED.sequence_number,
+            payload = EXCLUDED.payload`,
         [eventId, driverId, shipmentId, recordedAt,
           JSON.stringify({ eventId, eventType: "DRIVER_LOCATION_RECORDED", schemaVersion: 1, driverId, shipmentId, receivedAt, data }),
           JSON.stringify({ ...data, eventId, driverId, shipmentId, receivedAt })],

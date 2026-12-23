@@ -25,7 +25,7 @@ async function fixture(t: TestContext, mode = "ai-first", refreshMs = 15) {
   const measured = new Date(Date.now() - 1000);
   const shipments = [0, 1].map(n => ({ id: id(n), driver_id: id(10 + n), customer_id: id(20), tracking_code: `TEST-${n}`,
     current_status: "IN_TRANSIT", version: 2, weight_kg: "1", pickup_address: "Synthetic pickup", dropoff_address: "Synthetic dropoff",
-    pickup_lat: 10, pickup_lng: 106, dropoff_lat: 11, dropoff_lng: 107, recipient_name: "Synthetic", recipient_phone: "0000000000",
+    pickup_lat: 10, pickup_lng: 106, dropoff_lat: 10, dropoff_lng: 106, recipient_name: "Synthetic", recipient_phone: "0000000000",
     estimated_delivery_at: null, late_risk: false, created_at: measured, updated_at: measured, delivered_at: null as Date | null,
     promised_delivery_at: new Date(Date.now() + 60_000), destination_key: "canonical-destination", driver_user_id: id(30 + n) }));
   const gps = shipments.map((s, n) => ({ eventId: id(100 + n), driverId: s.driver_id, shipmentId: s.id,
@@ -59,6 +59,16 @@ async function fixture(t: TestContext, mode = "ai-first", refreshMs = 15) {
       .map(s => ({ ...s, actor_role: params[1] === id(30) ? "DRIVER" : "CUSTOMER", actor_active: active }));
     else if (sql.includes("FROM users")) rows = active ? [{ role: params[0] === id(30) ? "DRIVER" : "CUSTOMER" }] : [];
     else if (sql.includes("FROM drivers WHERE user_id")) rows = params[0] === id(30) ? [{ id: id(10) }] : [];
+    else if (sql.includes("JOIN driver_location_history history")) {
+      const [shipmentId, driverId] = params as [string, string];
+      const shipment = shipments.find(s => s.id === shipmentId && s.driver_id === driverId && s.current_status === "IN_TRANSIT");
+      const point = gps.find(g => g.shipmentId === shipmentId && g.driverId === driverId);
+      rows = shipment && point ? [{ event_id: point.eventId, recorded_at: new Date(point.recordedAt),
+        sequence_number: String(point.sequenceNumber), payload: { eventId: point.eventId, driverId: point.driverId,
+          shipmentId: point.shipmentId, recordedAt: point.recordedAt, sequenceNumber: point.sequenceNumber,
+          latitude: point.latitude, longitude: point.longitude, speedKmh: point.speedKmh, receivedAt: point.receivedAt },
+        latitude: point.latitude, longitude: point.longitude, distance_metres: 0 }] : [];
+    }
     else if (sql.includes("ST_Distance")) rows = shipments.flatMap((s, n) => s.current_status === "IN_TRANSIT" &&
       (params[0] as string[]).includes(s.id) && (params[1] as string[]).includes(s.driver_id) &&
       (params[2] as Date).getTime() - Date.parse(gps[n].recordedAt) >= 0 &&
@@ -131,6 +141,10 @@ test("production routers authorize before cache and share List batch with Detail
     assert.equal(selected.etaSource, "ai"); assert.equal(selected.etaObservedAt, h.gps[0].recordedAt);
     assert.equal(Date.parse(selected.estimatedDeliveryAt), Date.parse(h.gps[0].recordedAt) + 30_000);
   }
+  const confirmation = { gpsEventId: h.gps[0].eventId, distanceMetres: 0,
+    recordedAt: h.gps[0].recordedAt, sequenceNumber: h.gps[0].sequenceNumber };
+  assert.deepEqual(rest.deliveryConfirmation, confirmation);
+  assert.deepEqual(frame.body.deliveryConfirmation, confirmation);
   assert.equal(page.total, 2); assert.equal(page.limit, 20); assert.equal(page.offset, 0);
   assert.equal(body.lateRisk, false); assert.equal(body.isOverdue, false);
   const accounting = h.runtime.diagnostics().operational;
@@ -149,6 +163,16 @@ test("production routers authorize before cache and share List batch with Detail
   h.shipments[0].promised_delivery_at = new Date(Date.now() - 1);
   const overdue = await (await h.get(`/${id(0)}`)).json(); assert.equal(overdue.isOverdue, true);
   assert.equal(h.shipments[0].estimated_delivery_at, null); assert.equal(h.shipments[0].version, 2);
+});
+
+test("tracking returns unavailable delivery confirmation without matching canonical GPS", { timeout: 10_000 }, async t => {
+  const h = await fixture(t, "rule");
+  h.gps[0].shipmentId = id(999);
+  const response = await h.get(`/${id(0)}/tracking`);
+  assert.equal(response.status, 200);
+  const body = await response.json();
+  assert.equal(body.location, null);
+  assert.equal(body.deliveryConfirmation, null);
 });
 
 test("post-inference authorization and version/terminal rechecks invalidate captured predictions", { timeout: 10_000 }, async t => {
@@ -277,6 +301,8 @@ for (const [name, path] of [
     assert.equal(row.estimatedDeliveryAt, null);
     assert.equal(row.etaObservedAt, null);
     assert.equal(row.etaSource, "unavailable");
+    if (duringInference) assert.deepEqual(row.deliveryConfirmation, { gpsEventId: h.gps[0].eventId,
+      distanceMetres: 0, recordedAt: h.gps[0].recordedAt, sequenceNumber: h.gps[0].sequenceNumber });
     const metrics = h.runtime.diagnostics().operational;
     assert.equal(metrics.inference.successes, 1);
     assert.equal(metrics.inference.successRate, 1);
@@ -357,14 +383,17 @@ test("SSE refresh excludes GPS that expires during revalidation but counts an el
 test("SSE push never infers, preserves original provenance and rejects overtaken poll ETA; terminal wins", { timeout: 10_000 }, async t => {
   const h = await fixture(t), controller = new AbortController(); t.after(() => controller.abort());
   const stream = await h.stream(controller.signal), initial = await stream.next(); assert.equal(initial.body.etaSource, "ai");
+  assert.equal(initial.body.deliveryConfirmation.gpsEventId, h.gps[0].eventId);
   h.gps[0] = { ...h.gps[0], eventId: id(600), sequenceNumber: 2, recordedAt: new Date(Date.now() - 500).toISOString() };
   h.block(); await until(() => h.calls() === 2);
   // Same measured time but a newer sequence/event must still invalidate an overtaken poll prediction.
   const newest = { ...h.gps[0], eventId: id(601), sequenceNumber: 3 };
   h.gps[0] = newest; const before = h.calls(); updates.emit(id(0), newest); assert.equal(h.calls(), before);
   const push = await stream.next(); assert.equal(push.body.location.eventId, newest.eventId);
+  assert.equal(push.body.deliveryConfirmation, null);
   assert.equal(push.body.etaObservedAt, initial.body.etaObservedAt);
   h.release(); const poll = await stream.next(); assert.equal(poll.body.location.eventId, newest.eventId);
+  assert.equal(poll.body.deliveryConfirmation.gpsEventId, newest.eventId);
   assert.equal(poll.body.etaObservedAt, initial.body.etaObservedAt);
   h.gps[0] = { ...newest, eventId: id(602), sequenceNumber: 4 }; h.block();
   await until(() => h.calls() >= 3);
@@ -372,6 +401,7 @@ test("SSE push never infers, preserves original provenance and rejects overtaken
   let terminal = await stream.next();
   while (terminal.event !== "complete") terminal = await stream.next();
   assert.equal(terminal.body.complete, true); assert.equal(terminal.body.etaSource, "unavailable");
+  assert.equal(terminal.body.deliveryConfirmation, null);
   assert.equal(terminal.body.estimatedDeliveryAt, null); assert.equal(terminal.body.etaObservedAt, null);
   await stream.reader.cancel();
 });

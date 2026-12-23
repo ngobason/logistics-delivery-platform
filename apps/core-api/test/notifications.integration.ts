@@ -4,10 +4,12 @@ import test from "node:test";
 import { prepareNotification } from "../src/notification-composer";
 import { MockNotificationProvider, type MockOutcome } from "../src/notification-provider";
 import { createCoreHarness } from "./helpers/core-integration";
+import { ensureGpsSchema, seedDeliveryGps } from "./helpers/delivery-gps-fixture";
 
 // PostgreSQL/PostGIS + real Core HTTP and committed Outbox; no broker/consumer.
 test("UC08 recipient/composer/provider PostgreSQL integration", { timeout: 120_000 }, async t => {
   const h = await createCoreHarness(t);
+  await ensureGpsSchema(h.db);
   const customer = await h.actor("CUSTOMER");
   const other = await h.actor("CUSTOMER");
   const dispatcher = await h.actor("DISPATCHER");
@@ -71,6 +73,7 @@ test("UC08 recipient/composer/provider PostgreSQL integration", { timeout: 120_0
 
   await t.test("status templates use actual committed status events and preserve Customer association", async () => {
     for (const newStatus of ["PICKED_UP", "IN_TRANSIT", "DELIVERED"]) {
+      if (newStatus === "DELIVERED") await seedDeliveryGps(h.db, shipment.id, driver.driverId);
       const response = await h.request("PATCH", `/api/v1/shipments/${shipment.id}/status`, driver,
         { newStatus, expectedVersion: shipment.version });
       assert.equal(response.status, 200);

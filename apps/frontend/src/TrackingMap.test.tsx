@@ -12,7 +12,8 @@ vi.mock("./azure-map-layer", () => ({
 }));
 
 vi.mock("react-leaflet", () => ({
-  MapContainer: ({ children }: { children: ReactNode }) => <div data-testid="map">{children}</div>,
+  MapContainer: ({ children, center }: { children: ReactNode; center?: [number, number] }) =>
+    <div data-testid="map" data-center={center?.join(",")}>{children}</div>,
   Marker: () => null, Popup: () => null, Polyline: () => null, CircleMarker: () => null,
   TileLayer: ({ eventHandlers }: { eventHandlers: { tileerror: () => void } }) => <button onClick={eventHandlers.tileerror}>Fail tiles</button>,
   useMap: () => ({ fitBounds() {}, setView() {}, on() {}, off() {}, invalidateSize() {}, getContainer: () => document.createElement("div") }),
@@ -22,9 +23,10 @@ const props = { shipmentId: "s1", token: "fixture", destination: { address: "Đi
 const location = { eventId: "e1", shipmentId: "s1", driverId: "d1", latitude: 10, longitude: 106,
   recordedAt: new Date().toISOString(), receivedAt: new Date().toISOString(), sequenceNumber: 1 };
 const snapshot = { shipmentId: "s1", trackingCode: "FIXTURE", currentStatus: "IN_TRANSIT", version: 2,
-  driverId: "d1", location, stale: false, complete: false, estimatedDeliveryAt: null };
+  driverId: "d1", location, stale: false, complete: false, estimatedDeliveryAt: null,
+  etaSource: "unavailable", etaObservedAt: null };
 
-function trackingFixture() {
+function trackingFixture(overrides: Partial<Parameters<typeof TrackingMap>[0]> = {}) {
   vi.stubEnv("VITE_EXTERNAL_PROVIDERS", "disabled");
   vi.useFakeTimers();
   const streams: { controller: ReadableStreamDefaultController<Uint8Array>; signal?: AbortSignal; cancel: ReturnType<typeof vi.fn> }[] = [];
@@ -40,7 +42,7 @@ function trackingFixture() {
     throw new Error("Unexpected external provider request");
   });
   vi.stubGlobal("fetch", fetchMock);
-  render(<TrackingMap {...props} />);
+  render(<TrackingMap {...props} {...overrides} />);
   const advance = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
   const send = (frame: string) => act(async () => {
     streams.at(-1)!.controller.enqueue(new TextEncoder().encode(frame));
@@ -65,42 +67,64 @@ it("keeps heartbeat-fed streams connected and recovers a silent stream with a fr
   expect(streams[0].signal?.aborted).toBe(true);
   expect(streams[0].cancel).toHaveBeenCalledTimes(1);
   await emit({ ...snapshot, location: { ...location, eventId: "e2", latitude: 11, sequenceNumber: 2 } });
-  expect(screen.getByText(/Tọa độ tài xế: 11.000000/)).toBeVisible();
+  expect(screen.getByTestId("map")).toHaveAttribute("data-center", "11,106");
+});
+
+it("reports new GPS SSE positions so the dashboard can invalidate an older canonical confirmation", async () => {
+  const onGpsUpdate = vi.fn();
+  const { advance, emit } = trackingFixture({ onGpsUpdate });
+  await advance(1);
+  await emit(snapshot);
+  expect(onGpsUpdate).toHaveBeenCalledOnce();
+  await emit({ ...snapshot, location: { ...location, eventId: "e2", latitude: 11, sequenceNumber: 2 } });
+  expect(onGpsUpdate).toHaveBeenCalledTimes(2);
+  expect(screen.getByTestId("map")).toHaveAttribute("data-center", "11,106");
+});
+
+it("keeps tracking status and actual map positions while hiding raw coordinates", async () => {
+  const { advance, emit } = trackingFixture();
+  await advance(1);
+  await emit(snapshot);
+  expect(screen.getByRole("region", { name: "Theo dõi hành trình" })).toBeVisible();
+  expect(screen.getByText("Đang cập nhật")).toBeVisible();
+  expect(screen.getByTestId("map")).toHaveAttribute("data-center", "10,106");
+  expect(screen.getByText("Chưa có dự báo").parentElement).toHaveTextContent("Dự kiến giao: Chưa có dự báo");
+  expect(screen.queryByText(/10\.000000|Tọa độ tài xế/)).toBeNull();
 });
 
 it("ignores unexpected event names", async () => {
   const { advance, emit } = trackingFixture();
   await advance(1);
   await emit({ ...snapshot, location: { ...location, latitude: 33 } }, "unexpected");
-  expect(screen.queryByText(/Tọa độ tài xế/)).toBeNull();
+  expect(screen.getByTestId("map")).toBeVisible();
   await emit(snapshot);
-  expect(screen.getByText(/Tọa độ tài xế: 10.000000/)).toBeVisible();
+  expect(screen.getByTestId("map")).toBeVisible();
 });
 
 it("rejects another shipment's initial snapshot and reconnects", async () => {
   const { advance, emit, streams } = trackingFixture();
   await advance(1);
   await emit({ ...snapshot, shipmentId: "other", location: { ...location, shipmentId: "other", latitude: 44 } });
-  expect(screen.queryByText(/Tọa độ tài xế/)).toBeNull();
+  expect(screen.getByTestId("map")).toBeVisible();
   await advance(1001);
   expect(streams).toHaveLength(2);
   await emit(snapshot);
-  expect(screen.getByText(/Tọa độ tài xế: 10.000000/)).toBeVisible();
+  expect(screen.getByTestId("map")).toBeVisible();
 });
 
 it("retains the live journey point when an older reconnect snapshot repeats persisted history", async () => {
   const { advance, emit, streams } = trackingFixture();
   await advance(1);
   await emit(snapshot);
-  expect(screen.getByText(/1 điểm hợp lệ đã tải/)).toBeVisible();
+  expect(screen.getByText(/1 điểm hợp lệ · 1 điểm đã nhận/)).toBeVisible();
   await emit({ ...snapshot, location: { ...location, eventId: "e2", latitude: 11, sequenceNumber: 2 } });
-  expect(screen.getByText(/2 điểm hợp lệ đã tải/)).toBeVisible();
+  expect(screen.getByText(/2 điểm hợp lệ · 1 điểm đã nhận/)).toBeVisible();
   await act(async () => streams[0].controller.close());
   await advance(1001);
   expect(streams).toHaveLength(2);
   await emit(snapshot);
-  expect(screen.getByText(/Tọa độ tài xế: 11.000000/)).toBeVisible();
-  expect(screen.getByText(/2 điểm hợp lệ đã tải/)).toBeVisible();
+  expect(screen.getByTestId("map")).toBeVisible();
+  expect(screen.getByText(/2 điểm hợp lệ · 1 điểm đã nhận/)).toBeVisible();
 });
 
 it("freezes the terminal status and preserves the GPS journey without duplicating the final point", async () => {
@@ -113,11 +137,11 @@ it("freezes the terminal status and preserves the GPS journey without duplicatin
   await emit(final, "complete");
   expect(screen.getByText("Đã kết thúc giao hàng")).toBeVisible();
   expect(screen.getByText("Đã giao")).toBeVisible();
-  expect(screen.getByText(/2 điểm hợp lệ đã tải/)).toBeVisible();
+  expect(screen.getByText(/2 điểm hợp lệ · 1 điểm đã nhận/)).toBeVisible();
   expect(props.onVersionChange).toHaveBeenLastCalledWith(3, true);
   await advance(60_000);
   expect(streams).toHaveLength(1);
-  expect(screen.getByText(/2 điểm hợp lệ đã tải/)).toBeVisible();
+  expect(screen.getByText(/2 điểm hợp lệ · 1 điểm đã nhận/)).toBeVisible();
 });
 
 it.each(["enabled", "disabled", "azure"])("retains GPS, journey and Rule ETA with providers %s", async mode => {
@@ -138,19 +162,19 @@ it.each(["enabled", "disabled", "azure"])("retains GPS, journey and Rule ETA wit
   });
   vi.stubGlobal("fetch", fetchMock);
   render(<TrackingMap {...props} />);
-  await screen.findByText(/Tọa độ tài xế: 10.000000, 106.000000/);
-  await screen.findByText(/1 điểm hợp lệ đã tải/);
+  await screen.findByTestId("map");
+  await screen.findByText(/1 điểm hợp lệ · 1 điểm đã nhận/);
   expect(screen.getByText("ETA theo quy tắc")).toBeVisible();
   expect(screen.getByTestId("map")).toBeVisible();
   if (mode === "enabled") {
     expect(screen.getByRole("button", { name: "Fail tiles" })).toBeVisible();
-    await screen.findByText(/Đường đi dự kiến ·/);
+    await screen.findByText(/Tuyến dự kiến:/);
     expect(fetchMock.mock.calls.some(([path]) => path.startsWith("https://router.project-osrm.org/"))).toBe(true);
   } else if (mode === "azure") {
     expect(mountAzureMapLayer).toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Fail tiles" })).toBeNull();
     expect(screen.getByText(/Không tải được nền bản đồ/)).toBeVisible();
-    await screen.findByText(/Đường đi dự kiến ·/);
+    await screen.findByText(/Tuyến dự kiến:/);
     expect(fetchMock.mock.calls.some(([path]) => path === "/api/v1/maps/route")).toBe(true);
     expect(fetchMock.mock.calls.every(([path]) => path.startsWith("/api/v1/"))).toBe(true);
   } else {
@@ -181,14 +205,13 @@ it.each([403, 404])("clears GPS and cancels pending journey when reconnect retur
   });
   vi.stubGlobal("fetch", fetchMock);
   render(<StrictMode><TrackingMap {...props} onAccessLost={lost} /></StrictMode>);
-  await screen.findByText(/Tọa độ tài xế/);
+  await screen.findByTestId("map");
   expect(streams).toBe(1);
   await act(async () => stream.close());
   await waitFor(() => expect(lost).toHaveBeenCalledTimes(1), { timeout: 2500 });
   expect(journeySignal?.aborted).toBe(true);
-  expect(screen.queryByText(/Tọa độ tài xế/)).toBeNull();
   expect(screen.queryByTestId("map")).toBeNull();
-  expect(screen.queryByRole("region", { name: "Hành trình GPS thực tế" })).toBeNull();
+  expect(screen.queryByRole("region", { name: "Lịch sử hành trình" })).toBeNull();
 });
 
 it("stops tracking if journey loses permission, even while SSE is open", async () => {
@@ -205,7 +228,7 @@ it("stops tracking if journey loses permission, even while SSE is open", async (
     return Response.json({ code: "NoRoute" });
   }));
   render(<TrackingMap {...props} />);
-  await screen.findByText(/Tọa độ tài xế/);
+  await screen.findByTestId("map");
   await act(async () => rejectJourney(Response.json({}, { status: 403 })));
   expect(streamSignal?.aborted).toBe(true);
   expect(screen.queryByTestId("map")).toBeNull();
