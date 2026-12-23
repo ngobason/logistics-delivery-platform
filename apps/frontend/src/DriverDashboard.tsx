@@ -6,6 +6,7 @@ import { TrackingMap } from "./TrackingMap";
 import type { Coordinates } from "./delivery-route";
 import { statusLabels, type ShipmentStatus } from "./shipment-status";
 import { ShipmentDeliveryAssessment } from "./ShipmentDeliveryAssessment";
+import { GpsSimulatorControls } from "./GpsSimulatorControls";
 import type { EtaMetadata } from "./eta-presentation";
 
 type DriverShipment = EtaMetadata & {
@@ -91,6 +92,8 @@ function preferNewerShipmentVersions(
 
 export default function DriverDashboard({ token }: Props) {
   const apiFetch = useSessionFetch();
+  const simulationLock = useRef<AbortController | null>(null);
+  const [terminalShipments, setTerminalShipments] = useState<Record<string, boolean>>({});
 const [shipments, setShipments] = useState<DriverShipment[]>([]);
 const [searchQuery, setSearchQuery] = useState("");
 const [shipmentTotal, setShipmentTotal] = useState(0);
@@ -131,6 +134,7 @@ useEffect(() => {
   setFailedDeliveryShipmentId(null);
   setFailedDeliveryReason("");
   setTrackingVersions({});
+  setTerminalShipments({});
   setError("");
   setMessage("");
 }, [token]);
@@ -601,6 +605,11 @@ if (!fetchSucceeded) {
                     ))}
                   </div>
 
+                  {shipment.currentStatus === "IN_TRANSIT" && shipment.driverId && !terminalShipments[shipment.id] && (
+                    <GpsSimulatorControls key={`${shipment.id}:${token}`} shipmentId={shipment.id} token={token}
+                      enabled workspaceLock={simulationLock} />
+                  )}
+
 {failedDeliveryShipmentId === shipment.id && (
   <div className="driver-failed-delivery-form">
     <label htmlFor={`failed-reason-${shipment.id}`}>
@@ -661,9 +670,10 @@ if (!fetchSucceeded) {
                           setExpandedId(null);
                           setError("Bạn không còn quyền truy cập vận đơn này hoặc vận đơn không còn tồn tại. Hãy làm mới danh sách.");
                         }}
-                        onVersionChange={(version) =>
-                          handleTrackingVersion(shipment.id, version)
-                        }
+                        onVersionChange={(version, terminal) => {
+                          handleTrackingVersion(shipment.id, version);
+                          if (terminal) setTerminalShipments(current => current[shipment.id] ? current : { ...current, [shipment.id]: true });
+                        }}
                         onEtaChange={() => { void fetchShipments(); }}
                       />
                     </div>
